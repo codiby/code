@@ -478,6 +478,7 @@ function BoardCard({ r, onOpen }:
   const { dragProps, isDragging } = useDrag({
     getItems: () => [{ [BOARD_DRAG_TYPE]: r.s.id, 'text/plain': r.s.name }],
   });
+  const hasFooter = r.qa.tone !== 'none';
   return (
     <div
       {...dragProps}
@@ -489,15 +490,18 @@ function BoardCard({ r, onOpen }:
         <span className="ml-auto text-[9.5px] text-zinc-600">{r.ago}</span>
       </div>
       <div className="text-[12px] font-semibold text-zinc-200 leading-tight mb-0.5 truncate">{r.s.name}</div>
-      {r.preview && <div className="text-[10.5px] text-zinc-500 leading-tight mb-2 truncate">{r.preview}</div>}
-      <div className="flex items-center gap-1.5 flex-wrap">
-        <QABadge qa={r.qa} />
-        {r.branch && (
-          <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500 font-mono max-w-[130px]">
-            <GitBranch size={10} strokeWidth={2} /><span className="truncate">{r.branch}</span>
-          </span>
-        )}
-      </div>
+      {r.preview && <div className={`text-[10.5px] text-zinc-500 leading-tight truncate ${hasFooter ? 'mb-2' : ''}`}>{r.preview}</div>}
+      {/* A session with no PR shows no badge: "No PR" on every Working card is noise. */}
+      {hasFooter && (
+        <div className="flex items-center gap-1.5 flex-wrap">
+          <QABadge qa={r.qa} />
+          {r.branch && (
+            <span className="inline-flex items-center gap-1 text-[10px] text-zinc-500 font-mono max-w-[130px]">
+              <GitBranch size={10} strokeWidth={2} /><span className="truncate">{r.branch}</span>
+            </span>
+          )}
+        </div>
+      )}
     </div>
   );
 }
