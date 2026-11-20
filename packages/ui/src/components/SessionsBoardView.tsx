@@ -1,9 +1,9 @@
 import { useMemo, useRef, useState } from 'react';
-import { useDrag, useDrop } from 'react-aria';
+import { useDrag, useDrop, type DropItem } from 'react-aria';
 import {
   LayoutGrid, List as ListIcon, GitBranch, GitPullRequest, MessageSquare,
   Bell, Code2, Eye, CheckCircle2, X, ChevronLeft, ChevronRight, ChevronDown, ChevronUp, ArrowRight,
-  ExternalLink, Circle, Clock, Search,
+  ExternalLink, Circle, Clock, Search, Inbox,
 } from 'lucide-react';
 import type { SessionInfo, ConnectionStatus } from '../lib/claude-client';
 import { GROUP_HEX_COLOR, type TabGroupInfo } from '../lib/tab-groups';
@@ -44,6 +44,11 @@ export interface SessionsBoardViewProps {
   onSelectSession: (id: string) => void;
   /** Reassign a session to a group (or ungroup it when groupId is null). */
   onAssignGroup: (sessionId: string, groupId: string | null) => void;
+  /** Sessions parked in Backlog: they stay there whatever their state. */
+  backlog: Set<string>;
+  onSetBacklog: (sessionId: string, on: boolean) => void;
+  /** Set with "All projects": the project of each session, for the list tags. */
+  projectOf?: Record<string, { name: string; color?: string }>;
 }
 
 const NO_GROUP = '__nogroup__';
@@ -55,18 +60,19 @@ function groupHex(g: TabGroupInfo | undefined): string {
   return GROUP_HEX_COLOR[g.color ?? ''] || g.color || '#5b5d66';
 }
 
-type LaneId = 'needs' | 'working' | 'review' | 'done';
+type LaneId = 'backlog' | 'needs' | 'working' | 'review' | 'done';
 
 const LANES: Record<LaneId, {
   name: string; sub: string; icon: typeof Code2;
   color: string; chip: string; alert?: boolean;
 }> = {
+  backlog: { name: 'Backlog',    sub: 'Parked · drag in or out',  icon: Inbox,        color: 'text-zinc-400',    chip: 'bg-zinc-500/14 text-zinc-400' },
   needs:   { name: 'Needs you',  sub: 'Awaiting your input',     icon: Bell,         color: 'text-amber-400',  chip: 'bg-amber-500/14 text-amber-400',  alert: true },
   working: { name: 'Working',    sub: 'In progress · no PR yet',  icon: Code2,        color: 'text-emerald-400', chip: 'bg-emerald-500/12 text-emerald-400' },
   review:  { name: 'In Review',  sub: 'PR open',                  icon: Eye,          color: 'text-sky-400',     chip: 'bg-sky-500/12 text-sky-400' },
   done:    { name: 'Done',       sub: 'Merged · closed',          icon: CheckCircle2, color: 'text-emerald-400', chip: 'bg-emerald-500/12 text-emerald-400' },
 };
-const LANE_ORDER: LaneId[] = ['needs', 'working', 'review', 'done'];
+const LANE_ORDER: LaneId[] = ['backlog', 'needs', 'working', 'review', 'done'];
 const VIEW_KEY = 'sessionsBoardView';
 const DONE_LIMIT = 30;
 
@@ -105,7 +111,7 @@ interface Row {
 }
 
 export function SessionsBoardView(props: SessionsBoardViewProps) {
-  const { sessions, statuses, streaming, hasPermission, lastMessageAt, lastPreview, prLinks, tabGroups, tabGroupMap, onSelectSession, onAssignGroup } = props;
+  const { sessions, statuses, streaming, hasPermission, lastMessageAt, lastPreview, prLinks, tabGroups, tabGroupMap, onSelectSession, onAssignGroup, backlog, onSetBacklog, projectOf } = props;
   // Reopening the overview lands on whichever layout was used last.
   const [view, setViewState] = useState<'board' | 'list'>(() => {
     try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'board'; } catch { return 'board'; }
@@ -137,8 +143,11 @@ export function SessionsBoardView(props: SessionsBoardViewProps) {
       const prs = prLinks[s.id] || [];
       const pr = primaryPr(prs);
       const st = (pr?.state || '').toUpperCase();
+      // Every lane but Backlog follows the session's state; a parked session
+      // stays in Backlog while you keep working in it, until dragged out.
       let lane: LaneId;
-      if (hasPermission[s.id]) lane = 'needs';
+      if (backlog.has(s.id)) lane = 'backlog';
+      else if (hasPermission[s.id]) lane = 'needs';
       else if (st === 'MERGED' || st === 'CLOSED') lane = 'done';
       else if (pr) lane = 'review';
       else if (s.status === 'archived') lane = 'done';
@@ -165,7 +174,7 @@ export function SessionsBoardView(props: SessionsBoardViewProps) {
       });
     }
     return out;
-  }, [sessions, statuses, streaming, hasPermission, lastMessageAt, lastPreview, prLinks, tabGroupMap]);
+  }, [sessions, statuses, streaming, hasPermission, lastMessageAt, lastPreview, prLinks, tabGroupMap, backlog]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -179,7 +188,7 @@ export function SessionsBoardView(props: SessionsBoardViewProps) {
   }, [rows, query]);
 
   const byLane = useMemo(() => {
-    const m: Record<LaneId, Row[]> = { needs: [], working: [], review: [], done: [] };
+    const m: Record<LaneId, Row[]> = { backlog: [], needs: [], working: [], review: [], done: [] };
     for (const r of filtered) m[r.lane].push(r);
     // Most recently active first within each lane.
     for (const k of LANE_ORDER) m[k].sort((a, b) => (lastMessageAt[b.s.id] || 0) - (lastMessageAt[a.s.id] || 0));
@@ -237,8 +246,9 @@ export function SessionsBoardView(props: SessionsBoardViewProps) {
             collapsed={collapsed}
             onToggleCollapse={toggleCollapse}
             onAssignGroup={onAssignGroup}
+            onSetBacklog={onSetBacklog}
           />
-        : <ListView byLane={byLane} onOpen={setOpenId} />}
+        : <ListView byLane={byLane} onOpen={setOpenId} projectOf={projectOf} />}
 
       {/* Detail drawer */}
       {openRow && (
@@ -318,45 +328,71 @@ interface BoardProps {
   collapsed: Set<string>;
   onToggleCollapse: (key: string) => void;
   onAssignGroup: (sessionId: string, groupId: string | null) => void;
+  onSetBacklog: (sessionId: string, on: boolean) => void;
+}
+
+/** Session id carried by a board drag, if the drop holds one. */
+async function droppedSessionId(items: DropItem[]): Promise<string | null> {
+  for (const item of items) {
+    if (item.kind === 'text' && item.types.has(BOARD_DRAG_TYPE)) return (await item.getText(BOARD_DRAG_TYPE)) || null;
+  }
+  return null;
 }
 
 function BoardView(p: BoardProps) {
   return (
     <div className="flex-1 min-h-0 overflow-auto">
       <div className="flex gap-4 p-[18px] items-start min-h-full">
-        {LANE_ORDER.map(l => {
-          const lane = LANES[l];
-          const items = p.byLane[l];
-          const Icon = lane.icon;
-          // Cluster the lane's rows by group, ordered by group name (ungrouped last).
-          const groups = clusterByGroup(items, p.tabGroups);
-          return (
-            <div key={l} className={`flex-none w-[300px] rounded-xl border flex flex-col ${lane.alert ? 'border-amber-500/30' : 'border-border'} bg-surface`}>
-              <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2.5">
-                <span className={`w-[26px] h-[26px] rounded-lg grid place-items-center ${lane.chip}`}><Icon size={15} strokeWidth={2} /></span>
-                <div>
-                  <div className={`text-[12px] font-semibold uppercase tracking-wide ${lane.alert ? lane.color : 'text-zinc-400'}`}>{lane.name}</div>
-                  <div className="text-[10.5px] text-zinc-600">{lane.sub}</div>
-                </div>
-                <span className={`ml-auto text-[11px] font-semibold rounded-full px-2 py-px ${lane.alert ? 'bg-amber-500/18 text-amber-400' : 'bg-surface-lighter text-zinc-400'}`}>{items.length}</span>
-              </div>
-              <div className="flex flex-col gap-2.5 px-2.5 pb-3">
-                {items.length === 0 && <div className="text-[11px] text-zinc-600 px-2 py-3 text-center">—</div>}
-                {groups.map(({ key, group, rows }) => (
-                  <GroupCard
-                    key={key}
-                    laneKey={l}
-                    groupKey={key}
-                    group={group}
-                    rows={rows}
-                    alert={!!lane.alert}
-                    {...p}
-                  />
-                ))}
-              </div>
-            </div>
-          );
-        })}
+        {LANE_ORDER.map(l => <LaneColumn key={l} laneKey={l} {...p} />)}
+      </div>
+    </div>
+  );
+}
+
+/** One lane. Dropping a card on it parks the session in Backlog, or takes it
+ *  out of Backlog when dropped on any other lane (which lane it then shows in
+ *  is still decided by its state). */
+function LaneColumn({ laneKey: l, ...p }: { laneKey: LaneId } & BoardProps) {
+  const lane = LANES[l];
+  const items = p.byLane[l];
+  const Icon = lane.icon;
+  // Cluster the lane's rows by group, ordered by group name (ungrouped last).
+  const groups = clusterByGroup(items, p.tabGroups);
+  const dropRef = useRef<HTMLDivElement>(null);
+  const { dropProps, isDropTarget } = useDrop({
+    ref: dropRef,
+    async onDrop(e) {
+      const id = await droppedSessionId(e.items);
+      if (id) p.onSetBacklog(id, l === 'backlog');
+    },
+  });
+  return (
+    <div
+      ref={dropRef}
+      {...dropProps}
+      className={`flex-none w-[300px] rounded-xl border flex flex-col transition-colors ${isDropTarget ? 'border-indigo-400/60' : lane.alert ? 'border-amber-500/30' : 'border-border'} bg-surface`}
+    >
+      <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-2.5">
+        <span className={`w-[26px] h-[26px] rounded-lg grid place-items-center ${lane.chip}`}><Icon size={15} strokeWidth={2} /></span>
+        <div>
+          <div className={`text-[12px] font-semibold uppercase tracking-wide ${lane.alert ? lane.color : 'text-zinc-400'}`}>{lane.name}</div>
+          <div className="text-[10.5px] text-zinc-600">{lane.sub}</div>
+        </div>
+        <span className={`ml-auto text-[11px] font-semibold rounded-full px-2 py-px ${lane.alert ? 'bg-amber-500/18 text-amber-400' : 'bg-surface-lighter text-zinc-400'}`}>{items.length}</span>
+      </div>
+      <div className="flex flex-col gap-2.5 px-2.5 pb-3">
+        {items.length === 0 && <div className="text-[11px] text-zinc-600 px-2 py-3 text-center">—</div>}
+        {groups.map(({ key, group, rows }) => (
+          <GroupCard
+            key={key}
+            laneKey={l}
+            groupKey={key}
+            group={group}
+            rows={rows}
+            alert={!!lane.alert}
+            {...p}
+          />
+        ))}
       </div>
     </div>
   );
@@ -378,7 +414,7 @@ function clusterByGroup(rows: Row[], tabGroups: Record<string, TabGroupInfo>) {
     });
 }
 
-function GroupCard({ laneKey, groupKey, group, rows, alert, onOpen, collapsed, onToggleCollapse, onAssignGroup }:
+function GroupCard({ laneKey, groupKey, group, rows, alert, onOpen, collapsed, onToggleCollapse, onAssignGroup, onSetBacklog }:
   { laneKey: LaneId; groupKey: string; group: TabGroupInfo | undefined; rows: Row[]; alert: boolean } & Omit<BoardProps, 'byLane' | 'tabGroups'>) {
   const hex = groupHex(group);
   const dropKey = `${laneKey}:${groupKey}`;
@@ -391,13 +427,10 @@ function GroupCard({ laneKey, groupKey, group, rows, alert, onOpen, collapsed, o
   const { dropProps, isDropTarget } = useDrop({
     ref: dropRef,
     async onDrop(e) {
-      for (const item of e.items) {
-        if (item.kind === 'text' && item.types.has(BOARD_DRAG_TYPE)) {
-          const id = await item.getText(BOARD_DRAG_TYPE);
-          if (id) onAssignGroup(id, groupKey === NO_GROUP ? null : groupKey);
-          break;
-        }
-      }
+      const id = await droppedSessionId(e.items);
+      if (!id) return;
+      onAssignGroup(id, groupKey === NO_GROUP ? null : groupKey);
+      onSetBacklog(id, laneKey === 'backlog');
     },
   });
   return (
@@ -471,7 +504,9 @@ function BoardCard({ r, onOpen }:
 
 /* ---------- LIST ---------- */
 
-function ListView({ byLane, onOpen }: { byLane: Record<LaneId, Row[]>; onOpen: (id: string) => void }) {
+type ProjectTag = { name: string; color?: string };
+
+function ListView({ byLane, onOpen, projectOf }: { byLane: Record<LaneId, Row[]>; onOpen: (id: string) => void; projectOf?: Record<string, ProjectTag> }) {
   return (
     <div className="flex-1 overflow-y-auto px-4 pb-6 pt-2">
       {LANE_ORDER.map(l => {
@@ -487,7 +522,7 @@ function ListView({ byLane, onOpen }: { byLane: Record<LaneId, Row[]>; onOpen: (
               <span className="text-[11px] font-semibold rounded-full px-2 py-px bg-surface-lighter text-zinc-400">{items.length}</span>
             </div>
             <div className={`flex flex-col rounded-lg border border-border overflow-hidden bg-surface ${l === 'done' ? 'opacity-70' : ''}`}>
-              {items.map(r => <ListRow key={r.s.id} r={r} onOpen={onOpen} />)}
+              {items.map(r => <ListRow key={r.s.id} r={r} onOpen={onOpen} project={projectOf ? projectOf[r.s.id] ?? null : undefined} />)}
             </div>
           </div>
         );
@@ -496,16 +531,19 @@ function ListView({ byLane, onOpen }: { byLane: Record<LaneId, Row[]>; onOpen: (
   );
 }
 
-function ListRow({ r, onOpen }: { r: Row; onOpen: (id: string) => void }) {
+/** `project`: undefined when the list is scoped to one project (no column),
+ *  null for a session no project claims. */
+function ListRow({ r, onOpen, project }: { r: Row; onOpen: (id: string) => void; project?: ProjectTag | null }) {
   const dotCls = r.live.key === 'run' ? 'bg-emerald-400' : r.live.key === 'wait' ? 'bg-amber-400' : 'bg-zinc-600';
   return (
     <button
       type="button"
       onClick={() => onOpen(r.s.id)}
       className="grid items-center gap-2.5 px-2.5 py-1 border-b border-border last:border-b-0 hover:bg-surface-light transition-colors text-left"
-      style={{ gridTemplateColumns: '8px minmax(0,1fr) auto 84px 44px' }}
+      style={{ gridTemplateColumns: project === undefined ? '8px minmax(0,1fr) auto 84px 44px' : '8px 110px minmax(0,1fr) auto 84px 44px' }}
     >
       <span className={`w-1.5 h-1.5 rounded-full justify-self-center ${dotCls} ${r.live.key !== 'idle' ? 'animate-pulse' : ''}`} />
+      {project !== undefined && <ProjectChip project={project} />}
       <div className="min-w-0 flex items-baseline gap-2">
         <span className="text-[12.5px] font-medium text-zinc-200 truncate shrink-0 max-w-[55%]">{r.s.name}</span>
         <span className="text-[11px] text-zinc-500 truncate">{r.preview || basename(r.s.cwd)}</span>
@@ -514,6 +552,17 @@ function ListRow({ r, onOpen }: { r: Row; onOpen: (id: string) => void }) {
       <PRChip prs={r.prs} />
       <span className="text-[11px] text-zinc-600 text-right">{r.ago}</span>
     </button>
+  );
+}
+
+function ProjectChip({ project }: { project: ProjectTag | null }) {
+  if (!project) return <span className="text-[10.5px] text-zinc-600">—</span>;
+  const hex = GROUP_HEX_COLOR[project.color ?? ''] || project.color || '#5b5d66';
+  return (
+    <span className="inline-flex items-center gap-1.5 min-w-0 text-[10.5px] font-semibold text-zinc-400" title={project.name}>
+      <span className="w-2 h-2 rounded-[2px] shrink-0" style={{ background: hex }} />
+      <span className="truncate">{project.name}</span>
+    </span>
   );
 }
 

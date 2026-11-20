@@ -47,7 +47,7 @@ import { InteractiveTerminalBubble } from './InteractiveTerminalBubble';
 import type { TerminalBubbleHandle } from './InteractiveTerminalBubble';
 import type { TabGroupInfo, ProjectEnvVar } from '../lib/tab-groups';
 import { GROUP_HEX_COLOR } from '../lib/tab-groups';
-import { listProjects, projectOfRepo, scopeToProject, sessionInProject, type Project, type ProjectFolder } from '../lib/project-scope';
+import { listProjects, projectOfRepo, projectOfSession, scopeToProject, sessionInProject, type Project, type ProjectFolder } from '../lib/project-scope';
 import { parseStoredProjects, type StoredFolder, type StoredProject } from '../lib/project-sync';
 import { ProjectDialog } from './ProjectDialog';
 import { ProjectAddFolderModal } from './ProjectAddFolderModal';
@@ -1544,6 +1544,19 @@ export function ChatApp() {
     persistPrefs({ tabGroups: newGroups });
   };
 
+  // Sessions parked in the board's Backlog lane. Synced through preferences
+  // so every window and host shows the same board.
+  const [boardBacklog, setBoardBacklog] = useState<Set<string>>(() => new Set());
+  const handleSetBacklog = (sessionId: string, on: boolean) => {
+    setBoardBacklog(prev => {
+      if (prev.has(sessionId) === on) return prev;
+      const next = new Set(prev);
+      if (on) next.add(sessionId); else next.delete(sessionId);
+      persistPrefs({ boardBacklog: [...next] });
+      return next;
+    });
+  };
+
   const handleTogglePin = (sessionId: string) => {
     setPinnedSessionIds(prev => {
       const next = new Set(prev);
@@ -2681,6 +2694,9 @@ export function ChatApp() {
           }
           if (Array.isArray(prefs.pinnedSessionIds)) {
             setPinnedSessionIds(new Set(prefs.pinnedSessionIds as string[]));
+          }
+          if (Array.isArray(prefs.boardBacklog)) {
+            setBoardBacklog(new Set(prefs.boardBacklog as string[]));
           }
           setStoredProjects(parseStoredProjects(prefs.projects));
           const groupOrder = parseGroupOrder(prefs.groupOrder);
@@ -5718,6 +5734,18 @@ export function ChatApp() {
     () => scopeToProject({ groups: sidebarGroups, map: mergedGroupMap, sessions }, scopedProject),
     [sidebarGroups, mergedGroupMap, sessions, scopedProject],
   );
+  /** With "All projects", the project each board session belongs to — the
+   *  list view tags its rows with it. */
+  const boardProjectOf = useMemo(() => {
+    if (scopedProject) return undefined;
+    const out: Record<string, { name: string; color?: string }> = {};
+    for (const s of boardScope.sessions) {
+      const pid = projectOfSession(s, projectDefs);
+      const p = pid ? projectDefs[pid] : undefined;
+      if (p) out[s.id] = { name: p.name, color: p.color };
+    }
+    return out;
+  }, [boardScope.sessions, projectDefs, scopedProject]);
   /** With "All projects", the sidebar lists one section per project, then
    *  the sessions no project claims. Each section is the scope of its
    *  project, so a group shared by two projects shows under both. */
@@ -7855,6 +7883,9 @@ export function ChatApp() {
                 tabGroupMap={boardScope.map}
                 onSelectSession={handleSelectSession}
                 onAssignGroup={(sid, gid) => gid ? handleAddToGroup(sid, gid) : handleUngroupTab(sid)}
+                backlog={boardBacklog}
+                onSetBacklog={handleSetBacklog}
+                projectOf={boardProjectOf}
               />
             ) : activeNavView === 'agent' ? (
               client ? <AgentView client={client} onOpenSession={handleSelectSession} /> : null
