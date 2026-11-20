@@ -552,7 +552,8 @@ function ListRow({ r, onOpen, project }: { r: Row; onOpen: (id: string) => void;
         <span className="text-[12.5px] font-medium text-zinc-200 truncate shrink-0 max-w-[55%]">{r.s.name}</span>
         <span className="text-[11px] text-zinc-500 truncate">{r.preview || basename(r.s.cwd)}</span>
       </div>
-      <QABadge qa={r.qa} />
+      {/* Empty cell, not a missing one: the grid keeps its columns. */}
+      {r.qa.tone === 'none' ? <span /> : <QABadge qa={r.qa} />}
       <PRChip prs={r.prs} />
       <span className="text-[11px] text-zinc-600 text-right">{r.ago}</span>
     </button>
