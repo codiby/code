@@ -67,6 +67,7 @@ const LANES: Record<LaneId, {
   done:    { name: 'Done',       sub: 'Merged · closed',          icon: CheckCircle2, color: 'text-emerald-400', chip: 'bg-emerald-500/12 text-emerald-400' },
 };
 const LANE_ORDER: LaneId[] = ['needs', 'working', 'review', 'done'];
+const VIEW_KEY = 'sessionsBoardView';
 const DONE_LIMIT = 30;
 
 function relTime(ts?: number): string {
@@ -105,7 +106,14 @@ interface Row {
 
 export function SessionsBoardView(props: SessionsBoardViewProps) {
   const { sessions, statuses, streaming, hasPermission, lastMessageAt, lastPreview, prLinks, tabGroups, tabGroupMap, onSelectSession, onAssignGroup } = props;
-  const [view, setView] = useState<'board' | 'list'>('board');
+  // Reopening the overview lands on whichever layout was used last.
+  const [view, setViewState] = useState<'board' | 'list'>(() => {
+    try { return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'board'; } catch { return 'board'; }
+  });
+  const setView = (v: 'board' | 'list') => {
+    setViewState(v);
+    try { localStorage.setItem(VIEW_KEY, v); } catch { /* storage unavailable */ }
+  };
   const [openId, setOpenId] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   // Collapsed group containers, keyed by `lane:groupKey`.
@@ -399,7 +407,7 @@ function GroupCard({ laneKey, groupKey, group, rows, alert, onOpen, collapsed, o
       className="rounded-xl border overflow-hidden transition-colors"
       style={{
         borderColor: isDropTarget ? hex : `${hex}40`,
-        background: `linear-gradient(180deg, ${hex}17, ${hex}08), var(--color-surface-light)`,
+        background: 'var(--color-surface-light)',
         outline: isDropTarget ? `2px dashed ${hex}` : undefined,
         outlineOffset: -2,
       }}
@@ -441,8 +449,7 @@ function BoardCard({ r, onOpen }:
     <div
       {...dragProps}
       onClick={() => onOpen(r.s.id)}
-      className={`text-left rounded-lg border border-border px-2.5 py-2 cursor-grab active:cursor-grabbing hover:border-border-light hover:-translate-y-px transition-all ${isDragging ? 'opacity-40' : ''}`}
-      style={{ background: 'linear-gradient(180deg, rgba(255,255,255,.022), transparent 40%), var(--color-surface-lighter)' }}
+      className={`text-left rounded-lg border border-border px-2.5 py-2 cursor-grab active:cursor-grabbing hover:border-border-light hover:-translate-y-px transition-all bg-surface-lighter ${isDragging ? 'opacity-40' : ''}`}
     >
       <div className="flex items-center gap-2 mb-1">
         <LiveDot live={r.live} />
@@ -473,13 +480,13 @@ function ListView({ byLane, onOpen }: { byLane: Record<LaneId, Row[]>; onOpen: (
         if (!items.length) return null;
         const Icon = lane.icon;
         return (
-          <div key={l} className="mb-1">
-            <div className="flex items-center gap-2.5 px-1.5 pt-4 pb-2">
+          <div key={l}>
+            <div className="flex items-center gap-2 px-1 pt-3 pb-1.5">
               <span className={`w-[18px] h-[18px] rounded grid place-items-center ${lane.chip}`}><Icon size={11} strokeWidth={2} /></span>
               <h3 className={`text-[11px] font-bold uppercase tracking-wide ${lane.alert ? lane.color : 'text-zinc-400'}`}>{lane.name}</h3>
               <span className="text-[11px] font-semibold rounded-full px-2 py-px bg-surface-lighter text-zinc-400">{items.length}</span>
             </div>
-            <div className={`flex flex-col rounded-xl border border-border overflow-hidden bg-surface ${l === 'done' ? 'opacity-70' : ''}`}>
+            <div className={`flex flex-col rounded-lg border border-border overflow-hidden bg-surface ${l === 'done' ? 'opacity-70' : ''}`}>
               {items.map(r => <ListRow key={r.s.id} r={r} onOpen={onOpen} />)}
             </div>
           </div>
@@ -495,13 +502,13 @@ function ListRow({ r, onOpen }: { r: Row; onOpen: (id: string) => void }) {
     <button
       type="button"
       onClick={() => onOpen(r.s.id)}
-      className="grid items-center gap-3.5 px-3.5 py-2.5 border-b border-border last:border-b-0 hover:bg-surface-light transition-colors text-left"
-      style={{ gridTemplateColumns: '10px minmax(0,1.6fr) auto 92px 56px' }}
+      className="grid items-center gap-2.5 px-2.5 py-1 border-b border-border last:border-b-0 hover:bg-surface-light transition-colors text-left"
+      style={{ gridTemplateColumns: '8px minmax(0,1fr) auto 84px 44px' }}
     >
-      <span className={`w-2 h-2 rounded-full justify-self-center ${dotCls} ${r.live.key !== 'idle' ? 'animate-pulse' : ''}`} />
-      <div className="min-w-0">
-        <div className="text-[13px] font-semibold text-zinc-200 truncate">{r.s.name}</div>
-        <div className="text-[11.5px] text-zinc-500 truncate mt-0.5">{r.preview || basename(r.s.cwd)}</div>
+      <span className={`w-1.5 h-1.5 rounded-full justify-self-center ${dotCls} ${r.live.key !== 'idle' ? 'animate-pulse' : ''}`} />
+      <div className="min-w-0 flex items-baseline gap-2">
+        <span className="text-[12.5px] font-medium text-zinc-200 truncate shrink-0 max-w-[55%]">{r.s.name}</span>
+        <span className="text-[11px] text-zinc-500 truncate">{r.preview || basename(r.s.cwd)}</span>
       </div>
       <QABadge qa={r.qa} />
       <PRChip prs={r.prs} />
