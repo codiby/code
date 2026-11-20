@@ -96,6 +96,21 @@ export const RichInput = forwardRef<HTMLDivElement, Props>(function RichInput(pr
     else onChange(text);
   };
 
+  // Shift+Enter: insert the newline ourselves. Chromium's native line break at
+  // the end of a line writes `abc<br><br>` (the second <br> only gives the new
+  // line height), which serializes as two newlines.
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    onKeyDown?.(e);
+    if (e.defaultPrevented || e.key !== 'Enter' || composingRef.current || e.nativeEvent.isComposing) return;
+    const el = elRef.current;
+    const c = el && getCaret(el);
+    if (!c) return;
+    e.preventDefault();
+    const at = c.start + 1;
+    desiredCaretRef.current = { start: at, end: at };
+    onChange(value.slice(0, c.start) + '\n' + value.slice(c.end));
+  };
+
   const handleInput = () => {
     if (composingRef.current) return; // wait for compositionend
     flush();
@@ -116,7 +131,7 @@ export const RichInput = forwardRef<HTMLDivElement, Props>(function RichInput(pr
       onInput={handleInput}
       onCompositionStart={() => { composingRef.current = true; }}
       onCompositionEnd={() => { composingRef.current = false; flush(); }}
-      onKeyDown={onKeyDown}
+      onKeyDown={handleKeyDown}
       onPaste={onPaste}
       onFocus={onFocus}
     />
