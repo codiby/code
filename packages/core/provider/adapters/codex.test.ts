@@ -4,7 +4,7 @@ import { listCodexModels, type CodexHandlers } from '../codex-app-server';
 import type { ProviderEvents, SpawnOptions } from '../types';
 const opts: SpawnOptions = { sessionId: 'test', cwd: '/tmp', model: null, permissionMode: 'default', effort: 'high' };
 const settle = async () => { for (let i = 0; i < 60; i++) await Promise.resolve(); };
-function harness(options = opts, startup = Promise.resolve(), hangInterrupt = false) {
+function harness(options = opts, startup = Promise.resolve(), hangInterrupt = false, interruptWaitMs?: number) {
   const calls: any[] = [], output: any[] = [];
   let handlers!: CodexHandlers;
   let turn = 0;
@@ -25,7 +25,7 @@ function harness(options = opts, startup = Promise.resolve(), hangInterrupt = fa
     output.push({ event: key, args });
     if (key === 'onPermissionRequest') return approval.promise;
   } }) as ProviderEvents;
-  const session = new CodexAdapter(h => { handlers = h; return connection; }).spawn(options, events);
+  const session = new CodexAdapter(h => { handlers = h; return connection; }, interruptWaitMs).spawn(options, events);
   const notify = (method: string, params: any) => handlers.notification(method, { threadId: 'thread', turnId: String(turn), ...params });
   const complete = (status = 'completed') => notify('turn/completed', { turn: { id: String(turn), status } });
   return { session, calls, output, notify, complete, approval, get handlers() { return handlers; } };
@@ -82,8 +82,68 @@ test('command approvals return a one-time decision; stale approvals are denied',
   expect(await answer).toEqual({ decision: 'decline' });
   h.complete('interrupted'); await settle(); await h.session.close();
 });
-test('serializes interrupted turns and ignores their late text', async () => {
-  const h = harness(); await h.session.sendUserMessage({ text: 'old' }); await settle();
+test('queues mid-turn messages via ProviderSessionBase and drains them together into one turn', async () => {
+  const h = harness();
+  await h.session.sendUserMessage({ id: 'q1', text: 'first' }); await settle();
+  await h.session.sendUserMessage({ id: 'q2', text: 'second' }); await settle();
+  await h.session.sendUserMessage({ id: 'q3', text: 'third' }); await settle();
+  await h.session.sendUserMessage({ id: 'q4', text: 'fourth' }); await settle();
+  expect(h.calls.filter(x => x.method === 'turn/interrupt')).toHaveLength(0);
+  expect(h.calls.filter(x => x.method === 'turn/start')).toHaveLength(1);
+  expect(h.session.getQueuedMessages?.().map(m => m.id)).toEqual(['q2', 'q3', 'q4']);
+  expect(h.session.cancelQueuedMessage?.('q2')).toBe(true);
+  h.notify('item/completed', { item: { id: 'a1', type: 'agentMessage', text: 'ans1' } });
+  h.complete(); await settle();
+  expect(h.calls.filter(x => x.method === 'turn/start')).toHaveLength(2);
+  expect(h.calls.filter(x => x.method === 'turn/start')[1].params.input[0].text).toBe('third\n\nfourth');
+  h.notify('item/completed', { item: { id: 'a3', type: 'agentMessage', text: 'ans34' } });
+  h.complete(); await settle();
+  expect(h.output.filter(x => x.event === 'onAssistantText').map(x => x.args[0])).toEqual(['ans1', 'ans34']);
+  expect(h.output.filter(x => x.event === 'onTurnComplete')).toHaveLength(2);
+  await h.session.close();
+});
+test('interrupt with queued messages stops the active Codex turn and continues with the queued batch', async () => {
+  const h = harness(opts, Promise.resolve(), false, 10);
+  await h.session.sendUserMessage({ id: 'q1', text: 'first' }); await settle();
+  await h.session.sendUserMessage({ id: 'q2', text: 'steer-1' }); await settle();
+  await h.session.sendUserMessage({ id: 'q3', text: 'steer-2' }); await settle();
+  await h.session.interrupt();
+  expect(h.session.getQueuedMessages?.()).toEqual([]);
+  h.complete('interrupted'); await settle();
+  const starts = h.calls.filter(x => x.method === 'turn/start');
+  expect(starts).toHaveLength(2);
+  expect(starts[1].params.input[0].text).toBe('steer-1\n\nsteer-2');
+  h.notify('item/completed', { item: { id: 'a2', type: 'agentMessage', text: 'steered' } });
+  h.complete(); await settle();
+  expect(h.output.filter(x => x.event === 'onAssistantText').map(x => x.args[0])).toEqual(['steered']);
+  await h.session.close();
+});
+test('steers queued messages into the active Codex turn via turn/steer right after a tool finishes', async () => {
+  const h = harness();
+  await h.session.sendUserMessage({ id: 'q1', text: 'run check' }); await settle();
+  h.notify('item/started', { item: { id: 'cmd-1', type: 'commandExecution', command: 'ls', cwd: '/tmp' } });
+  await h.session.sendUserMessage({ id: 'q2', text: 'also check tests' });
+  await h.session.sendUserMessage({ id: 'q3', text: 'skip lint' });
+  expect(h.calls.filter(x => x.method === 'turn/steer')).toHaveLength(0);
+  h.notify('item/completed', { item: { id: 'cmd-1', type: 'commandExecution', command: 'ls', cwd: '/tmp', aggregatedOutput: 'ok', exitCode: 0 } });
+  await settle();
+  const steers = h.calls.filter(x => x.method === 'turn/steer');
+  expect(steers).toHaveLength(1);
+  expect(steers[0].params).toMatchObject({
+    threadId: 'thread',
+    expectedTurnId: '1',
+    input: [{ type: 'text', text: 'also check tests\n\nskip lint', text_elements: [] }],
+  });
+  expect(h.calls.filter(x => x.method === 'turn/interrupt')).toHaveLength(0);
+  expect(h.session.getQueuedMessages?.()).toEqual([]);
+  h.complete(); await settle();
+  expect(h.output.filter(x => x.event === 'onTurnComplete')).toHaveLength(1);
+  await h.session.close();
+});
+test('serializes interrupted turns (barge-in) and ignores their late text', async () => {
+  const h = harness(opts, Promise.resolve(), false, 10);
+  await h.session.sendUserMessage({ text: 'old' }); await settle();
+  await h.session.interrupt();
   await h.session.sendUserMessage({ text: 'new' }); await settle();
   expect(h.calls.filter(x => x.method === 'turn/start')).toHaveLength(1);
   h.notify('item/completed', { item: { id: 'old', type: 'agentMessage', text: 'stale' } });
@@ -181,8 +241,9 @@ test('turn completion clears compaction even when its item-completed event is ab
 });
 
 test('a slow turn/interrupt keeps the runtime alive; the next turn waits for turn/completed', async () => {
-  const h = harness(opts, Promise.resolve(), true);
+  const h = harness(opts, Promise.resolve(), true, 10);
   await h.session.sendUserMessage({ text: 'long command' }); await settle();
+  await h.session.interrupt();
   await h.session.sendUserMessage({ text: 'barge-in' }); await settle();
   // Codex has not acknowledged the interrupt yet: no second turn, no failure.
   expect(h.calls.filter(x => x.method === 'turn/interrupt')).toHaveLength(1);

@@ -471,6 +471,15 @@ export interface ChatMessage {
   source?: { channelType: string; channelId: string; peerName?: string; trusted: boolean };
 }
 
+/** A user message waiting in the server's `ProviderSessionBase` turn queue. */
+export interface QueuedMessage {
+  id: string;
+  content: string;
+  images?: { media_type: string; data: string }[];
+  timestamp: number;
+  source?: { channelType: string; channelId: string; peerName?: string; trusted: boolean };
+}
+
 /**
  * A terminal as a first-class resource. Fetched from
  * `GET /sessions/:id/terminals` on connect and kept in sync via the
@@ -675,6 +684,8 @@ export interface SessionState {
   initInfo: SessionInitInfo | null;
   /** Live model list for the picker. Empty until the provider reports in. */
   supportedModels: SupportedModel[];
+  /** User messages currently waiting in the server's turn queue. */
+  queuedMessages?: QueuedMessage[];
   // UI state
   input: string;
   inputHistory: string[];
@@ -863,7 +874,9 @@ type ClientCallbacks = {
   onCompaction?: (sessionId: string, active: boolean) => void;
   onPermissionRequest: (sessionId: string, req: PermissionRequest) => void;
   onPermissionCancelled: (sessionId: string, requestId: string) => void;
-  onStatus: (sessionId: string, status: string) => void;
+  onStatus: (sessionId: string, status: string, extra?: { hasQueued?: boolean }) => void;
+  /** Server-managed turn queue changed for this session (enqueue, dequeue, cancel, clear). */
+  onQueueUpdated?: (sessionId: string, queue: QueuedMessage[]) => void;
   /** Voice mode is listening, speaking or off for a session (floating bubble). */
   onVoiceState?: (sessionId: string, state: VoiceActivity) => void;
   onTerminalData: (sessionId: string, procId: string, text: string) => void;
@@ -1414,7 +1427,10 @@ export class ClaudeClient {
         this.callbacks.onPermissionCancelled(sessionId, msg.requestId as string);
         break;
       case 'status':
-        this.callbacks.onStatus(sessionId, msg.status as string);
+        this.callbacks.onStatus(sessionId, msg.status as string, { hasQueued: msg.hasQueued === true });
+        break;
+      case 'queue_updated':
+        this.callbacks.onQueueUpdated?.(sessionId, (msg.queue as QueuedMessage[]) || []);
         break;
       case 'voice_state':
         this.callbacks.onVoiceState?.(sessionId, msg.state as VoiceActivity);
@@ -1661,8 +1677,25 @@ export class ClaudeClient {
   // Chat
   // ---------------------------------------------------------------------------
 
-  sendMessage(sessionId: string, text: string, images?: { media_type: string; data: string }[]) {
-    this.send({ type: 'send_message', sessionId, text, images, client: messageClient() });
+  sendMessage(
+    sessionId: string,
+    text: string,
+    images?: { media_type: string; data: string }[],
+    opts?: { id?: string; interrupt?: boolean },
+  ) {
+    this.send({
+      type: 'send_message',
+      sessionId,
+      text,
+      images,
+      client: messageClient(),
+      ...(opts?.id ? { id: opts.id } : {}),
+      ...(typeof opts?.interrupt === 'boolean' ? { interrupt: opts.interrupt } : {}),
+    });
+  }
+
+  cancelQueuedMessage(sessionId: string, messageId: string) {
+    this.send({ type: 'cancel_queued_message', sessionId, messageId });
   }
 
   respondToPermission(sessionId: string, requestId: string, allow: boolean, updatedInput?: Record<string, unknown>) {

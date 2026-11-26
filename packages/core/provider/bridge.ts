@@ -26,6 +26,7 @@ export type BridgeDeps = {
   broadcastToSession: (sessionId: string, msg: object) => void;
   sendBrowserRequest: (sessionId: string, msg: object) => void;
   broadcastSessionList: () => void;
+  onUserMessageStart?: (sessionId: string, message: ChatMessage) => void;
   onTurnComplete?: (sessionId: string, info: TurnCompleteInfo) => void;
   onError?: (sessionId: string, error: Error) => void;
   onExit?: (sessionId: string, code: number | null) => void;
@@ -415,9 +416,36 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       return requestPermissionDecision(session, deps, { ...req, input: inputRecord });
     },
 
+    onMessageStart(msg) {
+      if (session.providerSessionGen !== gen) return;
+      session.replayDone = true;
+      const chatMsg: ChatMessage = {
+        id: msg.id,
+        role: 'user',
+        content: msg.content,
+        timestamp: msg.timestamp,
+        images: msg.images,
+        ...(msg.source ? { source: msg.source } : {}),
+        ...(msg.origin ? { origin: msg.origin as ChatMessage['origin'] } : {}),
+      };
+      if (addMessage(session.id, chatMsg)) {
+        deps.broadcastToSession(session.id, { type: 'message', sessionId: session.id, message: chatMsg });
+      }
+      deps.onUserMessageStart?.(session.id, chatMsg);
+      updateSessionState(session.id, s => ({ ...s, isStreaming: true, wasInterrupted: false }));
+      deps.broadcastToSession(session.id, { type: 'status', sessionId: session.id, status: 'streaming' });
+    },
+
+    onQueueChange(queue) {
+      if (session.providerSessionGen !== gen) return;
+      updateSessionState(session.id, s => ({ ...s, queuedMessages: queue }));
+      deps.broadcastToSession(session.id, { type: 'queue_updated', sessionId: session.id, queue });
+    },
+
     onTurnComplete(info) {
       // Set by a Stop (or an error) during this turn and cleared below; dispatch needs to know.
       const stopped = getSessionState(session.id).wasInterrupted;
+      const hasQueuedNext = !!info.hasQueuedNext;
       compaction(false);
       deps.onTurnComplete?.(session.id, info);
       if (info.resultText) {
@@ -435,13 +463,25 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
         }
       }
       session.replayDone = true;
-      updateSessionState(session.id, s => ({ ...s, partialText: '', partialThinking: '', isStreaming: false, wasInterrupted: false, permRequest: null }));
-      deps.broadcastToSession(session.id, { type: 'status', sessionId: session.id, status: 'turn_complete' });
+      updateSessionState(session.id, s => ({
+        ...s,
+        partialText: '',
+        partialThinking: '',
+        isStreaming: hasQueuedNext,
+        wasInterrupted: false,
+        permRequest: null,
+      }));
+      deps.broadcastToSession(session.id, {
+        type: 'status',
+        sessionId: session.id,
+        status: 'turn_complete',
+        ...(hasQueuedNext ? { hasQueued: true } : {}),
+      });
       // `info` tells dispatch whether resultText is the model's answer or a provider error.
       handleAgentTurnComplete(session.id, info, { interrupted: stopped });
       // Generic "session finished" alert for any session but the agent's,
       // whose replies already go back to its channels through dispatch.
-      if (session.id !== MAIN_SESSION_ID) {
+      if (session.id !== MAIN_SESSION_ID && !hasQueuedNext) {
         try {
           const preview = (info.resultText || '').slice(0, 200);
           if (preview.trim()) {
@@ -507,7 +547,18 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       // interrupted so the UI can render a red dot instead of leaving the
       // user staring at a stuck "thinking" indicator forever.
       const interrupted = state.isStreaming;
-      updateSessionState(session.id, s => ({ ...s, partialText: '', partialThinking: '', isStreaming: false, wasInterrupted: interrupted || s.wasInterrupted }));
+      const hadQueued = state.queuedMessages.length > 0;
+      updateSessionState(session.id, s => ({
+        ...s,
+        partialText: '',
+        partialThinking: '',
+        isStreaming: false,
+        queuedMessages: [],
+        wasInterrupted: interrupted || s.wasInterrupted,
+      }));
+      if (hadQueued) {
+        deps.broadcastToSession(session.id, { type: 'queue_updated', sessionId: session.id, queue: [] });
+      }
       deps.broadcastToSession(session.id, { type: 'status', sessionId: session.id, status: 'disconnected' });
       if (interrupted) {
         deps.broadcastToSession(session.id, { type: 'status', sessionId: session.id, status: 'interrupted' });

@@ -23,6 +23,32 @@ export type ImageInput = {
   data: string;
 };
 
+/** Input accepted by `ProviderSession.sendUserMessage`. */
+export type UserMessageInput = {
+  /** Optional stable id (e.g. client-generated) used for queue tracking & dedup. */
+  id?: string;
+  /** Prompt text sent to the underlying provider (may include context notices). */
+  text: string;
+  /** Clean user-facing text shown in the queue bubble and transcript. Defaults to `text`. */
+  displayText?: string;
+  images?: ImageInput[];
+  /** Optional metadata carried until the turn actually begins. */
+  meta?: {
+    source?: { channelType: string; channelId: string; peerName?: string; trusted: boolean };
+    origin?: unknown;
+  };
+};
+
+/** A user message waiting in `ProviderSessionBase`'s turn queue. */
+export type QueuedMessage = {
+  id: string;
+  content: string;
+  images?: ImageInput[];
+  timestamp: number;
+  source?: { channelType: string; channelId: string; peerName?: string; trusted: boolean };
+  origin?: unknown;
+};
+
 /** Per-call wall-clock budget for a remote MCP server's tools, in ms. Adapters
  *  pass it through to the provider SDK, which otherwise applies its own (much
  *  shorter) default — see the `codiby-code` spec in lifecycle.ts. */
@@ -170,6 +196,10 @@ export type TurnCompleteInfo = {
   isError?: boolean;
   /** Error details a failed turn carried (Claude's `result.errors`). */
   errors?: string[];
+  /** Set by `ProviderSessionBase` when another queued user message starts
+   *  immediately after this turn, so the bridge keeps the session streaming
+   *  and skips idle chimes / push notifications. */
+  hasQueuedNext?: boolean;
 };
 
 /**
@@ -229,6 +259,11 @@ export interface ProviderEvents {
   onTaskEvent?(event: TaskEvent): void;
   onModelsAvailable(models: ProviderModelInfo[]): void;
   onPermissionRequest(req: PermissionRequestDetail): Promise<PermissionDecision>;
+  /** Fired by `ProviderSessionBase` right when a user message begins its turn
+   *  (immediately when idle, or when dequeued after the previous turn finishes). */
+  onMessageStart?(msg: QueuedMessage): void;
+  /** Fired by `ProviderSessionBase` whenever the session's queued messages change. */
+  onQueueChange?(queue: QueuedMessage[]): void;
   onTurnComplete(info: TurnCompleteInfo): void;
   onError(err: Error): void;
   onExit(code: number | null): void;
@@ -241,8 +276,14 @@ export interface ProviderEvents {
 export interface ProviderSession {
   readonly sessionId: string;
   readonly provider: string;
-  sendUserMessage(input: { text: string; images?: ImageInput[] }): Promise<void>;
-  interrupt(): Promise<void>;
+  sendUserMessage(input: UserMessageInput): Promise<void>;
+  interrupt(opts?: { clearQueue?: boolean; beforeDrain?: () => void }): Promise<void>;
+  /** Snapshot of user messages currently waiting in the turn queue. */
+  getQueuedMessages?(): QueuedMessage[];
+  /** Remove a single queued message by id before it starts. Returns true if found. */
+  cancelQueuedMessage?(id: string): boolean;
+  /** Drop all queued messages without interrupting the active turn. */
+  clearQueue?(): void;
   setModel(model: string | null): Promise<void>;
   setPermissionMode(mode: PermissionMode): Promise<void>;
   /** Follow a workspace change mid-session (see session/workspace.ts).

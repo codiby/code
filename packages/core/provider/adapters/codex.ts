@@ -44,6 +44,8 @@ const INTERRUPT_GIVE_UP_MS = 120_000;
 type TurnState = {
   id: string | null;
   cancelled: boolean;
+  /** True only while Codex's turn is actively running (after `turn/start` and before `turn/completed`). */
+  steerEligible: boolean;
   started: ReturnType<typeof Promise.withResolvers<string | null>>;
   done: ReturnType<typeof Promise.withResolvers<any>>;
   texts: Map<string, string>;
@@ -62,7 +64,7 @@ export class CodexProviderSession extends ProviderSessionBase {
   private approvals: Promise<unknown> = Promise.resolve();
   private failed = false;
 
-  constructor(private opts: SpawnOptions, events: ProviderEvents, connect: CodexConnect) {
+  constructor(private opts: SpawnOptions, events: ProviderEvents, connect: CodexConnect, private interruptWaitMs = INTERRUPT_WAIT_MS) {
     super('codex', opts.sessionId, events);
     this.opts = { ...opts };
     this.connection = connect({
@@ -116,14 +118,38 @@ export class CodexProviderSession extends ProviderSessionBase {
     }).catch(() => {});
   }
 
-  async sendUserMessage(input: { text: string; images?: ImageInput[] }) {
+  protected async dispatchUserMessage(input: { text: string; images?: ImageInput[] }) {
     if (this.closed) return;
     this.events.onCompaction?.(false);
-    if (this.active) { this.active.cancelled = true; void this.interruptTurn(this.active); }
     const previous = this.pendingRun;
-    const state: TurnState = { id: null, cancelled: false, started: Promise.withResolvers(), done: Promise.withResolvers(), texts: new Map(), tools: new Set() };
+    const state: TurnState = { id: null, cancelled: false, steerEligible: false, started: Promise.withResolvers(), done: Promise.withResolvers(), texts: new Map(), tools: new Set() };
     this.active = state;
     this.pendingRun = this.run(input, state, previous);
+  }
+
+  /**
+   * Inject queued user messages into the active Codex turn via `turn/steer`
+   * right after a tool batch finishes. Uses `expectedTurnId` so a turn that
+   * already ended rejects cleanly (non-fatal) and falls back to `onTurnComplete`.
+   */
+  protected async steerTurn(input: { text: string; images?: ImageInput[] }): Promise<boolean> {
+    const state = this.running;
+    if (this.closed || this.failed || !state || this.active !== state || state.cancelled || !state.id || !state.steerEligible) {
+      return false;
+    }
+    try {
+      await this.connection.request('turn/steer', {
+        threadId: this.threadId,
+        expectedTurnId: state.id,
+        input: [
+          ...(input.images || []).map(image => ({ type: 'image', url: `data:${image.media_type};base64,${image.data}` })),
+          ...(input.text ? [{ type: 'text', text: input.text, text_elements: [] }] : []),
+        ],
+      }, { timeoutMs: 10_000, fatal: false });
+      return !this.closed && !state.cancelled;
+    } catch {
+      return false;
+    }
   }
 
   private async run(input: { text: string; images?: ImageInput[] }, state: TurnState, previous: Promise<void>) {
@@ -148,8 +174,10 @@ export class CodexProviderSession extends ProviderSessionBase {
         ...permissions,
       });
       state.id = result.turn.id;
+      state.steerEligible = true;
       state.started.resolve(state.id);
       const turn = await state.done.promise;
+      state.steerEligible = false;
       if (!current()) return;
       if (turn.status === 'interrupted') state.cancelled = true;
       if (state.cancelled) return;
@@ -175,12 +203,14 @@ export class CodexProviderSession extends ProviderSessionBase {
     if (!state) return;
     if (method === 'turn/started') {
       state.id = params.turn.id;
+      state.steerEligible = true;
       state.started.resolve(state.id);
       return;
     }
     if (params.turnId && state.id && params.turnId !== state.id) return;
     if (method === 'turn/completed') {
       if (state.id && params.turn.id !== state.id) return;
+      state.steerEligible = false;
       state.done.resolve(params.turn);
       return;
     }
@@ -290,7 +320,7 @@ export class CodexProviderSession extends ProviderSessionBase {
    * connection: the turn is released by its own `turn/completed`, and only if
    * that never comes does it get released locally after INTERRUPT_GIVE_UP_MS.
    */
-  private async interruptTurn(state: TurnState) {
+  private async abortTurn(state: TurnState) {
     const id = await state.started.promise;
     if (!id || this.closed) return;
     const answer = this.connection
@@ -302,15 +332,12 @@ export class CodexProviderSession extends ProviderSessionBase {
     if (answered) return;
     state.done.resolve({ status: 'interrupted' });
   }
-  async interrupt() {
+  protected async interruptTurn() {
     this.events.onCompaction?.(false);
     const state = this.active;
     if (!state) return;
     state.cancelled = true;
-    // The bridge awaits this before echoing a barge-in message; don't hold it
-    // for the whole abort. The next turn still waits for this one through
-    // `pendingRun`, so nothing overlaps on Codex's side.
-    await Promise.race([this.interruptTurn(state), Bun.sleep(INTERRUPT_WAIT_MS)]);
+    await Promise.race([this.abortTurn(state), Bun.sleep(this.interruptWaitMs)]);
   }
   async setModel(model: string | null) { this.opts.model = model; }
   async setPermissionMode(mode: PermissionMode) { this.opts.permissionMode = mode; }
@@ -329,6 +356,9 @@ export class CodexProviderSession extends ProviderSessionBase {
 
 export class CodexAdapter extends Adapter {
   readonly name = 'codex';
-  constructor(private connect: CodexConnect = handlers => new CodexAppServer(handlers)) { super(); }
-  spawn(opts: SpawnOptions, events: ProviderEvents): ProviderSession { return new CodexProviderSession(opts, events, this.connect); }
+  constructor(
+    private connect: CodexConnect = handlers => new CodexAppServer(handlers),
+    private interruptWaitMs = INTERRUPT_WAIT_MS,
+  ) { super(); }
+  spawn(opts: SpawnOptions, events: ProviderEvents): ProviderSession { return new CodexProviderSession(opts, events, this.connect, this.interruptWaitMs); }
 }

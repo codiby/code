@@ -9,7 +9,7 @@ import { loadMessages, loadTasks, loadUIState, saveTasks, saveUIState, appendMes
 import { markUserMessage, touchSession, unarchiveSession } from './sessions';
 import { trackTurnState } from './interrupted';
 import { pruneTasks, restoreStoredTasks } from './tasks';
-import type { ProviderModelInfo, SubagentTask } from '../provider/types';
+import type { ProviderModelInfo, QueuedMessage, SubagentTask } from '../provider/types';
 
 export interface ChatMessage {
   id: string;
@@ -137,6 +137,8 @@ export interface SessionState {
    * falls back to its built-in list while it's still empty.
    */
   supportedModels: ProviderModelInfo[];
+  /** User messages currently waiting in `ProviderSessionBase`'s turn queue. */
+  queuedMessages: QueuedMessage[];
   /**
    * Sub-agent / workflow tasks by task id (see session/tasks.ts). Replace the
    * map, never mutate it: a new map is what schedules its tasks.json write.
@@ -179,6 +181,7 @@ export function emptyState(): SessionState {
     permRequest: null,
     initInfo: null,
     supportedModels: [],
+    queuedMessages: [],
     ui: emptyUIState(),
   };
 }
@@ -460,6 +463,7 @@ export function getStateForClient(sessionId: string) {
     permRequest: state.permRequest,
     initInfo: state.initInfo,
     supportedModels: state.supportedModels,
+    queuedMessages: state.queuedMessages,
     ...state.ui,
   };
 }

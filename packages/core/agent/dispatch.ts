@@ -440,7 +440,7 @@ export function handleAgentTurnComplete(sessionId: string, info?: TurnCompleteIn
     // with the agent's own output is the provider getting to a message queued
     // during the previous turn, so that message's channel gets it too.
     const opener = segment.find(m => m.role !== 'system' && !m.parentToolUseId && !m.agentId);
-    const queuedTurn = opener?.role !== 'user';
+    const queuedTurn = opener?.role !== 'user' || (!!opener?.source && pendingOrigins.length === 0);
     const origins: ChannelAddress[] = [];
     for (const addr of [...(queuedTurn ? carriedOrigins : []), ...pendingOrigins.map(o => o.addr)]) {
       if (!origins.some(o => sameAddress(o, addr))) origins.push(addr);

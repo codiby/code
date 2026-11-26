@@ -7,6 +7,7 @@ import {
   type ChatMessage,
   type ConnectionStatus,
   type PermissionRequest,
+  type QueuedMessage,
   type SessionInfo,
   type SupportedModel,
   type TerminalInfo,
@@ -37,6 +38,7 @@ type SessionRuntime = {
   /** Last turn died without onTurnComplete — drives the red dot. */
   wasInterrupted: boolean;
   permRequest: PermissionRequest | null;
+  queuedMessages: QueuedMessage[];
   /** False until the first `session_state` snapshot lands; drives the
    *  bottom loader bar while the active session's history is fetching. */
   hydrated: boolean;
@@ -49,6 +51,7 @@ const EMPTY_RUNTIME: SessionRuntime = {
   isStreaming: false,
   wasInterrupted: false,
   permRequest: null,
+  queuedMessages: [],
   hydrated: false,
 };
 
@@ -250,6 +253,7 @@ export function MobileApp() {
             isCompacting: !!state.isCompacting,
             wasInterrupted: !!state.wasInterrupted,
             permRequest: state.permRequest,
+            queuedMessages: state.queuedMessages || [],
             hydrated: true,
           },
         }));
@@ -309,7 +313,13 @@ export function MobileApp() {
           return { ...prev, [sessionId]: { ...cur, isCompacting: active, isStreaming: active || cur.isStreaming } };
         });
       },
-      onStatus: (sessionId, status) => {
+      onQueueUpdated: (sessionId, queue) => {
+        setRuntime((prev) => {
+          const cur = prev[sessionId] || EMPTY_RUNTIME;
+          return { ...prev, [sessionId]: { ...cur, queuedMessages: queue } };
+        });
+      },
+      onStatus: (sessionId, status, extra) => {
         if (['turn_complete', 'interrupted', 'disconnected', 'error'].includes(status)) {
           setRuntime(prev => {
             const cur = prev[sessionId];
@@ -341,6 +351,7 @@ export function MobileApp() {
           return;
         }
         if (status === 'turn_complete') {
+          const hasQueued = !!extra?.hasQueued;
           // Only chime when the session was actually streaming before this
           // event — avoids chiming on reconnect/replay where the SDK emits
           // a turn_complete for an already-finished historic turn.
@@ -349,24 +360,26 @@ export function MobileApp() {
             const cur = prev[sessionId];
             if (!cur) return prev;
             wasStreaming = !!cur.isStreaming;
-            return { ...prev, [sessionId]: { ...cur, isStreaming: false, wasInterrupted: false, permRequest: null, partialText: '', partialThinking: '' } };
+            return { ...prev, [sessionId]: { ...cur, isStreaming: hasQueued, wasInterrupted: false, permRequest: null, partialText: '', partialThinking: '' } };
           });
-          if (wasStreaming) playChime();
-          // Flash the green "turn complete" dot for the inactive session list,
-          // then clear after a few seconds (matches desktop behavior).
-          setTurnCompleteSet((prev) => {
-            const next = new Set(prev);
-            next.add(sessionId);
-            return next;
-          });
-          setTimeout(() => {
+          if (!hasQueued) {
+            if (wasStreaming) playChime();
+            // Flash the green "turn complete" dot for the inactive session list,
+            // then clear after a few seconds (matches desktop behavior).
             setTurnCompleteSet((prev) => {
-              if (!prev.has(sessionId)) return prev;
               const next = new Set(prev);
-              next.delete(sessionId);
+              next.add(sessionId);
               return next;
             });
-          }, 4000);
+            setTimeout(() => {
+              setTurnCompleteSet((prev) => {
+                if (!prev.has(sessionId)) return prev;
+                const next = new Set(prev);
+                next.delete(sessionId);
+                return next;
+              });
+            }, 4000);
+          }
         }
       },
       onTerminalData: () => {/* live bytes stream via the per-procId sub in the bubble */},
@@ -951,6 +964,7 @@ export function MobileApp() {
           isStreaming={activeRuntime.isStreaming}
           isCompacting={activeRuntime.isCompacting}
           permRequest={activeRuntime.permRequest}
+          queuedMessages={activeRuntime.queuedMessages}
           status={activeStatus}
           hydrated={activeRuntime.hydrated}
           onOpenSessions={() => setTab('home')}

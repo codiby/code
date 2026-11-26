@@ -985,7 +985,7 @@ function GeneralSection({
         >
           <div className="flex-1 min-w-0 text-left">
             <div className="text-[12.5px] text-zinc-100">Interrupt the agent when sending a new message</div>
-            <div className="text-[11px] text-zinc-500 mt-0.5">If the agent is still working when you hit Enter, cancel the current turn and send your message right away. Off: the message waits in a queue and ships once the current turn finishes.</div>
+            <div className="text-[11px] text-zinc-500 mt-0.5">If the agent is still working when you hit Enter, cancel the current turn and send your message right away. Off: the message waits in a queue and ships once the current turn finishes. Press ⌘↵ or Option+↵ anytime to queue without interrupting.</div>
           </div>
           <SwitchControl>
             <SwitchThumb />

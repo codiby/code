@@ -113,7 +113,7 @@ export function startProviderSession(session: Session, port: number, resumeSessi
   // the old generation's late exit is deliberately ignored. Settle its turn
   // here so an effort change/restart cannot inherit a permanent busy state.
   const previousState = getSessionState(session.id);
-  if (previousState.isStreaming || previousState.isCompacting || previousState.partialText || previousState.partialThinking || previousState.permRequest) {
+  if (previousState.isStreaming || previousState.isCompacting || previousState.partialText || previousState.partialThinking || previousState.permRequest || previousState.queuedMessages.length > 0) {
     clearPendingDecisionsForSession(session.id, 'Session restarting');
     for (const [content, isThinking] of [[previousState.partialThinking, true], [previousState.partialText, false]] as const) {
       if (!content?.trim()) continue;
@@ -122,10 +122,14 @@ export function startProviderSession(session: Session, port: number, resumeSessi
         bridgeDeps.broadcastToSession(session.id, { type: 'message', sessionId: session.id, message });
       }
     }
+    const hadQueued = previousState.queuedMessages.length > 0;
     updateSessionState(session.id, state => ({
       ...state, isStreaming: false, isCompacting: false, partialText: '', partialThinking: '',
-      permRequest: null, wasInterrupted: true,
+      permRequest: null, queuedMessages: [], wasInterrupted: true,
     }));
+    if (hadQueued) {
+      bridgeDeps.broadcastToSession(session.id, { type: 'queue_updated', sessionId: session.id, queue: [] });
+    }
     for (const message of healOrphanedToolUses(session.id, 'Session restarted.')) {
       bridgeDeps.broadcastToSession(session.id, { type: 'message', sessionId: session.id, message });
     }

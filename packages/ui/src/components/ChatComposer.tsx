@@ -109,6 +109,7 @@ interface ActiveLike {
   permRequest: unknown;
   inputHistory: string[];
   supportedModels?: { id: string; label: string; description?: string }[];
+  queuedMessages?: { id: string }[];
 }
 
 interface ActiveSessionLike {
@@ -258,7 +259,7 @@ interface Props {
   client: ClaudeClient | null;
   cwd: string | null;
 
-  onSend: () => void;
+  onSend: (opts?: { queue?: boolean }) => void;
   submitting?: boolean;
   onInterrupt: () => void;
   onSelectModel: (modelId: string) => void;
@@ -483,14 +484,19 @@ export function ChatComposer(props: Props) {
     }
     if (fileMention.isActive) fileMention.onKeyDown(e as unknown as React.KeyboardEvent<HTMLTextAreaElement>, handleFileMentionSelect);
     else slash.onKeyDown(e as unknown as React.KeyboardEvent<HTMLTextAreaElement>, handleSlashSelect);
-    // Enter: break/auto-close inside a fence, otherwise send. Shift+Enter falls
-    // through to the browser's native line break.
+    // Enter: break/auto-close inside a fence, otherwise send.
+    // Cmd/Ctrl+Enter or Alt/Option+Enter sends queued without interrupting the
+    // active turn (even when `interruptOnSend` is on). Shift+Enter stays a
+    // native line break.
     if (e.key === 'Enter' && !e.shiftKey && !slash.isActive && !fileMention.isActive) {
-      const c = caret();
-      const edit = fenceEnter(input, c.start, c.end);
-      if (edit) { e.preventDefault(); applyEdit(edit); return; }
+      const queueOnly = mod || e.altKey;
+      if (!queueOnly) {
+        const c = caret();
+        const edit = fenceEnter(input, c.start, c.end);
+        if (edit) { e.preventDefault(); applyEdit(edit); return; }
+      }
       e.preventDefault();
-      onSend();
+      onSend(queueOnly ? { queue: true } : undefined);
     }
   };
 
@@ -702,7 +708,7 @@ export function ChatComposer(props: Props) {
           }`}
         >
           <div className="bg-zinc-900/95 border border-amber-500/40 text-amber-300 text-[11px] px-2.5 py-1 rounded-full shadow-lg whitespace-nowrap">
-            Press <kbd className="font-mono px-1 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-200">Esc</kbd> again to stop
+            Press <kbd className="font-mono px-1 py-0.5 rounded bg-zinc-800 border border-zinc-700 text-amber-200">Esc</kbd> again to {(active.queuedMessages?.length ?? 0) > 0 ? 'interrupt & send queued' : 'stop'}
           </div>
         </div>
         <div className="relative">
@@ -868,7 +874,7 @@ export function ChatComposer(props: Props) {
                     connectionStatus !== 'connected'
                       ? 'Session offline — message will send on reconnect…'
                       : streaming
-                        ? 'Queue a follow-up message…'
+                        ? 'Send a follow-up (⌘↵ to queue)…'
                         : 'Send a message...'
                   }
                   onKeyDown={handleChatKeyDown}
@@ -1038,7 +1044,7 @@ export function ChatComposer(props: Props) {
 
               <Button
                 isIconOnly
-                onPress={onSend}
+                onPress={() => onSend()}
                 isDisabled={sendDisabled}
                 aria-label={isTerminalMode ? 'Run' : (streaming ? 'Queue message' : 'Send message')}
                 className={`rounded-full w-[30px] h-[30px] min-w-[30px] min-h-0 p-0 flex items-center justify-center transition-colors disabled:bg-surface-light disabled:text-zinc-600 ${

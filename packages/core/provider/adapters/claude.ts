@@ -38,6 +38,8 @@ import { log } from '../../lib/logger';
 import { codibySystemPrompt } from '../system-prompt';
 
 const PROVIDER_NAME = 'claude';
+/** How long `interruptTurn()` waits for the SDK's aborted `result` before moving on. */
+const INTERRUPT_DRAIN_MS = 500;
 
 function toSdkMcpServers(
   mcp: Record<string, McpServerSpec> | undefined,
@@ -111,11 +113,15 @@ export function turnCompleteFromResult(msg: unknown): TurnCompleteInfo {
   };
 }
 
-class ClaudeSession extends ProviderSessionBase {
+export class ClaudeSession extends ProviderSessionBase {
   private readonly prompts: AsyncQueue<SDKUserMessage>;
   private readonly pendingPermissions = new Map<string, (decision: PermissionResult) => void>();
   private runtime: Query | null = null;
   private providerSessionId: string | null = null;
+  private activeTurn: { cancelled: boolean; hadOutput: boolean; settled: ReturnType<typeof Promise.withResolvers<void>> } | null = null;
+  private staleResultsToDrop = 0;
+  private readonly queryFn: typeof query;
+  private readonly interruptDrainMs: number;
   /**
    * Live-thinking accumulators keyed by Anthropic content-block index. Set
    * when a `content_block_start` event opens a `thinking` block; appended to
@@ -141,9 +147,16 @@ class ClaudeSession extends ProviderSessionBase {
    */
   private todoToolUses = new Map<string, { name: string; input: any }>();
 
-  constructor(sessionId: string, events: ProviderEvents) {
+  constructor(
+    sessionId: string,
+    events: ProviderEvents,
+    queryFn: typeof query = query,
+    interruptDrainMs = INTERRUPT_DRAIN_MS,
+  ) {
     super(PROVIDER_NAME, sessionId, events);
     this.prompts = new AsyncQueue<SDKUserMessage>();
+    this.queryFn = queryFn;
+    this.interruptDrainMs = interruptDrainMs;
   }
 
   start(opts: SpawnOptions): void {
@@ -214,7 +227,7 @@ class ClaudeSession extends ProviderSessionBase {
     // blanket auto-approve, so tool uses stay routed through our callback.
 
     try {
-      this.runtime = query({ prompt: this.prompts, options: sdkOptions });
+      this.runtime = this.queryFn({ prompt: this.prompts, options: sdkOptions });
     } catch (err) {
       this.events.onError(err instanceof Error ? err : new Error(String(err)));
       this.events.onExit(1);
@@ -291,6 +304,8 @@ class ClaudeSession extends ProviderSessionBase {
     // only arrives once the block is fully complete, which would make the
     // "Thought" bubble pop in all at once after seconds of silence.
     if (msg.type === 'stream_event') {
+      if (this.activeTurn?.cancelled) return;
+      if (this.activeTurn) { this.activeTurn.hadOutput = true; this.staleResultsToDrop = 0; }
       // Sub-agent partials would land in the main thread's live preview;
       // their committed blocks arrive as regular messages anyway.
       if ((msg as any).parent_tool_use_id) return;
@@ -347,6 +362,8 @@ class ClaudeSession extends ProviderSessionBase {
     }
 
     if (msg.type === 'assistant') {
+      if (this.activeTurn?.cancelled) return;
+      if (this.activeTurn) { this.activeTurn.hadOutput = true; this.staleResultsToDrop = 0; }
       const assistant = msg as any;
       const content = assistant.message?.content;
       if (!Array.isArray(content)) return;
@@ -427,7 +444,10 @@ class ClaudeSession extends ProviderSessionBase {
         if (partialText.trim()) {
           this.events.onAssistantText(partialText, { model: assistant.message?.model, usage, parentToolUseId });
         }
-        this.events.onTurnComplete({ stopReason, model: assistant.message?.model, usage });
+        // Do not emit onTurnComplete here: the Claude Agent SDK always ends
+        // the turn with a `result` message carrying cost/duration/usage.
+        // Emitting on both `assistant` and `result` fired onTurnComplete twice
+        // per turn and prematurely drained queued messages.
       } else if (partialText) {
         this.events.onAssistantDelta(partialText);
       }
@@ -435,6 +455,8 @@ class ClaudeSession extends ProviderSessionBase {
     }
 
     if (msg.type === 'user') {
+      if (this.activeTurn?.cancelled) return;
+      if (this.activeTurn) { this.activeTurn.hadOutput = true; this.staleResultsToDrop = 0; }
       const user = msg as any;
       const content = user.message?.content;
       if (!Array.isArray(content)) return;
@@ -468,6 +490,20 @@ class ClaudeSession extends ProviderSessionBase {
     }
 
     if (msg.type === 'result') {
+      if (this.activeTurn?.cancelled) {
+        const cancelled = this.activeTurn;
+        this.activeTurn = null;
+        cancelled.settled.resolve();
+        this.events.onTurnComplete({ ...turnCompleteFromResult(msg), stopReason: 'interrupted' });
+        return;
+      }
+      if (this.staleResultsToDrop > 0 && !this.activeTurn?.hadOutput) {
+        this.staleResultsToDrop -= 1;
+        return;
+      }
+      const turn = this.activeTurn;
+      this.activeTurn = null;
+      turn?.settled.resolve();
       this.events.onTurnComplete(turnCompleteFromResult(msg));
       return;
     }
@@ -603,9 +639,26 @@ class ClaudeSession extends ProviderSessionBase {
     return '';
   }
 
-  async sendUserMessage(input: { text: string; images?: ImageInput[] }): Promise<void> {
+  protected async dispatchUserMessage(input: { text: string; images?: ImageInput[] }): Promise<void> {
     if (this.closed) return;
+    this.activeTurn = { cancelled: false, hadOutput: false, settled: Promise.withResolvers() };
     this.prompts.push(buildUserMessage(input.text, input.images, this.providerSessionId ?? undefined));
+  }
+
+  /**
+   * Inject queued user messages into the running Claude turn at the tool
+   * boundary using `priority: 'next'`, so Claude reads them before its next
+   * step without aborting the turn.
+   */
+  protected async steerTurn(input: { text: string; images?: ImageInput[] }): Promise<boolean> {
+    if (this.closed || !this.runtime || !this.activeTurn || this.activeTurn.cancelled) {
+      return false;
+    }
+    this.prompts.push({
+      ...buildUserMessage(input.text, input.images, this.providerSessionId ?? undefined),
+      priority: 'next',
+    });
+    return true;
   }
 
   /**
@@ -694,9 +747,23 @@ class ClaudeSession extends ProviderSessionBase {
     return this.runtime.backgroundTasks(toolUseId);
   }
 
-  async interrupt(): Promise<void> {
+  protected async interruptTurn(): Promise<void> {
     if (!this.runtime) return;
+    const turn = this.activeTurn;
+    if (turn) turn.cancelled = true;
     try { await this.runtime.interrupt(); } catch {}
+    if (turn) {
+      let settled = false;
+      await Promise.race([
+        turn.settled.promise.then(() => { settled = true; }),
+        Bun.sleep(this.interruptDrainMs),
+      ]);
+      if (!settled && this.activeTurn === turn) {
+        this.activeTurn = null;
+        this.staleResultsToDrop += 1;
+        turn.settled.resolve();
+      }
+    }
   }
 
   async setModel(model: string | null): Promise<void> {
@@ -721,6 +788,11 @@ class ClaudeSession extends ProviderSessionBase {
 
   async close(): Promise<void> {
     if (!this.beginClose()) return;
+    if (this.activeTurn) {
+      this.activeTurn.cancelled = true;
+      this.activeTurn.settled.resolve();
+      this.activeTurn = null;
+    }
     this.prompts.close();
     try { this.runtime?.close(); } catch {}
     this.runtime = null;

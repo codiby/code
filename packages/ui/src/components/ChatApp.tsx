@@ -1922,7 +1922,7 @@ export function ChatApp() {
     input: '', inputHistory: [],
     replies: [],
     contextTokens: 0,
-    pendingMessages: [],
+    queuedMessages: [],
     openMockup: null, lastMockup: null,
     mockupComments: {}, mockupInspect: false,
     browsers: {}, activeBrowserName: null,
@@ -2247,15 +2247,14 @@ export function ChatApp() {
                 // so the spread of `state` would otherwise wipe them every
                 // time we re-subscribe — e.g. switching to another tab and
                 // back).
-                // Pasted-but-unsent screenshots and queued messages are UI-only
-                // (the server doesn't track them), so the `...state` spread would
-                // otherwise wipe them whenever a session_state lands between paste
-                // and send — which is exactly what happens on a fresh session's
-                // first message as the provider boots.
+                // Pasted-but-unsent screenshots are UI-only (the server
+                // doesn't track them), so the `...state` spread would
+                // otherwise wipe them whenever a session_state lands between
+                // paste and send. Queued messages ARE server-owned.
                 pastedImages: existing?.pastedImages ?? [],
                 attachedFiles: existing?.attachedFiles ?? [],
                 replies: existing?.replies ?? [],
-                pendingMessages: existing?.pendingMessages ?? [],
+                queuedMessages: state.queuedMessages ?? [],
                 editorTabs: existing?.editorTabs ?? [],
                 activeEditorPath: existing?.activeEditorPath ?? null,
                 panelFocusTabId: existing?.panelFocusTabId ?? null,
@@ -2293,8 +2292,9 @@ export function ChatApp() {
           if (msg.images?.length) setResourcesRefresh(n => n + 1);
           setSessionStates(prev => {
             const s = prev[sid] || emptyLocalState();
-            // Deduplicate by ID — message may already exist from session_state restore
-            if (s.messages.some(m => m.id === msg.id)) return prev;
+            // Deduplicate by ID — message may already exist from session_state restore.
+            // An optimistic user bubble without `seq` still needs to be upgraded below.
+            if (s.messages.some(m => m.id === msg.id && m.seq != null)) return prev;
             const contextTokens = msg.usage
               ? msg.usage.input_tokens + msg.usage.output_tokens
               : s.contextTokens;
@@ -2307,7 +2307,7 @@ export function ChatApp() {
               const echoed = directMessageText(msg.content || '');
               const idx = s.messages.findIndex(m =>
                 m.role === 'user' && m.seq == null && !m.isPending
-                && (m.content === msg.content || m.content === echoed)
+                && (m.id === msg.id || m.content === msg.content || m.content === echoed)
               );
               if (idx !== -1) {
                 const next = [...s.messages];
@@ -2407,7 +2407,10 @@ export function ChatApp() {
         onCompaction: (sid, active) => {
           updateLocalState(sid, s => ({ ...s, isCompacting: active, isStreaming: active || s.isStreaming }));
         },
-        onStatus: (sid, status) => {
+        onQueueUpdated: (sid, queue) => {
+          updateLocalState(sid, s => ({ ...s, queuedMessages: queue }));
+        },
+        onStatus: (sid, status, extra) => {
           if (['turn_complete', 'interrupted', 'disconnected', 'error'].includes(status)) {
             updateLocalState(sid, s => ({ ...s, isCompacting: false }));
           }
@@ -2415,22 +2418,29 @@ export function ChatApp() {
             setStatuses(prev => ({ ...prev, [sid]: status as ConnectionStatus }));
           }
           if (status === 'turn_complete') {
+            const hasQueued = !!extra?.hasQueued;
             // Only chime when the session was actually streaming before (i.e. an
-            // in-flight turn just finished). Avoids chimes on reconnect replays.
+            // in-flight turn just finished) AND no queued follow-up is starting.
             let wasStreaming = false;
             setSessionStates(prev => {
               const s = prev[sid] || emptyLocalState();
               wasStreaming = !!s.isStreaming;
-              // Settle any block still flagged streaming (normally all permanent
-              // blocks have already adopted their placeholders by now — this is
-              // a safety net so a dropped final block isn't lost).
-              return { ...prev, [sid]: { ...s, isStreaming: false, wasInterrupted: false, messages: freezeStreaming(s.messages) } };
+              return {
+                ...prev,
+                [sid]: {
+                  ...s,
+                  isStreaming: hasQueued,
+                  wasInterrupted: false,
+                  messages: freezeStreaming(s.messages),
+                },
+              };
             });
-            if (wasStreaming) playChime();
-            // `wasStreaming` keeps reconnect replays from refilling the list.
-            if (wasStreaming && sid !== activeIdRef.current) markAwaitingReply(sid, true);
-            setTurnCompleteIds(prev => new Set(prev).add(sid));
-            setTimeout(() => setTurnCompleteIds(prev => { const next = new Set(prev); next.delete(sid); return next; }), 3000);
+            if (!hasQueued) {
+              if (wasStreaming) playChime();
+              if (wasStreaming && sid !== activeIdRef.current) markAwaitingReply(sid, true);
+              setTurnCompleteIds(prev => new Set(prev).add(sid));
+              setTimeout(() => setTurnCompleteIds(prev => { const next = new Set(prev); next.delete(sid); return next; }), 3000);
+            }
           } else if (status === 'streaming') {
             markAwaitingReply(sid, false);
             setSessionStates(prev => {
@@ -4260,7 +4270,7 @@ export function ChatApp() {
     }
   };
 
-  const handleSend = (sid: string | null = activeId) => {
+  const handleSend = (sid: string | null = activeId, opts?: { queue?: boolean }) => {
     // The draft stays put and moves to the real session once it exists.
     if (!sid || !clientRef.current || (isPendingSessionId(sid) && !isDraftSessionId(sid))) return;
     const state = getState(sid);
@@ -4417,8 +4427,9 @@ export function ChatApp() {
 
     // If a permission/AskUserQuestion is pending, sending a new message means
     // the user wants to redirect — auto-deny the pending tool so the agent
-    // unblocks and consumes the new message instead of staying parked.
-    if (state.permRequest) {
+    // unblocks and consumes the new message instead of staying parked. Skip
+    // when explicitly queueing so we don't abort the active turn's prompt.
+    if (state.permRequest && !opts?.queue) {
       clientRef.current.respondToPermission(sid, state.permRequest.requestId, false);
       updateLocalState(sid, s => ({ ...s, permRequest: null }));
     }
@@ -4453,42 +4464,39 @@ export function ChatApp() {
 
     const streamingNow = state.isStreaming;
     if (streamingNow) {
-      const pendingId = crypto.randomUUID();
-      const pendingMsg = {
-        id: pendingId,
-        role: 'user' as const,
-        content: effectiveText,
-        timestamp: Date.now(),
-        images: images?.map(img => ({ media_type: img.media_type, data: img.data })),
-        isPending: true,
-      };
-      if (interruptOnSend) {
-        // Barge-in mode: cancel the in-flight turn and stage this message
-        // as the sole pending item. The drain effect fires on the
-        // streaming→idle transition the interrupt causes, pops this entry,
-        // and ships it. Any messages that were already queued get dropped
-        // — "interrupt" implies discarding the rest of the lineup too.
-        clientRef.current.interrupt(sid);
+      const msgId = crypto.randomUUID();
+      if (interruptOnSend && !opts?.queue) {
+        const userMsg = {
+          id: msgId,
+          role: 'user' as const,
+          content: effectiveText,
+          timestamp: Date.now(),
+          images: images?.map(img => ({ media_type: img.media_type, data: img.data })),
+        };
         updateLocalState(sid, s => ({
           ...s,
-          isStreaming: false,
-          // Freeze whatever streamed before the barge-in in place, then append
-          // the new user message at the end. The frozen thinking/text keeps its
-          // slot in the timeline — it never re-anchors to the bottom — and the
-          // new message sits below it.
-          messages: [...freezeStreaming(s.messages).filter(m => !m.isPending), pendingMsg],
-          pendingMessages: [{ id: pendingId, text: effectiveText, images }],
+          isStreaming: true,
+          wasInterrupted: false,
+          partialText: '',
+          partialThinking: '',
+          queuedMessages: [],
+          messages: [...freezeStreaming(s.messages), userMsg],
         }));
+        clientRef.current.sendMessage(sid, effectiveText, images, { id: msgId, interrupt: true });
       } else {
-        // Queue mode: append behind any other pending messages.
         updateLocalState(sid, s => ({
           ...s,
-          messages: [...s.messages, pendingMsg],
-          pendingMessages: [
-            ...s.pendingMessages,
-            { id: pendingId, text: effectiveText, images },
+          queuedMessages: [
+            ...s.queuedMessages,
+            {
+              id: msgId,
+              content: effectiveText,
+              images: images?.map(img => ({ media_type: img.media_type, data: img.data })),
+              timestamp: Date.now(),
+            },
           ],
         }));
+        clientRef.current.sendMessage(sid, effectiveText, images, { id: msgId, interrupt: false });
       }
       setInputForSession(sid, '');
       clearDraftAttachments(sid);
@@ -4504,10 +4512,6 @@ export function ChatApp() {
     };
     updateLocalState(sid, s => ({
       ...s,
-      // Retire the adoption marker on any frozen preview before the new turn
-      // starts: its permanent copy landed (or never will) within a beat of
-      // the interrupt, and leaving the flag set would let a future assistant
-      // message with a matching prefix get swallowed into an old slot.
       messages: [
         ...s.messages.map(m => (m.placeholder && !m.streaming ? { ...m, placeholder: undefined } : m)),
         userMsg,
@@ -4519,7 +4523,7 @@ export function ChatApp() {
     }));
     setInputForSession(sid, '');
     clearDraftAttachments(sid);
-    clientRef.current.sendMessage(sid, effectiveText, images);
+    clientRef.current.sendMessage(sid, effectiveText, images, { id: userMsg.id });
   };
 
   const handlePermission = (requestId: string, allow: boolean, updatedInput?: Record<string, unknown>) => {
@@ -4533,21 +4537,17 @@ export function ChatApp() {
     clientRef.current.interrupt(sid);
     updateLocalState(sid, s => ({
       ...s,
-      isStreaming: false,
-      pendingMessages: [],
-      // Freeze the in-flight block in place (keep what streamed so far) and
-      // strip the queued bubbles — Stop is a definite cancellation, so we don't
-      // want them to keep sitting there.
-      messages: freezeStreaming(s.messages).filter(m => !m.isPending),
+      isStreaming: s.queuedMessages.length > 0,
+      messages: freezeStreaming(s.messages),
     }));
   };
 
   const removePendingMessage = useCallback((sessionId: string, pendingId: string) => {
     updateLocalState(sessionId, s => ({
       ...s,
-      pendingMessages: s.pendingMessages.filter(p => p.id !== pendingId),
-      messages: s.messages.filter(m => m.id !== pendingId),
+      queuedMessages: s.queuedMessages.filter(p => p.id !== pendingId),
     }));
+    clientRef.current?.cancelQueuedMessage(sessionId, pendingId);
   }, [updateLocalState]);
 
   // ── Offline message delivery ──────────────────────────────────────────────
@@ -4601,41 +4601,6 @@ export function ChatApp() {
     for (const t of Object.values(deliveryTimersRef.current)) clearTimeout(t);
     deliveryTimersRef.current = {};
   }, []);
-
-  // Drain queued messages on streaming → idle transition. Each session keeps
-  // its own queue; when its turn completes we pop the head, flip the
-  // matching message bubble out of `isPending`, and ship it. Loop continues
-  // naturally on the next streaming→idle transition.
-  const lastStreamingRef = useRef<Record<string, boolean>>({});
-  useEffect(() => {
-    const client = clientRef.current;
-    if (!client) return;
-    for (const [sid, state] of Object.entries(sessionStates)) {
-      const wasStreaming = lastStreamingRef.current[sid] ?? false;
-      const isStreaming = !!state.isStreaming;
-      if (wasStreaming && !isStreaming && state.pendingMessages.length > 0) {
-        const [next, ...rest] = state.pendingMessages;
-        if (!next) continue;
-        updateLocalState(sid, s => ({
-          ...s,
-          messages: s.messages.map(m =>
-            m.id === next.id ? { ...m, isPending: false, timestamp: Date.now() } : m
-          ),
-          isStreaming: true,
-          wasInterrupted: false,
-          partialText: '',
-          partialThinking: '',
-          pendingMessages: rest,
-        }));
-        client.sendMessage(sid, next.text, next.images);
-        // Reflect the new streaming state immediately so the next render's
-        // diff doesn't see a false→true→false flicker that re-fires drain.
-        lastStreamingRef.current[sid] = true;
-        continue;
-      }
-      lastStreamingRef.current[sid] = isStreaming;
-    }
-  }, [sessionStates, updateLocalState]);
 
   // Flush staged offline messages once a session reconnects. We ship the
   // earliest `deliveryStatus: 'sending'` message when the session is connected
@@ -6704,7 +6669,7 @@ export function ChatApp() {
         slashCommands={sessionSlashCommands}
         client={client}
         cwd={s.initInfo?.cwd || sess?.cwd || null}
-        onSend={() => handleSend(sid)}
+        onSend={(opts) => handleSend(sid, opts)}
         onRegisterSnippet={(block, badge) => { (snippetMapRef.current[sid] ||= []).push({ block, badge }); }}
         onInterrupt={() => handleInterrupt(sid)}
         onSelectModel={(modelId) => {
@@ -6978,13 +6943,21 @@ export function ChatApp() {
         {/* Live thinking/text is no longer a bottom-anchored side channel — it
             renders inline in the grouped list above as `streaming` messages, so
             nothing extra goes here. */}
-        {/* Queued user messages — rendered after the in-flight assistant turn so
-            they sit below the thinking/text they follow, preserving timeline
-            order. */}
-        {cs.messages.filter(m => m.isPending).map((m, idx, arr) => (
-          <div key={m.id} id={`msg-${m.id}`}>
+        {/* Queued user messages — owned by the server's ProviderSessionBase
+            and rendered after the in-flight assistant turn so they sit below
+            the thinking/text they follow, preserving timeline order. */}
+        {(cs.queuedMessages ?? []).map((q, idx, arr) => (
+          <div key={q.id} id={`msg-${q.id}`}>
             <MessageBubble
-              message={m}
+              message={{
+                id: q.id,
+                role: 'user',
+                content: q.content,
+                timestamp: q.timestamp,
+                images: q.images,
+                source: q.source,
+                isPending: true,
+              }}
               onOpenTerminal={handleOpenTerminal}
               isLast={idx === arr.length - 1}
               sessionId={sid}
@@ -8724,25 +8697,18 @@ export function ChatApp() {
                       if (!clientRef.current) return;
                       const mockupName = openMockup.name;
                       const streamingNow = active.isStreaming;
+                      const msgId = crypto.randomUUID();
                       if (streamingNow) {
-                        const pendingId = crypto.randomUUID();
-                        const pendingMsg = {
-                          id: pendingId,
-                          role: 'user' as const,
-                          content: md,
-                          timestamp: Date.now(),
-                          isPending: true,
-                        };
                         updateLocalState(activeId, s => ({
                           ...s,
-                          messages: [...s.messages, pendingMsg],
-                          pendingMessages: [...s.pendingMessages, { id: pendingId, text: md }],
+                          queuedMessages: [...s.queuedMessages, { id: msgId, content: md, timestamp: Date.now() }],
                           mockupInspect: false,
                           mockupComments: { ...s.mockupComments, [mockupName]: [] },
                         }));
+                        clientRef.current.sendMessage(activeId, md, undefined, { id: msgId, interrupt: false });
                       } else {
                         const userMsg = {
-                          id: crypto.randomUUID(),
+                          id: msgId,
                           role: 'user' as const,
                           content: md,
                           timestamp: Date.now(),
@@ -8757,7 +8723,7 @@ export function ChatApp() {
                           mockupInspect: false,
                           mockupComments: { ...s.mockupComments, [mockupName]: [] },
                         }));
-                        clientRef.current.sendMessage(activeId, md);
+                        clientRef.current.sendMessage(activeId, md, undefined, { id: msgId });
                       }
                     }}
                     onWriteToChat={(md) => {
@@ -8838,25 +8804,18 @@ export function ChatApp() {
                           [browserUrl]: [],
                         };
                         const streamingNow = active.isStreaming;
+                        const msgId = crypto.randomUUID();
                         if (streamingNow) {
-                          const pendingId = crypto.randomUUID();
-                          const pendingMsg = {
-                            id: pendingId,
-                            role: 'user' as const,
-                            content: md,
-                            timestamp: Date.now(),
-                            isPending: true,
-                          };
                           updateLocalState(activeId, s => ({
                             ...s,
-                            messages: [...s.messages, pendingMsg],
-                            pendingMessages: [...s.pendingMessages, { id: pendingId, text: md }],
+                            queuedMessages: [...s.queuedMessages, { id: msgId, content: md, timestamp: Date.now() }],
                             browserInspect: { ...s.browserInspect, [name]: false },
                             browserComments: { ...s.browserComments, [name]: clearedCommentsForName },
                           }));
+                          clientRef.current.sendMessage(activeId, md, undefined, { id: msgId, interrupt: false });
                         } else {
                           const userMsg = {
-                            id: crypto.randomUUID(),
+                            id: msgId,
                             role: 'user' as const,
                             content: md,
                             timestamp: Date.now(),
@@ -8871,7 +8830,7 @@ export function ChatApp() {
                             browserInspect: { ...s.browserInspect, [name]: false },
                             browserComments: { ...s.browserComments, [name]: clearedCommentsForName },
                           }));
-                          clientRef.current.sendMessage(activeId, md);
+                          clientRef.current.sendMessage(activeId, md, undefined, { id: msgId });
                         }
                       }}
                       onWriteToChat={(md) => {
@@ -8946,25 +8905,18 @@ export function ChatApp() {
                         clientRef.current.respondToPermission(activeId, pendingPlanReq.requestId, false);
                       }
                       const streamingNow = active.isStreaming;
+                      const msgId = crypto.randomUUID();
                       if (streamingNow) {
-                        const pendingId = crypto.randomUUID();
-                        const pendingMsg = {
-                          id: pendingId,
-                          role: 'user' as const,
-                          content: md,
-                          timestamp: Date.now(),
-                          isPending: true,
-                        };
                         updateLocalState(activeId, s => ({
                           ...s,
-                          messages: [...s.messages, pendingMsg],
-                          pendingMessages: [...s.pendingMessages, { id: pendingId, text: md }],
+                          queuedMessages: [...s.queuedMessages, { id: msgId, content: md, timestamp: Date.now() }],
                           planComments: [],
                           permRequest: pendingPlanReq ? null : s.permRequest,
                         }));
+                        clientRef.current.sendMessage(activeId, md, undefined, { id: msgId, interrupt: false });
                       } else {
                         const userMsg = {
-                          id: crypto.randomUUID(),
+                          id: msgId,
                           role: 'user' as const,
                           content: md,
                           timestamp: Date.now(),
@@ -8979,7 +8931,7 @@ export function ChatApp() {
                           planComments: [],
                           permRequest: pendingPlanReq ? null : s.permRequest,
                         }));
-                        clientRef.current.sendMessage(activeId, md);
+                        clientRef.current.sendMessage(activeId, md, undefined, { id: msgId });
                       }
                     }}
                     onWriteToChat={(md) => {

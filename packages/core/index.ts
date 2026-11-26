@@ -692,7 +692,7 @@ async function sendMessageToSession(
   sessionId: string,
   text: string,
   images?: { media_type: string; data: string }[],
-  opts: { bargeIn?: boolean; source?: ChatMessage['source']; origin?: MessageOrigin } = {},
+  opts: { id?: string; bargeIn?: boolean; source?: ChatMessage['source']; origin?: MessageOrigin } = {},
 ): Promise<{ ok: boolean; error?: string }> {
   const session = sessions.get(sessionId);
   if (!session) return { ok: false, error: 'Session not found' };
@@ -709,32 +709,24 @@ async function sendMessageToSession(
   }
   session.replayDone = true;
 
-  // Echo user message to persistence + frontend
-  const userMsg: ChatMessage = {
-    id: randomUUID(),
-    role: 'user',
-    content: text,
-    timestamp: Date.now(),
-    images,
-    ...(opts.source ? { source: opts.source } : {}),
-    ...(opts.origin ? { origin: opts.origin } : {}),
-  };
-  if (addMessage(sessionId, userMsg)) {
-    broadcastToSession(sessionId, { type: 'message', sessionId, message: userMsg });
-  }
-  fileImagesAsResources(sessionId, images);
-
-  // Clear `wasInterrupted` like the WS send path does — a new turn is
-  // starting, and the bridge gates streaming deltas and thinking commits on
-  // that flag, so leaving it set after a stop would silence this turn.
-  updateSessionState(sessionId, s => ({ ...s, isStreaming: true, wasInterrupted: false }));
-  broadcastToSession(sessionId, { type: 'status', sessionId, status: 'streaming' });
-
   // Only a person typing carries an origin; resumes and agent dispatch do not,
   // and get no notices.
   const outgoing = opts.origin ? withContextNotices(sessionId, text, opts.origin) : text;
+  const meta = (opts.source || opts.origin)
+    ? { ...(opts.source ? { source: opts.source } : {}), ...(opts.origin ? { origin: opts.origin } : {}) }
+    : undefined;
   try {
-    await session.providerSession.sendUserMessage({ text: outgoing, images });
+    // ProviderSessionBase owns the turn queue: if idle it invokes
+    // bridge.onMessageStart (persisting + broadcasting the user message and
+    // flipping streaming on) and dispatches immediately; if busy it queues the
+    // message and broadcasts `queue_updated` until the current turn completes.
+    await session.providerSession.sendUserMessage({
+      id: opts.id,
+      text: outgoing,
+      displayText: text,
+      images,
+      meta,
+    });
     return { ok: true };
   } catch (err) {
     log(`[${sessionId.slice(0, 8)}] sendUserMessage failed: ${err}`);
@@ -751,6 +743,7 @@ setBridgeDeps({
   broadcastToSession,
   sendBrowserRequest,
   broadcastSessionList,
+  onUserMessageStart: (sessionId, msg) => fileImagesAsResources(sessionId, msg.images),
   onTurnComplete: (sessionId, info) => {
     completeAutomationRun(sessionId, info);
     speakTurnResult(sessionId, info.resultText);
@@ -796,10 +789,10 @@ await pluginHost.loadPlugins({
  */
 const interruptsInFlight = new Map<string, Promise<void>>();
 
-function interruptSession(sessionId: string): Promise<void> {
+function interruptSession(sessionId: string, opts?: { clearQueue?: boolean }): Promise<void> {
   const running = interruptsInFlight.get(sessionId);
   if (running) return running;
-  const p = interruptSessionNow(sessionId).finally(() => {
+  const p = interruptSessionNow(sessionId, opts).finally(() => {
     if (interruptsInFlight.get(sessionId) === p) interruptsInFlight.delete(sessionId);
   });
   interruptsInFlight.set(sessionId, p);
@@ -817,34 +810,21 @@ function interruptSession(sessionId: string): Promise<void> {
  * turn is still being torn down would let its late `interrupted` status land
  * after this turn's `streaming`, and clients would show the session as idle.
  */
-async function bargeIn(sessionId: string): Promise<void> {
+async function bargeIn(sessionId: string, interruptOverride?: boolean): Promise<void> {
   const running = interruptsInFlight.get(sessionId);
   if (running) { await running; return; }
-  if (loadPreferences().interruptOnSend === false) return;
+  const shouldInterrupt = interruptOverride ?? (loadPreferences().interruptOnSend !== false);
+  if (!shouldInterrupt) return;
   const session = sessions.get(sessionId);
   if (!session?.providerSession || !getSessionState(sessionId).isStreaming) return;
   log(`[${sessionId.slice(0, 8)}] Barge-in: interrupting the running turn for a new user message`);
-  await interruptSession(sessionId);
+  await interruptSession(sessionId, { clearQueue: true });
 }
 
-async function interruptSessionNow(sessionId: string): Promise<void> {
+async function interruptSessionNow(sessionId: string, opts?: { clearQueue?: boolean }): Promise<void> {
   const session = sessions.get(sessionId);
   if (!session) return;
-  // Stop is also the user's escape hatch when `isStreaming` is wedged with
-  // no live provider (SDK crashed silently, runtime hung past onExit, etc.).
-  // Always force-clear server state below; only call provider.interrupt()
-  // when the runtime is actually around.
-  // Preserve whatever streamed before the stop. The in-flight thinking/text
-  // previews only exist as `partial*` state — the SDK's late flush of the
-  // aborted assistant message is dropped by the bridge (`wasInterrupted`
-  // gates `onThinking`), so without a commit here the content the user
-  // watched stream would vanish from the transcript, and the client's
-  // frozen preview bubble — having no `seq` — would sort to the bottom of
-  // the timeline forever. Thinking precedes text within a round, so commit
-  // in that order. All of this happens BEFORE the interrupt() await: a
-  // barge-in's send_message frame can be processed during that await, and
-  // the preserved content must take its `seq` slots ahead of the new user
-  // message.
+  const clearQueue = !!opts?.clearQueue;
   clearPendingDecisionsForSession(sessionId, 'Interrupted by user');
   const stateAtStop = getSessionState(sessionId);
   const preserved: ChatMessage[] = [];
@@ -857,34 +837,50 @@ async function interruptSessionNow(sessionId: string): Promise<void> {
   for (const m of preserved) {
     if (addMessage(sessionId, m)) broadcastToSession(sessionId, { type: 'message', sessionId, message: m });
   }
-  // Authoritatively flip the session out of "streaming" and notify viewers.
-  // Without this the SDK can keep emitting in-flight tool events for a beat
-  // after interrupt(), each of which re-arms `isStreaming` in the bridge —
-  // leaving the Stop button visible but ineffective. The bridge guards on
-  // `wasInterrupted` (set here) so those late events stop re-arming, and
-  // `onThinking` drops the aborted turn's flush (whether it lands during
-  // the interrupt() await below or after) instead of duplicating the
-  // preview committed above.
-  updateSessionState(sessionId, s => ({ ...s, isStreaming: false, partialText: '', partialThinking: '', wasInterrupted: true }));
-  // Retire the transient previews on every viewer: the desktop has already
-  // adopted them into the permanent bubbles broadcast above, and mobile
-  // renders them straight from these fields.
+  const dropLocalQueue = clearQueue || !session.providerSession;
+  const hadQueued = stateAtStop.queuedMessages.length > 0;
+  updateSessionState(sessionId, s => ({
+    ...s,
+    isStreaming: false,
+    partialText: '',
+    partialThinking: '',
+    ...(dropLocalQueue ? { queuedMessages: [] } : {}),
+    wasInterrupted: true,
+  }));
+  if (dropLocalQueue && hadQueued) {
+    broadcastToSession(sessionId, { type: 'queue_updated', sessionId, queue: [] });
+  }
   broadcastToSession(sessionId, { type: 'partial_thinking', sessionId, text: '' });
   broadcastToSession(sessionId, { type: 'partial_text', sessionId, text: '' });
+
+  let healed = false;
+  const healTools = () => {
+    if (healed) return;
+    healed = true;
+    const synthetic = healOrphanedToolUses(sessionId, 'Interrupted by user.');
+    for (const msg of synthetic) {
+      broadcastToSession(sessionId, { type: 'message', sessionId, message: msg });
+    }
+  };
+
+  let continuedWithQueue = false;
   if (session.providerSession) {
-    try { await session.providerSession.interrupt(); } catch (err) {
+    try {
+      await session.providerSession.interrupt({
+        clearQueue,
+        beforeDrain: () => {
+          continuedWithQueue = true;
+          healTools();
+        },
+      });
+    } catch (err) {
       log(`[${sessionId.slice(0, 8)}] interrupt failed: ${err}`);
     }
   }
-  // Pair every in-flight tool_use with a synthetic error result so the
-  // per-tool "running" dot clears in the UI. Without this, an interrupted
-  // Bash (etc.) shows an amber pulse forever — `anyRunning` keys off
-  // unmatched tool_use messages.
-  const synthetic = healOrphanedToolUses(sessionId, 'Interrupted by user.');
-  for (const msg of synthetic) {
-    broadcastToSession(sessionId, { type: 'message', sessionId, message: msg });
+  healTools();
+  if (!continuedWithQueue) {
+    broadcastToSession(sessionId, { type: 'status', sessionId, status: 'interrupted' });
   }
-  broadcastToSession(sessionId, { type: 'status', sessionId, status: 'interrupted' });
 }
 
 async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) {
@@ -992,7 +988,21 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
 
   // ---- send_message --------------------------------------------------------
   if (type === 'send_message') {
-    const { sessionId, text: msgText = '', images, client } = msg as { sessionId: string; text: string; images?: { media_type: string; data: string }[]; client?: { kind?: unknown; device?: unknown; transport?: unknown } };
+    const {
+      sessionId,
+      id: msgId,
+      text: msgText = '',
+      images,
+      interrupt: msgInterrupt,
+      client,
+    } = msg as {
+      sessionId: string;
+      id?: string;
+      text: string;
+      images?: { media_type: string; data: string }[];
+      interrupt?: boolean;
+      client?: { kind?: unknown; device?: unknown; transport?: unknown };
+    };
     if (!sessionId || (!msgText && !images?.length)) return;
     const wsOrigin = clientOrigin(ws);
     const origin: MessageOrigin | null = wsOrigin
@@ -1003,8 +1013,9 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
     if (!session) return;
     // Files the user attached are readable the moment the message lands.
     grantAttachedPaths(session, msgText);
-    // A message typed mid-turn stops the agent so it reads it now.
-    await bargeIn(sessionId);
+    // A message typed mid-turn stops the agent when barge-in is enabled, or
+    // queues inside ProviderSessionBase when queue mode is active.
+    await bargeIn(sessionId, typeof msgInterrupt === 'boolean' ? msgInterrupt : undefined);
     // Auto-start the provider if the session is idle (e.g. after a stop, SDK
     // exit, or pre-resume race). Messages would otherwise be silently dropped.
     if (!session.providerSession) {
@@ -1018,23 +1029,20 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
     }
     session.replayDone = true;
 
-    // Echo user message to persistence + frontend
-    const userMsg: ChatMessage = {
-      id: randomUUID(),
-      role: 'user',
-      content: msgText,
-      timestamp: Date.now(),
-      images,
-      ...(origin ? { origin } : {}),
-    };
-    if (addMessage(sessionId, userMsg)) {
-      broadcastToSession(sessionId, { type: 'message', sessionId, message: userMsg });
-    }
-    fileImagesAsResources(sessionId, images);
-
     // Intercept /model command — switch model via provider session.
     const modelMatch = msgText.match(/^\/model(?:\s+(.+))?$/);
     if (modelMatch) {
+      const userMsg: ChatMessage = {
+        id: msgId || randomUUID(),
+        role: 'user',
+        content: msgText,
+        timestamp: Date.now(),
+        images,
+        ...(origin ? { origin } : {}),
+      };
+      if (addMessage(sessionId, userMsg)) {
+        broadcastToSession(sessionId, { type: 'message', sessionId, message: userMsg });
+      }
       const finishIntercept = (confirmText: string) => {
         const reply: ChatMessage = {
           id: randomUUID(),
@@ -1071,15 +1079,6 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
       return;
     }
 
-    // Mark the session as streaming immediately so connected clients can show
-    // a "thinking" indicator while we wait for Claude's first token (which can
-    // take a few seconds). The provider's onAssistantDelta will keep
-    // isStreaming=true and add partialText; onTurnComplete clears it. Also
-    // clear `wasInterrupted` — the user is starting a new turn so the "last
-    // turn died" red dot should disappear right when they hit send.
-    updateSessionState(sessionId, s => ({ ...s, isStreaming: true, wasInterrupted: false }));
-    broadcastToSession(sessionId, { type: 'status', sessionId, status: 'streaming' });
-
     // The provider's system prompt is fixed at spawn, so a user who opened
     // this session from another machine after it started would otherwise never
     // learn that `localhost` URLs are useless to them. Fires only when the
@@ -1087,7 +1086,13 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
     const outgoingText = withContextNotices(sessionId, msgText, origin);
 
     try {
-      await session.providerSession!.sendUserMessage({ text: outgoingText, images });
+      await session.providerSession!.sendUserMessage({
+        id: msgId,
+        text: outgoingText,
+        displayText: msgText,
+        images,
+        meta: origin ? { origin } : undefined,
+      });
     } catch (err) {
       log(`[${sessionId.slice(0, 8)}] sendUserMessage failed: ${err}`);
     }
@@ -1132,7 +1137,7 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
 
     // When user denies a tool, also interrupt so the model stops retrying.
     if (!allow && session.providerSession) {
-      try { await session.providerSession.interrupt(); } catch {}
+      try { await session.providerSession.interrupt({ clearQueue: true }); } catch {}
     }
 
     // AskUserQuestion doesn't produce a normal tool_result from the SDK — the
@@ -1210,6 +1215,15 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
     const { sessionId } = msg as { sessionId: string };
     if (!sessionId) return;
     await interruptSession(sessionId);
+    return;
+  }
+
+  // ---- cancel_queued_message -----------------------------------------------
+  if (type === 'cancel_queued_message') {
+    const { sessionId, messageId } = msg as { sessionId?: string; messageId?: string };
+    if (!sessionId || !messageId) return;
+    const session = sessions.get(sessionId);
+    session?.providerSession?.cancelQueuedMessage?.(messageId);
     return;
   }
 

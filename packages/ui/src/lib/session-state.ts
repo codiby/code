@@ -1,17 +1,9 @@
-import type { SessionState } from './claude-client';
+import type { QueuedMessage, SessionState } from './claude-client';
 import type { MessageReply } from './message-reply';
 import type { MockupComment } from './mockup-inspector';
 import type { PlanComment } from '../components/PlanPanel';
 import type { PRInfo } from '../components/PRDetail';
 import type { RequirementsSnapshot } from './requirements';
-
-/** A user message composed while the session was offline / mid-turn, staged
- *  locally until it can be delivered. */
-export type PendingMessage = {
-  id: string;
-  text: string;
-  images?: { media_type: string; data: string }[];
-};
 
 /** Local UI extensions layered on top of the server's `SessionState`. The
  *  server doesn't track these fields, so the `onSessionState` merge must
@@ -21,7 +13,8 @@ export type LocalSessionState = SessionState & {
    *  its draft and attachments. All of them go out in the next message. */
   replies?: MessageReply[];
   contextTokens: number;
-  pendingMessages: PendingMessage[];
+  /** Server-managed turn queue for this session (always an array locally). */
+  queuedMessages: QueuedMessage[];
   // Live HTML mockup preview shown in the side panel. UI-only — the bridge
   // server doesn't track this field, so the merge in `onSessionState` must
   // preserve `openMockup`/`lastMockup` from the existing local state.

@@ -3,7 +3,7 @@ import { CompactionIndicator } from '../CompactionIndicator';
 import gsap from 'gsap';
 import { ChevronDown, ChevronRight, ArrowDown, LayoutGrid, X as XIcon, Sparkles } from 'lucide-react';
 import { Button, TextField, TextArea } from '@heroui/react';
-import type { ChatMessage, ClaudeClient, PermissionRequest, SessionInfo, TerminalInfo } from '../../lib/claude-client';
+import type { ChatMessage, ClaudeClient, PermissionRequest, QueuedMessage, SessionInfo, TerminalInfo } from '../../lib/claude-client';
 import { getAuthToken, resolveServerUrl } from '../../lib/claude-client';
 import { Terminal as TerminalIcon } from 'lucide-react';
 import { collectExplainParts, type ExplainParts } from '../../lib/explain';
@@ -38,6 +38,7 @@ interface Props {
   isStreaming: boolean;
   isCompacting?: boolean;
   permRequest: PermissionRequest | null;
+  queuedMessages?: QueuedMessage[];
   status: string;
   /** False until the first `session_state` snapshot lands. While false,
    *  empty-state placeholders are suppressed — the BottomLoader bar is the
@@ -106,6 +107,7 @@ export function MobileChat({
   isStreaming,
   isCompacting,
   permRequest,
+  queuedMessages = [],
   status,
   hydrated,
   onOpenSessions,
@@ -137,20 +139,8 @@ export function MobileChat({
   const [attachError, setAttachError] = useState<string | null>(null);
   const [restartStatus, setRestartStatus] = useState<Record<string, string>>({});
 
-  // Per-session queue of messages typed while a turn is still streaming.
-  // Drained one-at-a-time on the streaming→idle transition for that session.
-  type PendingMessage = {
-    id: string;
-    text: string;
-    images?: { media_type: string; data: string }[];
-  };
-  const [pendingBySession, setPendingBySession] = useState<Record<string, PendingMessage[]>>({});
-  const pending = (session && pendingBySession[session.id]) || [];
   const removePending = (sid: string, pid: string) => {
-    setPendingBySession((prev) => ({
-      ...prev,
-      [sid]: (prev[sid] || []).filter((p) => p.id !== pid),
-    }));
+    client.cancelQueuedMessage(sid, pid);
   };
   const scrollRef = useRef<HTMLDivElement>(null);
   const taRef = useRef<HTMLTextAreaElement>(null);
@@ -603,25 +593,9 @@ export function MobileChat({
       client.respondToPermission(session.id, reqId, false);
     }
 
-    // Queue mode: while a turn is in flight, buffer locally and let the
-    // streaming→idle effect drain it on turn complete.
-    if (isStreaming) {
-      const pendingMsg: PendingMessage = {
-        id: crypto.randomUUID(),
-        text,
-        images,
-      };
-      setPendingBySession((prev) => ({
-        ...prev,
-        [session.id]: [...(prev[session.id] || []), pendingMsg],
-      }));
-      // Free the attachment previews — the queued copy keeps base64 only.
-      attachments.forEach((a) => { try { URL.revokeObjectURL(a.previewUrl); } catch {} });
-      resetComposer();
-      return;
-    }
-
-    client.sendMessage(session.id, text, images);
+    // Send straight to the server; while a turn is streaming, ProviderSessionBase
+    // queues it FIFO (interrupt: false) and dispatches it when the turn completes.
+    client.sendMessage(session.id, text, images, { id: crypto.randomUUID(), interrupt: false });
     // Revoke preview blob URLs to free memory
     attachments.forEach((a) => { try { URL.revokeObjectURL(a.previewUrl); } catch {} });
     resetComposer();
@@ -639,31 +613,6 @@ export function MobileChat({
     window.addEventListener('codiby-code:send-message', handler as EventListener);
     return () => window.removeEventListener('codiby-code:send-message', handler as EventListener);
   }, [session?.id, client]);
-
-  // Drain queued messages on the streaming→idle transition for the active
-  // session. Per-session lastStreamingRef keeps the previous value so we
-  // only fire on a true→false flip.
-  const lastStreamingRef = useRef<Record<string, boolean>>({});
-  useEffect(() => {
-    if (!session) return;
-    const sid = session.id;
-    const wasStreaming = lastStreamingRef.current[sid] ?? false;
-    if (wasStreaming && !isStreaming) {
-      const queue = pendingBySession[sid] || [];
-      if (queue.length > 0) {
-        const [next, ...rest] = queue;
-        if (next) {
-          setPendingBySession((prev) => ({ ...prev, [sid]: rest }));
-          client.sendMessage(sid, next.text, next.images);
-          // Mark as streaming again so the next render's diff doesn't
-          // re-trigger drain before the server's "streaming" broadcast lands.
-          lastStreamingRef.current[sid] = true;
-          return;
-        }
-      }
-    }
-    lastStreamingRef.current[sid] = isStreaming;
-  }, [session?.id, isStreaming, pendingBySession, client]);
 
   const ALLOWED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/gif', 'image/webp']);
   const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB per image (Anthropic's per-image limit)
@@ -868,18 +817,18 @@ export function MobileChat({
               );
             });
           })()}
-          {/* Locally queued user messages — typed while a turn was still
-             streaming. Rendered as faded bubbles after the server messages;
-             flipped into real bubbles + shipped on the next turn complete. */}
-          {session && pending.map((p) => (
+          {/* Server-queued user messages — owned by ProviderSessionBase and
+             rendered as faded bubbles after the active turn. */}
+          {session && queuedMessages.map((p) => (
             <MobileMessage
               key={p.id}
               msg={{
                 id: p.id,
                 role: 'user',
-                content: p.text,
-                timestamp: 0,
+                content: p.content,
+                timestamp: p.timestamp,
                 images: p.images,
+                source: p.source,
                 isPending: true,
               }}
               onCancelPending={() => removePending(session.id, p.id)}
@@ -1369,15 +1318,7 @@ export function MobileChat({
               onLocalClearPerm?.(reqId);
               client.respondToPermission(session.id, reqId, false);
             }
-            if (isStreaming) {
-              const pendingMsg: PendingMessage = { id: crypto.randomUUID(), text: md };
-              setPendingBySession((prev) => ({
-                ...prev,
-                [session.id]: [...(prev[session.id] || []), pendingMsg],
-              }));
-            } else {
-              client.sendMessage(session.id, md);
-            }
+            client.sendMessage(session.id, md, undefined, { id: crypto.randomUUID(), interrupt: false });
             onSetMockupComments?.(openMockup.name, []);
           }}
           onWriteToChat={(md) => {

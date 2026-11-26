@@ -96,3 +96,55 @@ test('compaction is included in reconnect snapshots and cleared after failure', 
   events.onCompaction!(true);
   expect(getSessionState(s.id).isCompacting).toBe(false);
 });
+
+import { ProviderSessionBase } from './session';
+import type { ImageInput, PermissionMode, ProviderEvents } from './types';
+
+class BridgeQueueSession extends ProviderSessionBase {
+  dispatched: string[] = [];
+  constructor(sessionId: string, events: ProviderEvents) { super('test', sessionId, events); }
+  protected async dispatchUserMessage(input: { text: string; images?: ImageInput[] }) { this.dispatched.push(input.text); }
+  protected async interruptTurn() { this.events.onTurnComplete({ stopReason: 'interrupted' }); }
+  async setModel() {}
+  async setPermissionMode(_mode: PermissionMode) {}
+  async close() { if (!this.beginClose()) return; this.events.onExit(0); }
+  finish(text?: string) {
+    if (text) this.events.onAssistantText(text);
+    this.events.onTurnComplete({ stopReason: 'end_turn' });
+  }
+}
+
+test('ProviderSessionBase + bridge broadcasts queue_updated, keeps streaming between queued turns, and persists each message on start', async () => {
+  const s = { ...session('bridge-queue-test'), provider: 'codex', providerSessionGen: 1, replayDone: true };
+  const broadcasts: any[] = [];
+  const events = createBridgeEvents(s, { ...deps, broadcastToSession: (_id, msg) => broadcasts.push(msg) });
+  const ps = new BridgeQueueSession(s.id, events);
+
+  await ps.sendUserMessage({ id: 'u1', text: 'first' });
+  await ps.sendUserMessage({ id: 'u2', text: 'second' });
+  await ps.sendUserMessage({ id: 'u3', text: 'third' });
+  await ps.sendUserMessage({ id: 'u4', text: 'fourth' });
+
+  // Only u1 is persisted to transcript; u2/u3/u4 sit in queuedMessages.
+  expect(getSessionState(s.id).messages.map(m => m.id)).toEqual(['u1']);
+  expect(getStateForClient(s.id).queuedMessages.map(q => q.id)).toEqual(['u2', 'u3', 'u4']);
+  expect(broadcasts.filter(b => b.type === 'queue_updated').at(-1)?.queue.map((q: any) => q.id)).toEqual(['u2', 'u3', 'u4']);
+
+  // Cancel u2 before turn 1 completes.
+  expect(ps.cancelQueuedMessage('u2')).toBe(true);
+  expect(getStateForClient(s.id).queuedMessages.map(q => q.id)).toEqual(['u3', 'u4']);
+
+  // Turn 1 finishes → turn_complete carries hasQueued: true, u3 + u4 start together in one turn.
+  ps.finish('reply-1');
+  expect(broadcasts).toContainEqual({ type: 'status', sessionId: s.id, status: 'turn_complete', hasQueued: true });
+  expect(getSessionState(s.id).isStreaming).toBe(true);
+  expect(getStateForClient(s.id).queuedMessages).toEqual([]);
+  expect(getSessionState(s.id).messages.filter(m => m.role === 'user').map(m => m.id)).toEqual(['u1', 'u3', 'u4']);
+  expect(ps.dispatched).toEqual(['first', 'third\n\nfourth']);
+
+  // Turn 2 finishes → session finally goes idle without hasQueued.
+  ps.finish('reply-3');
+  expect(broadcasts.at(-1)).toEqual({ type: 'status', sessionId: s.id, status: 'turn_complete' });
+  expect(getSessionState(s.id).isStreaming).toBe(false);
+  await ps.close();
+});

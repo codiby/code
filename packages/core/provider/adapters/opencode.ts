@@ -400,6 +400,8 @@ class OpenCodeProviderSession extends ProviderSessionBase {
   // when we have to drain stuck tools — it's far more useful than a
   // generic "did not return".
   private lastTurnError: string | null = null;
+  private turnCancelled = false;
+  private turnIdle: ReturnType<typeof Promise.withResolvers<void>> | null = null;
   // Question request ids already routed to the user. opencode 1.18 ships both
   // `question.asked` and `question.v2.asked` on the same stream; today only one
   // fires per question, but a release that emits both must not raise the prompt
@@ -551,8 +553,13 @@ class OpenCodeProviderSession extends ProviderSessionBase {
         // error result so the UI un-sticks the tool card and the chat
         // log isn't pinned waiting forever.
         this.drainPendingTools();
+        const cancelled = this.turnCancelled;
+        this.turnCancelled = false;
+        const idle = this.turnIdle;
+        this.turnIdle = null;
+        idle?.resolve();
         this.events.onTurnComplete({
-          stopReason: 'end_turn',
+          stopReason: cancelled ? 'interrupted' : 'end_turn',
           model: this.model || undefined,
         });
         this.lastTurnError = null;
@@ -820,10 +827,13 @@ class OpenCodeProviderSession extends ProviderSessionBase {
     });
   }
 
-  async sendUserMessage(input: { text: string; images?: ImageInput[] }): Promise<void> {
+  protected async dispatchUserMessage(input: { text: string; images?: ImageInput[] }): Promise<void> {
     if (this.closed) return;
     const { client, openSessionId } = await this.readyPromise;
     if (this.closed) return;
+
+    this.turnCancelled = false;
+    this.turnIdle = Promise.withResolvers();
 
     const parts: Array<FilePartInput | { type: 'text'; text: string }> = [];
     if (input.images) {
@@ -848,17 +858,27 @@ class OpenCodeProviderSession extends ProviderSessionBase {
         throwOnError: true,
       });
     } catch (err) {
+      this.turnIdle?.resolve();
+      this.turnIdle = null;
       if (this.closed) return;
       this.events.onError(err instanceof Error ? err : new Error(String(err)));
     }
   }
 
-  async interrupt(): Promise<void> {
+  protected async interruptTurn(): Promise<void> {
+    this.turnCancelled = true;
+    const idle = this.turnIdle;
     try {
       const { client, openSessionId } = await this.readyPromise;
       await client.session.abort({ path: { id: openSessionId } });
+      if (idle) {
+        await Promise.race([idle.promise, Bun.sleep(500)]);
+      }
     } catch {
       // If we never reached ready, nothing to abort.
+    } finally {
+      this.turnIdle?.resolve();
+      this.turnIdle = null;
     }
   }
 
