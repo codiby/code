@@ -1,4 +1,4 @@
-import type { QueuedMessage, SessionState } from './claude-client';
+import type { ChatMessage, QueuedMessage, SessionState } from './claude-client';
 import type { MessageReply } from './message-reply';
 import type { MockupComment } from './mockup-inspector';
 import type { PlanComment } from '../components/PlanPanel';
@@ -73,3 +73,30 @@ export type LocalSessionState = SessionState & {
    *  the server's `requirements` broadcast comes back. */
   requirementsRunning: string[];
 };
+
+/**
+ * Remove the matching entry from `queuedMessages` when a user `message` echo
+ * arrives from the server.
+ *
+ * Optimistic queue bubbles normally clear on `queue_updated`, but the server
+ * skips `queue_updated` when it dispatches immediately (e.g. a turn finished
+ * milliseconds before `send_message` landed, the provider auto-started, `/model`
+ * intercepted the command, or an older remote bridge doesn't emit
+ * `queue_updated` and assigns a fresh UUID). Matching by `id` first and falling
+ * back to the oldest matching content keeps the bubble from sticking around as
+ * a duplicate `• QUEUED` ghost.
+ */
+export function reconcileQueuedOnUserMessage(
+  queued: QueuedMessage[],
+  msg: Pick<ChatMessage, 'id' | 'role' | 'content'>,
+  echoedText?: string,
+): QueuedMessage[] {
+  if (msg.role !== 'user' || queued.length === 0) return queued;
+  const byId = queued.findIndex((q) => q.id === msg.id);
+  if (byId !== -1) return queued.filter((_, i) => i !== byId);
+  const byContent = queued.findIndex(
+    (q) => q.content === msg.content || (echoedText !== undefined && q.content === echoedText),
+  );
+  if (byContent !== -1) return queued.filter((_, i) => i !== byContent);
+  return queued;
+}

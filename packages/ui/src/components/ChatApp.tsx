@@ -153,7 +153,7 @@ import {
   groupIdOfRemoteKey, isRemoteGroupKey, mergeRemoteGroups, remoteGroupKey,
   remoteOfGroupKey, type RemoteGroupPrefs,
 } from '../lib/remote-groups';
-import type { LocalSessionState } from '../lib/session-state';
+import { reconcileQueuedOnUserMessage, type LocalSessionState } from '../lib/session-state';
 import { defaultModelLabel, readDefaultModels, resolveModelArg, type ModelChoice } from '../lib/default-models';
 import { readDefaultPermissionMode } from '../lib/default-permission-mode';
 
@@ -2197,7 +2197,12 @@ export function ChatApp() {
                 ...prev,
                 // The server's copy of the draft trails the keystrokes still in
                 // flight, so adopting it mid-typing deletes letters.
-                [sid]: { ...(existing ?? emptyLocalState()), ...flags, ...(existing ? { input: existing.input } : {}) },
+                [sid]: {
+                  ...(existing ?? emptyLocalState()),
+                  ...flags,
+                  queuedMessages: state.queuedMessages ?? [],
+                  ...(existing ? { input: existing.input } : {}),
+                },
               };
             });
             return;
@@ -2292,9 +2297,14 @@ export function ChatApp() {
           if (msg.images?.length) setResourcesRefresh(n => n + 1);
           setSessionStates(prev => {
             const s = prev[sid] || emptyLocalState();
+            const echoed = msg.role === 'user' ? directMessageText(msg.content || '') : undefined;
+            const queuedMessages = reconcileQueuedOnUserMessage(s.queuedMessages, msg, echoed);
             // Deduplicate by ID — message may already exist from session_state restore.
             // An optimistic user bubble without `seq` still needs to be upgraded below.
-            if (s.messages.some(m => m.id === msg.id && m.seq != null)) return prev;
+            if (s.messages.some(m => m.id === msg.id && m.seq != null)) {
+              if (queuedMessages === s.queuedMessages) return prev;
+              return { ...prev, [sid]: { ...s, queuedMessages } };
+            }
             const contextTokens = msg.usage
               ? msg.usage.input_tokens + msg.usage.output_tokens
               : s.contextTokens;
@@ -2304,7 +2314,6 @@ export function ChatApp() {
             if (msg.role === 'user' && msg.seq != null) {
               // A direct chat's echo carries the routing inventory after the
               // text the user typed (and saw on screen): compare that part.
-              const echoed = directMessageText(msg.content || '');
               const idx = s.messages.findIndex(m =>
                 m.role === 'user' && m.seq == null && !m.isPending
                 && (m.id === msg.id || m.content === msg.content || m.content === echoed)
@@ -2315,7 +2324,7 @@ export function ChatApp() {
                 // already on screen (and may be mid-entrance), it just gained a
                 // `seq`.
                 next[idx] = { ...msg, uiKey: next[idx]!.uiKey ?? next[idx]!.id };
-                return { ...prev, [sid]: { ...s, messages: next, contextTokens } };
+                return { ...prev, [sid]: { ...s, messages: next, queuedMessages, contextTokens } };
               }
             }
             // Completed assistant text/thinking block: adopt the live streaming
@@ -2359,6 +2368,7 @@ export function ChatApp() {
               [sid]: {
                 ...s,
                 messages: trimMessageWindow([...s.messages, msg], cap),
+                queuedMessages,
                 contextTokens,
               },
             };
@@ -2432,6 +2442,7 @@ export function ChatApp() {
                   isStreaming: hasQueued,
                   wasInterrupted: false,
                   messages: freezeStreaming(s.messages),
+                  ...(!hasQueued && s.queuedMessages.length > 0 ? { queuedMessages: [] } : {}),
                 },
               };
             });
@@ -2457,7 +2468,16 @@ export function ChatApp() {
               // Keep any text/thinking that streamed before the turn died by
               // freezing the in-flight blocks in place (they're already in the
               // array — no snapshot needed).
-              return { ...prev, [sid]: { ...s, isStreaming: false, messages: freezeStreaming(s.messages), wasInterrupted: true } };
+              return {
+                ...prev,
+                [sid]: {
+                  ...s,
+                  isStreaming: false,
+                  messages: freezeStreaming(s.messages),
+                  queuedMessages: [],
+                  wasInterrupted: true,
+                },
+              };
             });
           }
         },

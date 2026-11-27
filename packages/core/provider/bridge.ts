@@ -432,7 +432,14 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
         deps.broadcastToSession(session.id, { type: 'message', sessionId: session.id, message: chatMsg });
       }
       deps.onUserMessageStart?.(session.id, chatMsg);
-      updateSessionState(session.id, s => ({ ...s, isStreaming: true, wasInterrupted: false }));
+      updateSessionState(session.id, s => ({
+        ...s,
+        isStreaming: true,
+        wasInterrupted: false,
+        ...(s.queuedMessages.some(q => q.id === msg.id)
+          ? { queuedMessages: s.queuedMessages.filter(q => q.id !== msg.id) }
+          : {}),
+      }));
       deps.broadcastToSession(session.id, { type: 'status', sessionId: session.id, status: 'streaming' });
     },
 

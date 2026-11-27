@@ -15,6 +15,7 @@ import {
 import { playChime } from '../../lib/chime';
 import { useScreenWakeLock } from '../../lib/wake-lock';
 import { useAppStore } from '../../lib/store';
+import { reconcileQueuedOnUserMessage } from '../../lib/session-state';
 import { MobileChat } from './MobileChat';
 import { MobileHome } from './MobileHome';
 import { GlassNav, type NavTab } from './GlassNav';
@@ -261,13 +262,18 @@ export function MobileApp() {
       onMessage: (sessionId, msg) => {
         setRuntime((prev) => {
           const cur = prev[sessionId] || EMPTY_RUNTIME;
+          const queuedMessages = reconcileQueuedOnUserMessage(cur.queuedMessages, msg);
           // De-dupe by id (server sometimes re-broadcasts persisted messages)
-          if (cur.messages.some((m) => m.id === msg.id)) return prev;
+          if (cur.messages.some((m) => m.id === msg.id)) {
+            if (queuedMessages === cur.queuedMessages) return prev;
+            return { ...prev, [sessionId]: { ...cur, queuedMessages } };
+          }
           return {
             ...prev,
             [sessionId]: {
               ...cur,
               messages: [...cur.messages, msg],
+              queuedMessages,
               partialText: '',
               partialThinking: msg.isThinking ? '' : cur.partialThinking,
               isStreaming: false,
@@ -346,7 +352,7 @@ export function MobileApp() {
           setRuntime((prev) => {
             const cur = prev[sessionId];
             if (!cur) return prev;
-            return { ...prev, [sessionId]: { ...cur, isStreaming: false, partialText: '', partialThinking: '', wasInterrupted: true } };
+            return { ...prev, [sessionId]: { ...cur, isStreaming: false, partialText: '', partialThinking: '', queuedMessages: [], wasInterrupted: true } };
           });
           return;
         }
@@ -360,7 +366,18 @@ export function MobileApp() {
             const cur = prev[sessionId];
             if (!cur) return prev;
             wasStreaming = !!cur.isStreaming;
-            return { ...prev, [sessionId]: { ...cur, isStreaming: hasQueued, wasInterrupted: false, permRequest: null, partialText: '', partialThinking: '' } };
+            return {
+              ...prev,
+              [sessionId]: {
+                ...cur,
+                isStreaming: hasQueued,
+                wasInterrupted: false,
+                permRequest: null,
+                partialText: '',
+                partialThinking: '',
+                ...(!hasQueued && cur.queuedMessages.length > 0 ? { queuedMessages: [] } : {}),
+              },
+            };
           });
           if (!hasQueued) {
             if (wasStreaming) playChime();
