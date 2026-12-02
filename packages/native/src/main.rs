@@ -57,6 +57,9 @@ mod snapshot {
     use gpui_kit::*;
 
     pub fn schedule(window: AnyWindowHandle, view: Entity<crate::app::CodibyApp>, cx: &mut App) {
+        if std::env::var("CODIBY_BENCH_OPEN_ALL").is_ok() {
+            return bench_open_all(view, cx);
+        }
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
         let session = std::env::var("CODIBY_SNAPSHOT_SESSION").ok();
         cx.spawn(async move |cx| {
@@ -76,6 +79,28 @@ mod snapshot {
                 Ok(Err(e)) | Err(e) => eprintln!("snapshot: render failed: {e}"),
             }
             let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// Opens every open session in turn, keeping all of them subscribed, then
+    /// prints how many messages are held and stays open to be measured.
+    fn bench_open_all(view: Entity<crate::app::CodibyApp>, cx: &mut App) {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            let ids = cx
+                .update(|cx| view.update(cx, |v, _| {
+                    v.keep_subscriptions = true;
+                    v.open_session_ids()
+                }))
+                ;
+            for id in &ids {
+                let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+            }
+            cx.background_executor().timer(Duration::from_millis(2000)).await;
+            let n = cx.update(|cx| view.read(cx).loaded_message_count());
+            eprintln!("bench: opened {} sessions, {} messages held", ids.len(), n);
         })
         .detach();
     }

@@ -43,6 +43,9 @@ pub struct CodibyApp {
     model_labels: HashMap<String, String>,
     /// `prefs.defaultModels`: provider → model id new sessions default to.
     default_models: HashMap<String, String>,
+    /// Keep every session subscribed when switching (the bench mode in
+    /// `main.rs` uses it to hold as many chats in memory as Electron does).
+    pub keep_subscriptions: bool,
     _tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -104,6 +107,7 @@ impl CodibyApp {
             chat_scroll: ScrollHandle::new(),
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
+            keep_subscriptions: false,
             _tasks: vec![pump, tick, models],
             _subs: vec![sub],
         }
@@ -199,7 +203,7 @@ impl CodibyApp {
 
     fn select_session(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(prev) = self.active.take() {
-            if prev != id {
+            if prev != id && !self.keep_subscriptions {
                 self.client.unsubscribe(&prev);
             }
         }
@@ -223,6 +227,19 @@ impl CodibyApp {
     /// knows the id, otherwise a readable form of the raw id.
     fn model_label(&self, id: &str) -> String {
         self.model_labels.get(id).cloned().unwrap_or_else(|| model_name(id))
+    }
+
+    /// Open sessions, newest first.
+    #[allow(dead_code)]
+    pub fn open_session_ids(&self) -> Vec<String> {
+        let mut v: Vec<&SessionInfo> = self.sessions.iter().filter(|s| s.status != "archived").collect();
+        v.sort_by(|a, b| b.last_sent_at.total_cmp(&a.last_sent_at));
+        v.into_iter().map(|s| s.id.clone()).collect()
+    }
+
+    #[allow(dead_code)]
+    pub fn loaded_message_count(&self) -> usize {
+        self.chats.values().map(|c| c.messages.len()).sum()
     }
 
     fn active_session(&self) -> Option<&SessionInfo> {
