@@ -156,7 +156,7 @@ mod snapshot {
                     let frame = serde_json::json!({"sessionId": id, "request": req});
                     let _ = cx.update(|cx| view.update(cx, |v, cx| {
                         v.on_permission_frame("permission_request", &frame);
-                        v.chat_scroll.scroll_to_bottom();
+                        v.chat_follow();
                         cx.notify();
                     }));
                     cx.background_executor().timer(Duration::from_millis(400)).await;
@@ -223,6 +223,8 @@ mod snapshot {
             let _ = cx.update(|cx| {
                 fixture::prime();
                 view.update(cx, |app, cx| {
+                    // Pages scroll by pixels, so every row needs its height.
+                    app.chat_list = crate::chat::new_chat_list().measure_all();
                     app.chats.insert(
                         fixture::SESSION.into(),
                         crate::app::Chat { messages: fixture::messages(), loaded: true, ..Default::default() },
@@ -237,7 +239,7 @@ mod snapshot {
             let mut y = 0.;
             for page in 0..pages {
                 let _ = cx.update(|cx| view.update(cx, |app, cx| {
-                    app.chat_scroll.set_offset(point(px(0.), px(-y)));
+                    app.chat_scroll_to(y, cx);
                     cx.notify();
                 }));
                 let _ = cx.update_window(window, |_, window, _| window.refresh());

@@ -12,36 +12,191 @@ use crate::ui::icon;
 use crate::app::CodibyApp;
 use crate::theme;
 
+/// One entry of the virtualized thread.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Row {
+    /// The thread's top padding.
+    Top,
+    /// `messages[i]`.
+    Msg(usize),
+    Perm,
+    Thinking,
+    Partial,
+    Working,
+    Loading,
+    /// The thread's bottom padding.
+    Bottom,
+}
+
+/// What the list shows for the active chat, rebuilt only when the chat
+/// changes: the rows, a key per row to tell which ones changed, and the
+/// thread-wide markdown state.
+#[derive(Default)]
+pub(crate) struct ThreadCache {
+    session: String,
+    /// (rev, len, buffer address, loaded) of the messages it was built from.
+    built: Option<(u64, usize, usize, bool)>,
+    body: Vec<Row>,
+    body_keys: Vec<u64>,
+    rows: Vec<Row>,
+    keys: Vec<u64>,
+    env: ThreadEnv,
+}
+
+/// How far past the viewport rows are laid out, so a scroll step lands on
+/// rows already measured.
+pub(crate) const OVERDRAW: f32 = 1000.;
+
+pub(crate) fn new_chat_list() -> ListState {
+    let list = ListState::new(0, ListAlignment::Top, px(OVERDRAW));
+    list.set_follow_mode(FollowMode::Tail);
+    list
+}
+
+fn content_len(v: &Value) -> usize {
+    match v {
+        Value::String(s) => s.len(),
+        Value::Null => 0,
+        other => other.to_string().len(),
+    }
+}
+
+fn row_key(m: &ChatMessage, result: Option<&ChatMessage>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    m.id.hash(&mut h);
+    content_len(&m.content).hash(&mut h);
+    m.tool_input.as_ref().map(content_len).hash(&mut h);
+    (m.is_error, m.terminal_exited, m.exit_code).hash(&mut h);
+    if let Some(r) = result {
+        r.id.hash(&mut h);
+        content_len(&r.content).hash(&mut h);
+        r.is_error.hash(&mut h);
+    }
+    h.finish()
+}
+
+fn tail_key(row: Row) -> u64 {
+    // Out of the range a hash is likely to hit, one per kind.
+    u64::MAX - row_kind(row)
+}
+
+fn row_kind(row: Row) -> u64 {
+    match row {
+        Row::Top => 0,
+        Row::Msg(_) => 1,
+        Row::Perm => 2,
+        Row::Thinking => 3,
+        Row::Partial => 4,
+        Row::Working => 5,
+        Row::Loading => 6,
+        Row::Bottom => 7,
+    }
+}
+
 impl CodibyApp {
-    pub(crate) fn render_chat(&self, id: &str, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chat = self.chats.get(id);
-        let mut thread = div().w_full().max_w(px(864.)).mx_auto().px(px(16.)).py(px(16.)).flex().flex_col().gap(px(4.));
-        match chat {
-            Some(c) if c.loaded => {
-                let env = ThreadEnv::new(&c.messages, Some(self.markdown_actions(id, cx)));
-                for m in c.messages.iter().filter(|m| m.parent_tool_use_id.is_none()) {
-                    if let Some(el) = render_message(m, &c.messages, &env, window, cx) {
-                        thread = thread.child(el);
+    /// Brings the row list in step with chat `id`, splicing the list where
+    /// rows came or went so the others keep their measured heights.
+    fn sync_thread(&self, id: &str, cx: &mut Context<Self>) {
+        let chat = self.chats.get(id).filter(|c| c.loaded);
+        let built = chat.map(|c| (c.rev, c.messages.len(), c.messages.as_ptr() as usize, c.loaded));
+        let mut t = self.thread.borrow_mut();
+        let switched = t.session != id;
+        if switched || t.built != built {
+            let old_explain = t.env.explain.clone();
+            t.env = match chat {
+                Some(c) => ThreadEnv::new(&c.messages, Some(self.markdown_actions(id, cx))),
+                None => ThreadEnv::default(),
+            };
+            t.body.clear();
+            t.body_keys.clear();
+            if let Some(c) = chat {
+                for (i, m) in c.messages.iter().enumerate() {
+                    if m.parent_tool_use_id.is_some() || m.is_tool_result || t.env.hidden.contains(&m.id) {
+                        continue;
                     }
+                    let result = t.env.result_of(&m.id, &c.messages);
+                    let key = row_key(m, result);
+                    t.body.push(Row::Msg(i));
+                    t.body_keys.push(key);
                 }
-                if let Some(req) = &c.perm_request {
-                    thread = thread.child(self.render_permission(id, req, cx));
+            }
+            // An answer folds into an earlier explain figure: those rows
+            // keep their keys but may change height.
+            if !switched && *old_explain != *t.env.explain {
+                self.chat_list.remeasure();
+            }
+            t.built = built;
+        }
+        let mut rows = vec![Row::Top];
+        rows.extend_from_slice(&t.body);
+        match chat {
+            Some(c) => {
+                if c.perm_request.is_some() {
+                    rows.push(Row::Perm);
                 }
                 if !c.partial_thinking.is_empty() {
-                    thread = thread.child(thought_row(&c.partial_thinking));
+                    rows.push(Row::Thinking);
                 }
                 if !c.partial_text.is_empty() {
-                    thread = thread.child(assistant_text(&c.partial_text, env.ctx("partial"), window, cx));
+                    rows.push(Row::Partial);
                 } else if c.streaming && c.perm_request.is_none() {
-                    thread = thread.child(
-                        div().py(px(6.)).text_size(px(12.)).text_color(theme::zinc_500()).child("Working…"),
-                    );
+                    rows.push(Row::Working);
                 }
             }
-            _ => {
-                thread = thread.child(div().py(px(40.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child("Loading…"));
-            }
+            None => rows.push(Row::Loading),
         }
+        rows.push(Row::Bottom);
+        let mut keys = Vec::with_capacity(rows.len());
+        keys.push(tail_key(Row::Top));
+        keys.extend_from_slice(&t.body_keys);
+        keys.extend(rows[1 + t.body.len()..].iter().map(|r| tail_key(*r)));
+
+        if switched {
+            t.session = id.to_owned();
+            self.chat_list.reset(rows.len());
+            self.chat_list.set_follow_mode(FollowMode::Tail);
+        } else if keys != t.keys {
+            let old = &t.keys;
+            let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+            let max_suffix = old.len().min(keys.len()) - prefix;
+            let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+            self.chat_list.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+        }
+        t.rows = rows;
+        t.keys = keys;
+    }
+
+    /// Row `ix` of the active thread, inside the thread's centred column.
+    fn render_chat_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (row, sid, env) = {
+            let t = self.thread.borrow();
+            (t.rows.get(ix).copied(), t.session.clone(), t.env.clone())
+        };
+        let col = div().w_full().max_w(px(864.)).mx_auto().px(px(16.));
+        let Some(row) = row else { return div().into_any_element() };
+        let Some(c) = self.chats.get(&sid) else {
+            return col.child(loading()).into_any_element();
+        };
+        let el = match row {
+            Row::Top => return col.h(px(12.)).into_any_element(),
+            Row::Bottom => return col.h(px(16.)).into_any_element(),
+            Row::Msg(i) => c.messages.get(i).and_then(|m| render_message(m, &c.messages, &env, window, cx)),
+            Row::Perm => c.perm_request.as_ref().map(|req| self.render_permission(&sid, req, cx)),
+            Row::Thinking => Some(thought_row(&c.partial_thinking).into_any_element()),
+            Row::Partial => Some(assistant_text(&c.partial_text, env.streaming_ctx("partial"), window, cx).into_any_element()),
+            Row::Working => Some(div().py(px(6.)).text_size(px(12.)).text_color(theme::zinc_500()).child("Working…").into_any_element()),
+            Row::Loading => Some(loading().into_any_element()),
+        };
+        match el {
+            Some(el) => col.pt(px(4.)).child(el).into_any_element(),
+            None => div().into_any_element(),
+        }
+    }
+
+    pub(crate) fn render_chat(&self, id: &str, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_thread(id, cx);
+        let thread = list(self.chat_list.clone(), cx.processor(|this, ix, window, cx| this.render_chat_row(ix, window, cx))).size_full();
         div()
             .size_full()
             .flex()
@@ -64,21 +219,21 @@ impl CodibyApp {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
-                        div()
-                            .id("chat-scroll")
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.chat_scroll)
-                            .child(thread),
-                    )
+                    .child(div().id("chat-scroll").flex_1().min_w_0().h_full().child(thread))
                     .children(self.render_drawer(cx)),
             )
             .child(div().flex_none().w_full().max_w(px(896.)).mx_auto().px(px(0.)).pb(px(12.)).child(self.render_composer(true, cx)))
             .children(self.render_terminals_bar(id, cx))
     }
+
+    /// Follows the end of the thread again, as after opening it.
+    pub(crate) fn chat_follow(&self) {
+        self.chat_list.set_follow_mode(FollowMode::Tail);
+    }
+}
+
+fn loading() -> impl IntoElement {
+    div().py(px(40.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child("Loading…")
 }
 
 impl CodibyApp {
@@ -111,7 +266,8 @@ impl CodibyApp {
     }
 }
 
-/// One thread entry. `all` is the whole thread, so a tool call can find its result.
+/// One thread entry. `all` is the whole thread `env` was built from, so a
+/// tool call can find its result.
 pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadEnv, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     if m.is_tool_result || env.hidden.contains(&m.id) {
         return None;
@@ -150,10 +306,7 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadE
             .child(text)
             .into_any_element(),
         _ if m.is_thinking => thought_row(&text).into_any_element(),
-        _ if m.tool_name.is_some() => {
-            let result = all.iter().rev().find(|r| r.is_tool_result && r.tool_use_id.as_deref() == Some(m.id.as_str()));
-            tool_row(m, result, window, cx).into_any_element()
-        }
+        _ if m.tool_name.is_some() => tool_row(m, env.result_of(&m.id, all), window, cx).into_any_element(),
         _ => assistant_text(&text, env.ctx(m.id.clone()), window, cx).into_any_element(),
     })
 }
@@ -199,12 +352,14 @@ pub(crate) fn thought_row(text: &str) -> impl IntoElement {
 }
 
 /// A tool call: one line, and on click (`MessageBubble.tsx`) its input and result.
-pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, window: &mut Window, cx: &mut App) -> impl IntoElement {
-    let expanded = window.use_keyed_state(SharedString::from(format!("tool-open-{}", m.id)), cx, |_, _| {
+pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+    // In the process-wide store: a row scrolled out of the list is dropped
+    // with its element state, and must come back as the reader left it.
+    let key = format!("tool-open:{}", m.id);
+    let open = markdown::state::get::<Option<bool>>(&key).unwrap_or_else(|| {
         // Snapshots can show every tool call opened.
         cfg!(feature = "snapshot") && std::env::var_os("CODIBY_SNAPSHOT_TOOLS_OPEN").is_some()
     });
-    let open = *expanded.read(cx);
     let name = m.tool_name.clone().unwrap_or_default();
     let detail = m
         .tool_input
@@ -215,7 +370,6 @@ pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, window: &m
                 .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::to_owned))
         })
         .unwrap_or_default();
-    let toggle = expanded.clone();
     let row = div()
         .id(SharedString::from(format!("tool-{}", m.id)))
         .w_full()
@@ -225,10 +379,10 @@ pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, window: &m
         .gap(px(6.))
         .text_size(px(12.))
         .cursor_pointer()
-        .on_click(move |_, _, cx| toggle.update(cx, |o, cx| {
-            *o = !*o;
-            cx.notify();
-        }))
+        .on_click(move |_, window, _| {
+            markdown::state::set(&key, Some(!open));
+            window.refresh();
+        })
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::zinc_600()))
         .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::zinc_400()).child(name.clone()))
         .when(!open, |d| {
@@ -311,21 +465,33 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>)
 #[cfg(feature = "snapshot")]
 impl CodibyApp {
     pub(crate) fn chat_loaded(&mut self, _id: &str) {}
+    /// Scrolls to `y` px from the top of the thread (all rows measured: see
+    /// `markdown_pages`).
+    pub(crate) fn chat_scroll_to(&mut self, y: f32, cx: &mut Context<Self>) {
+        // The list must hold this thread's rows before it can be scrolled.
+        if let Some(id) = self.active.clone() {
+            self.sync_thread(&id, cx);
+        }
+        self.chat_list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        self.chat_list.scroll_by(px(y));
+    }
     pub(crate) fn chat_prepended(&mut self, _id: &str, _n: usize) {}
     pub(crate) fn perf_scroll_top(&mut self) {
-        self.chat_scroll.set_offset(point(px(0.), px(0.)));
+        self.chat_list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+        self.perf_last_scroll.set(-1.);
     }
     pub(crate) fn perf_scroll_bottom(&mut self) {
-        self.chat_scroll.scroll_to_bottom();
+        self.chat_follow();
     }
     pub(crate) fn perf_scroll_height(&self) -> f32 {
-        f32::from(self.chat_scroll.max_offset().y)
+        f32::from(self.chat_list.max_offset_for_scrollbar().y)
     }
     /// Scrolls down by `dy`; true once at the bottom.
     pub(crate) fn perf_scroll_by(&mut self, dy: f32) -> bool {
-        let max = f32::from(self.chat_scroll.max_offset().y);
-        let y = (-f32::from(self.chat_scroll.offset().y) + dy).min(max);
-        self.chat_scroll.set_offset(point(px(0.), px(-y)));
-        y >= max - 0.5
+        let y = f32::from(self.chat_list.scroll_px_offset_for_scrollbar().y);
+        let stuck = (y - self.perf_last_scroll.get()).abs() < 0.5;
+        self.perf_last_scroll.set(y);
+        self.chat_list.scroll_by(px(dy));
+        stuck || self.chat_list.is_scrolled_to_end() == Some(true)
     }
 }

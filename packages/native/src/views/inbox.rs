@@ -1427,7 +1427,7 @@ impl CodibyApp {
                     thread = thread.child(thought_row(&c.partial_thinking));
                 }
                 if !c.partial_text.is_empty() {
-                    thread = thread.child(assistant_text(&c.partial_text, env.ctx("ib-partial"), window, cx));
+                    thread = thread.child(assistant_text(&c.partial_text, env.streaming_ctx("ib-partial"), window, cx));
                 }
             }
             _ => {

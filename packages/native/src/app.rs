@@ -23,6 +23,8 @@ pub(crate) struct Chat {
     pub(crate) streaming: bool,
     pub(crate) loaded: bool,
     pub(crate) perm_request: Option<crate::permission::PermRequest>,
+    /// Bumped whenever `messages` changes in place.
+    pub(crate) rev: u64,
 }
 
 pub struct CodibyApp {
@@ -37,7 +39,11 @@ pub struct CodibyApp {
     pub(crate) nav: NavView,
     pub(crate) chats: HashMap<String, Chat>,
     pub(crate) composer: Entity<TextareaState>,
-    pub(crate) chat_scroll: ScrollHandle,
+    /// The active thread's virtualized list and the rows it shows.
+    pub(crate) chat_list: ListState,
+    pub(crate) thread: std::cell::RefCell<crate::chat::ThreadCache>,
+    #[cfg(feature = "snapshot")]
+    pub(crate) perf_last_scroll: std::cell::Cell<f32>,
     pub(crate) right: crate::right_panel::RightPanel,
     /// Model id → label, from `/providers/claude/info`.
     pub(crate) model_labels: HashMap<String, String>,
@@ -140,7 +146,10 @@ impl CodibyApp {
             nav: NavView::Sessions,
             chats: HashMap::new(),
             composer,
-            chat_scroll: ScrollHandle::new(),
+            chat_list: crate::chat::new_chat_list(),
+            thread: Default::default(),
+            #[cfg(feature = "snapshot")]
+            perf_last_scroll: std::cell::Cell::new(-1.),
             right: Default::default(),
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
@@ -212,30 +221,28 @@ impl CodibyApp {
                 self.activity_snapshot(&session_id, perm_request.is_some(), interrupted);
                 let chat = self.chats.entry(session_id.clone()).or_default();
                 chat.messages = messages;
+                chat.rev += 1;
                 chat.partial_text = partial_text;
                 chat.streaming = streaming;
                 chat.loaded = true;
                 chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
+                // A (re)loaded history opens at its end; new messages and
+                // streamed text then follow it while the reader stays there.
                 if self.active.as_deref() == Some(session_id.as_str()) {
-                    self.chat_scroll.scroll_to_bottom();
+                    self.chat_follow();
                 }
             }
             Event::Message { session_id, message } => {
                 let chat = self.chats.entry(session_id.clone()).or_default();
-                if let Some(slot) = chat.messages.iter_mut().find(|m| m.id == message.id) {
+                if let Some(slot) = chat.messages.iter_mut().rev().find(|m| m.id == message.id) {
                     *slot = message;
                 } else {
                     chat.messages.push(message);
                 }
-                if self.active.as_deref() == Some(session_id.as_str()) {
-                    self.chat_scroll.scroll_to_bottom();
-                }
+                chat.rev += 1;
             }
             Event::PartialText { session_id, text } => {
                 self.chats.entry(session_id.clone()).or_default().partial_text = text;
-                if self.active.as_deref() == Some(session_id.as_str()) {
-                    self.chat_scroll.scroll_to_bottom();
-                }
             }
             Event::PartialThinking { session_id, text } => {
                 self.chats.entry(session_id).or_default().partial_thinking = text;
