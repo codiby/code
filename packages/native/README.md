@@ -30,6 +30,9 @@ permission needed:
 CODIBY_SNAPSHOT=/tmp/native.png cargo run --features snapshot
 # open a session first:
 CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --features snapshot
+# open a nav view (optionally selecting an Inbox row by id):
+CODIBY_SNAPSHOT=/tmp/inbox.png CODIBY_SNAPSHOT_NAV=inbox cargo run --features snapshot
+CODIBY_SNAPSHOT=/tmp/pr.png CODIBY_SNAPSHOT_NAV='inbox:pr:checks_failing:org/repo#1' cargo run --features snapshot
 ```
 
 ## Layout
@@ -41,14 +44,20 @@ CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --f
 | `src/app.rs` | Main window: titlebar, sidebar, workspace (new-session stage, chat), statusbar |
 | `src/ui.rs` | Shared pieces: icons, nav chips, badges |
 | `src/theme.rs` | Design tokens |
+| `src/views/activity.rs` | Per-session status, permissions, finished turns (lite subscriptions to every open session) |
+| `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
+| `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
 
 ## Status
 
 Ported: titlebar, sidebar (projects → folders → sessions, pins, ages,
 expand/collapse), new-session stage, chat thread (Markdown, user bubbles,
-thinking, tool calls), composer (send / interrupt), statusbar.
+thinking, tool calls), composer (send / interrupt), statusbar, Inbox (rows from
+`/inbox` + live session state, tabs, sections, read/done, session inline with its
+composer, Slack thread + reply, PR detail, hand-off to an agent), Overview (KPIs,
+sparklines, usage chart, sessions by status).
 
 Not yet: embedded browser (out of scope for now), right panel (Explorer,
-Resources, Agents), Overview / Inbox / Board / Automations / Agent views,
+Resources, Agents), Board / Automations / Agent views,
 pickers (model, effort, mode, host, folder), creating sessions, command
 palette, terminals, permission prompts, light theme, remotes.

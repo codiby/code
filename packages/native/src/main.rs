@@ -14,6 +14,7 @@ mod model;
 mod theme;
 mod tree;
 mod ui;
+mod views;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod webview_spike;
 
@@ -75,10 +76,16 @@ mod snapshot {
         }
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
         let session = std::env::var("CODIBY_SNAPSHOT_SESSION").ok();
+        // `CODIBY_SNAPSHOT_NAV=inbox|overview` opens a nav view first.
+        let nav = std::env::var("CODIBY_SNAPSHOT_NAV").ok();
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_millis(2500)).await;
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id, cx)));
+                cx.background_executor().timer(Duration::from_millis(2500)).await;
+            }
+            if let Some(nav) = nav {
+                let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
             }
             let _ = cx.update_window(window, |_, window, _| window.refresh());
