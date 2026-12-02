@@ -2,6 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::text::{TextView, TextViewStyle};
 use serde_json::Value;
 use crate::api::ChatMessage;
@@ -17,7 +18,7 @@ impl CodibyApp {
         match chat {
             Some(c) if c.loaded => {
                 for m in c.messages.iter().filter(|m| m.parent_tool_use_id.is_none()) {
-                    if let Some(el) = render_message(m, window) {
+                    if let Some(el) = render_message(m, &c.messages, window, cx) {
                         thread = thread.child(el);
                     }
                 }
@@ -77,7 +78,8 @@ impl CodibyApp {
     }
 }
 
-pub(crate) fn render_message(m: &ChatMessage, _window: &mut Window) -> Option<AnyElement> {
+/// One thread entry. `all` is the whole thread, so a tool call can find its result.
+pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     if m.is_tool_result {
         return None;
     }
@@ -112,7 +114,10 @@ pub(crate) fn render_message(m: &ChatMessage, _window: &mut Window) -> Option<An
             .child(text)
             .into_any_element(),
         _ if m.is_thinking => thought_row(&text).into_any_element(),
-        _ if m.tool_name.is_some() => tool_row(m).into_any_element(),
+        _ if m.tool_name.is_some() => {
+            let result = all.iter().rev().find(|r| r.is_tool_result && r.tool_use_id.as_deref() == Some(m.id.as_str()));
+            tool_row(m, result, window, cx).into_any_element()
+        }
         _ => assistant_text(m.id.clone(), &text).into_any_element(),
     })
 }
@@ -161,7 +166,13 @@ pub(crate) fn thought_row(text: &str) -> impl IntoElement {
         .child(div().flex_1().min_w_0().truncate().italic().text_color(Hsla::from(theme::zinc_500()).opacity(0.8)).child(first))
 }
 
-pub(crate) fn tool_row(m: &ChatMessage) -> impl IntoElement {
+/// A tool call: one line, and on click (`MessageBubble.tsx`) its input and result.
+pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let expanded = window.use_keyed_state(SharedString::from(format!("tool-open-{}", m.id)), cx, |_, _| {
+        // Snapshots can show every tool call opened.
+        cfg!(feature = "snapshot") && std::env::var_os("CODIBY_SNAPSHOT_TOOLS_OPEN").is_some()
+    });
+    let open = *expanded.read(cx);
     let name = m.tool_name.clone().unwrap_or_default();
     let detail = m
         .tool_input
@@ -172,23 +183,94 @@ pub(crate) fn tool_row(m: &ChatMessage) -> impl IntoElement {
                 .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::to_owned))
         })
         .unwrap_or_default();
-    div()
+    let toggle = expanded.clone();
+    let row = div()
+        .id(SharedString::from(format!("tool-{}", m.id)))
         .w_full()
         .py(px(3.))
         .flex()
         .items_center()
         .gap(px(6.))
         .text_size(px(12.))
-        .child(icon(IconName::ChevronRight, 12., theme::zinc_600()))
-        .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::zinc_400()).child(name))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(11.5))
-                .text_color(theme::zinc_500())
-                .child(detail),
-        )
+        .cursor_pointer()
+        .on_click(move |_, _, cx| toggle.update(cx, |o, cx| {
+            *o = !*o;
+            cx.notify();
+        }))
+        .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::zinc_600()))
+        .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::zinc_400()).child(name.clone()))
+        .when(!open, |d| {
+            d.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.5))
+                    .text_color(theme::zinc_500())
+                    .child(detail),
+            )
+        })
+        .when(result.is_some_and(|r| r.is_error), |d| {
+            d.child(div().text_size(px(10.)).px(px(5.)).rounded(px(4.)).bg(theme::red_500_10()).text_color(theme::red_400()).child("error"))
+        });
+    let mut col = div().w_full().flex().flex_col().child(row);
+    if open {
+        col = col.child(tool_details(&name, m.tool_input.as_ref(), result));
+    }
+    col
+}
+
+/// The expanded body: the input in the shape that reads best for the tool,
+/// then the result.
+fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>) -> impl IntoElement {
+    let s = |k: &str| input.and_then(|v| v.get(k)).and_then(Value::as_str);
+    let block = |text: String, color: Rgba| {
+        div()
+            .w_full()
+            .max_h(px(320.))
+            .overflow_hidden()
+            .rounded(px(4.))
+            .border_1()
+            .border_color(theme::border())
+            .bg(gpui_kit::rgb(0x0d0d0d))
+            .px(px(12.))
+            .py(px(8.))
+            .font_family(theme::FONT_MONO)
+            .text_size(px(12.))
+            .line_height(px(17.))
+            .text_color(color)
+            .child(text)
+    };
+    let clip = |t: &str, n: usize| if t.chars().count() > n { format!("{}…", t.chars().take(n).collect::<String>()) } else { t.to_owned() };
+    let mut body = div().ml(px(18.)).mt(px(2.)).mb(px(4.)).flex().flex_col().gap(px(4.));
+    if let Some(fp) = s("file_path") {
+        body = body.child(div().font_family(theme::FONT_MONO).text_size(px(10.)).text_color(theme::zinc_500()).truncate().child(fp.to_owned()));
+    }
+    match (name, s("old_string"), s("new_string"), s("command"), s("content")) {
+        ("Edit", Some(old), Some(new), _, _) => {
+            body = body.child(
+                div()
+                    .flex()
+                    .gap(px(4.))
+                    .child(div().flex_1().min_w_0().child(block(clip(old, 4000), theme::red_400())))
+                    .child(div().flex_1().min_w_0().child(block(clip(new, 4000), theme::green_400()))),
+            );
+        }
+        ("Bash", _, _, Some(cmd), _) => body = body.child(block(format!("$ {cmd}"), theme::green_400())),
+        ("Write", _, _, _, Some(content)) => body = body.child(block(clip(content, 10000), theme::zinc_300())),
+        _ => {
+            if let Some(v) = input.filter(|v| !v.is_null()) {
+                let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
+                body = body.child(block(clip(&pretty, 4000), theme::zinc_500()));
+            }
+        }
+    }
+    if let Some(r) = result {
+        let text = r.text();
+        if !text.trim().is_empty() {
+            body = body.child(block(clip(text.trim_end(), 6000), if r.is_error { theme::red_400() } else { theme::zinc_400() }));
+        }
+    }
+    body
 }

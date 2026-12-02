@@ -1418,7 +1418,7 @@ impl CodibyApp {
                     );
                 }
                 for m in &msgs[hidden..] {
-                    if let Some(el) = render_message(m, window) {
+                    if let Some(el) = render_message(m, &c.messages, window, cx) {
                         thread = thread.child(el);
                     }
                 }

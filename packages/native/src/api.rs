@@ -114,6 +114,8 @@ pub struct ChatMessage {
     pub tool_input: Option<Value>,
     #[serde(default, rename = "isToolResult")]
     pub is_tool_result: bool,
+    #[serde(default, rename = "toolUseId")]
+    pub tool_use_id: Option<String>,
     #[serde(default, rename = "isThinking")]
     pub is_thinking: bool,
     #[serde(default, rename = "isError")]
