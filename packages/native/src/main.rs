@@ -14,6 +14,7 @@ mod titlebar;
 mod workspace;
 mod menus;
 mod model;
+mod palette;
 mod permission;
 mod theme;
 mod tree;
@@ -41,6 +42,7 @@ const FONTS: &[&[u8]] = &[
 fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
         gpui_kit::init(cx);
+        palette::bind_keys(cx);
         cx.text_system()
             .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
             .expect("embedded fonts");
@@ -100,6 +102,18 @@ mod snapshot {
                     }));
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                 }
+            }
+            // `CODIBY_SNAPSHOT_PALETTE=<query>` opens the command palette.
+            if let Ok(q) = std::env::var("CODIBY_SNAPSHOT_PALETTE") {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        v.toggle_palette(window, cx);
+                        if let Some(p) = &v.palette {
+                            p.input.update(cx, |s, cx| s.set_value(q, window, cx));
+                        }
+                        cx.notify();
+                    })
+                });
             }
             // `CODIBY_SNAPSHOT_MENU=model|effort|mode|folder` opens that select.
             if let Ok(m) = std::env::var("CODIBY_SNAPSHOT_MENU") {

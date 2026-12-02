@@ -1,0 +1,307 @@
+//! Command palette (`CommandPalette.tsx`, commands mode): ⌘K, filter by
+//! label or section, arrows to move, Enter to run, Escape to close.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+
+use crate::app::CodibyApp;
+use crate::menus::{MODES, Pick};
+use crate::model::NavView;
+use crate::theme;
+use crate::ui::icon;
+
+actions!(codiby, [TogglePalette]);
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new("cmd-k", TogglePalette, None)]);
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum Run {
+    Nav(NavView),
+    NewSession,
+    Open(String),
+    Interrupt,
+    Pick(Pick),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct Action {
+    pub label: String,
+    pub section: &'static str,
+    pub run: Run,
+}
+
+pub(crate) struct Palette {
+    pub input: Entity<InputState>,
+    pub selected: usize,
+    _sub: Subscription,
+}
+
+fn section_glyph(section: &str) -> (IconName, Rgba) {
+    match section {
+        "Navigation" => (IconName::Compass, rgb(0x7c86ff)),
+        "Sessions" => (IconName::Layers, rgb(0xffb900)),
+        "Session" => (IconName::MessageSquare, rgb(0xffb900)),
+        _ => (IconName::Command, theme::zinc_400()),
+    }
+}
+
+impl CodibyApp {
+    pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.take().is_some() {
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
+            InputEvent::Change => {
+                if let Some(p) = &mut this.palette {
+                    p.selected = 0;
+                }
+                cx.notify();
+            }
+            InputEvent::PressEnter { .. } => this.run_selected(window, cx),
+            _ => {}
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.palette = Some(Palette { input, selected: 0, _sub: sub });
+    }
+
+    /// Every action, in display order.
+    pub(crate) fn palette_actions(&self) -> Vec<Action> {
+        let nav = |label: &str, v: NavView| Action { label: label.into(), section: "Navigation", run: Run::Nav(v) };
+        let mut out = vec![
+            Action { label: "New session".into(), section: "Navigation", run: Run::NewSession },
+            nav("Go to Overview", NavView::Overview),
+            nav("Go to Inbox", NavView::Inbox),
+            nav("Go to Board", NavView::Board),
+            nav("Go to Automations", NavView::Automations),
+            nav("Go to Agent", NavView::Agent),
+        ];
+        if self.active.is_some() {
+            out.push(Action { label: "Interrupt".into(), section: "Session", run: Run::Interrupt });
+            for (id, label) in MODES {
+                out.push(Action {
+                    label: format!("Permission mode: {label}"),
+                    section: "Session",
+                    run: Run::Pick(Pick::Mode(id.to_string())),
+                });
+            }
+        }
+        let mut sessions: Vec<_> = self.sessions.iter().filter(|s| s.status != "archived").collect();
+        sessions.sort_by(|a, b| b.last_sent_at.total_cmp(&a.last_sent_at));
+        out.extend(sessions.into_iter().map(|s| Action {
+            label: format!("Switch to {}", s.name),
+            section: "Sessions",
+            run: Run::Open(s.id.clone()),
+        }));
+        out
+    }
+
+    fn palette_items(&self, cx: &App) -> Vec<Action> {
+        let q = self.palette.as_ref().map(|p| p.input.read(cx).value().to_lowercase()).unwrap_or_default();
+        let all = self.palette_actions();
+        if q.is_empty() {
+            return all;
+        }
+        all.into_iter().filter(|a| a.label.to_lowercase().contains(&q) || a.section.to_lowercase().contains(&q)).collect()
+    }
+
+    fn run_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sel) = self.palette.as_ref().map(|p| p.selected) else { return };
+        if let Some(a) = self.palette_items(cx).into_iter().nth(sel) {
+            self.run_action(a.run, window, cx);
+        }
+    }
+
+    pub(crate) fn run_action(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
+        self.palette = None;
+        match run {
+            Run::Nav(v) => {
+                self.nav = v;
+                if let Some(prev) = self.active.take() {
+                    if !self.keep_subscriptions {
+                        self.client.unsubscribe(&prev);
+                    }
+                }
+            }
+            Run::NewSession => {
+                if let Some(prev) = self.active.take() {
+                    if !self.keep_subscriptions {
+                        self.client.unsubscribe(&prev);
+                    }
+                }
+                self.nav = NavView::Sessions;
+            }
+            Run::Open(id) => self.open_session(id, cx),
+            Run::Interrupt => {
+                if let Some(id) = &self.active {
+                    self.client.interrupt(id);
+                }
+            }
+            Run::Pick(p) => self.apply_pick(p),
+        }
+        self.composer.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
+    pub(crate) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let p = self.palette.as_ref()?;
+        let items = self.palette_items(cx);
+        let selected = p.selected.min(items.len().saturating_sub(1));
+        let count = items.len();
+        let mut list = div().id("palette-list").max_h(px(300.)).overflow_y_scroll().py(px(4.)).flex().flex_col();
+        if items.is_empty() {
+            list = list.child(div().py(px(24.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child("No matching commands"));
+        }
+        let mut last = "";
+        for (i, a) in items.into_iter().enumerate() {
+            if a.section != last {
+                last = a.section;
+                list = list.child(
+                    div()
+                        .px(px(14.))
+                        .pt(px(8.))
+                        .pb(px(4.))
+                        .text_size(px(9.5))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme::zinc_600())
+                        .child(a.section.to_uppercase()),
+                );
+            }
+            let (glyph, color) = section_glyph(a.section);
+            let active = i == selected;
+            let run = a.run.clone();
+            list = list.child(
+                div()
+                    .id(("palette-item", i))
+                    .relative()
+                    .mx(px(6.))
+                    .my(px(1.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .rounded(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .text_color(if active { theme::zinc_100() } else { theme::zinc_300() })
+                    .when(active, |d| {
+                        d.bg(theme::surface_lighter()).child(
+                            div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.5)).rounded_full().bg(rgb(0x7c86ff)),
+                        )
+                    })
+                    .hover(|s| s.bg(theme::surface_lighter()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| this.run_action(run.clone(), window, cx)))
+                    .child(
+                        div()
+                            .size(px(24.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .bg(rgb(0x202023))
+                            .border_1()
+                            .border_color(theme::border())
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(icon(glyph, 14., color)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).child(a.label)),
+            );
+        }
+        let keycap = |t: &'static str| {
+            div()
+                .min_w(px(16.))
+                .px(px(5.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .bg(theme::surface())
+                .border_1()
+                .border_color(theme::border_light())
+                .text_size(px(10.))
+                .font_family(theme::FONT_MONO)
+                .text_color(theme::zinc_400())
+                .flex()
+                .justify_center()
+                .child(t)
+        };
+        let panel = div()
+            .id("palette")
+            .occlude()
+            .w(px(540.))
+            .rounded(px(12.))
+            .overflow_hidden()
+            .bg(rgb(0x1c1c1e))
+            .border_1()
+            .border_color(theme::border_light())
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.7),
+                offset: point(px(0.), px(18.)),
+                blur_radius: px(44.),
+                spread_radius: px(-14.),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                let Some(p) = &mut this.palette else { return };
+                match ev.keystroke.key.as_str() {
+                    "up" => p.selected = p.selected.saturating_sub(1),
+                    "down" => p.selected = (p.selected + 1).min(count.saturating_sub(1)),
+                    "escape" => {
+                        this.palette = None;
+                        this.composer.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    _ => return,
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .px(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .border_b_1()
+                    .border_color(theme::border())
+                    .child(icon(IconName::Search, 15., theme::zinc_500()))
+                    .child(div().flex_1().child(Input::new(&p.input).appearance(false).text_size(px(13.5)))),
+            )
+            .child(list)
+            .child(
+                div()
+                    .px(px(12.))
+                    .py(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .bg(rgb(0x202023))
+                    .text_size(px(10.5))
+                    .text_color(theme::zinc_500())
+                    .child(div().flex().items_center().gap(px(4.)).child(keycap("↑")).child(keycap("↓")).child("navigate"))
+                    .child(div().flex().items_center().gap(px(4.)).child(keycap("↵")).child("run"))
+                    .child(div().flex().items_center().gap(px(4.)).child(keycap("esc")).child("close")),
+            );
+        Some(
+            div()
+                .id("palette-scrim")
+                .absolute()
+                .inset_0()
+                .bg(hsla(0., 0., 0., 0.4))
+                .flex()
+                .justify_center()
+                .pt(relative(0.15))
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.palette = None;
+                    cx.notify();
+                }))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+}

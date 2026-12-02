@@ -47,6 +47,7 @@ pub struct CodibyApp {
     pub(crate) default_permission_mode: Option<String>,
     pub(crate) open_menu: Option<crate::menus::Menu>,
     pub(crate) draft: crate::menus::Draft,
+    pub(crate) palette: Option<crate::palette::Palette>,
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
@@ -120,6 +121,7 @@ impl CodibyApp {
             default_permission_mode: None,
             open_menu: None,
             draft: Default::default(),
+            palette: None,
             keep_subscriptions: false,
             #[cfg(target_os = "macos")]
             browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
@@ -287,8 +289,14 @@ impl Render for CodibyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(target_os = "macos")]
         self.sync_browser_visibility();
+        let palette = self.render_palette(cx);
         div()
             .size_full()
+            .relative()
+            .on_action(cx.listener(|this, _: &crate::palette::TogglePalette, window, cx| {
+                this.toggle_palette(window, cx);
+                cx.notify();
+            }))
             .flex()
             .flex_col()
             .bg(theme::base())
@@ -305,6 +313,7 @@ impl Render for CodibyApp {
                     .child(self.render_workspace(window, cx)),
             )
             .child(self.render_statusbar())
+            .children(palette)
     }
 }
 

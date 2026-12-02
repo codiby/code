@@ -12,7 +12,7 @@ use crate::theme;
 impl CodibyApp {
     // ── Titlebar ───────────────────────────────────────────────────────────
 
-    pub(crate) fn render_titlebar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.active_session();
         let sep = || div().text_size(px(13.)).text_color(theme::zinc_700()).px(px(2.)).child("/");
         div()
@@ -107,6 +107,10 @@ impl CodibyApp {
             .child(
                 div()
                     .id("search")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.toggle_palette(window, cx);
+                        cx.notify();
+                    }))
                     .h(px(28.))
                     .w(px(420.))
                     .flex_none()
