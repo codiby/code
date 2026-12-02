@@ -22,7 +22,7 @@ impl CodibyApp {
             tree = tree.child(self.render_section(sec, i == 0, now, cx));
         }
         let nav =|id: &'static str, glyph, label: &'static str, view: NavView| {
-            nav_chip(id, glyph, label, self.nav == view && self.active.is_none())
+            nav_chip(id, glyph, label, self.nav == view)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.nav = view;
                     cx.notify();

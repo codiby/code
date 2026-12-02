@@ -50,3 +50,29 @@ pub fn explorer_header() -> Rgba { rgb(0x9aa0a8) }
 pub fn explorer_tab_active_bg() -> Rgba { rgb(0x1f2025) }
 pub fn explorer_tab_active_fg() -> Rgba { rgb(0xe6e7ea) }
 pub fn explorer_accent() -> Rgba { rgb(0x5aa6f0) }
+
+// Board / Automations / Agent views: Tailwind v4 accents (oklch → sRGB) the
+// React views use, named after their utility classes.
+pub fn indigo_300() -> Rgba { rgb(0xa3b3ff) }
+pub fn indigo_400() -> Rgba { rgb(0x7c86ff) }
+pub fn indigo_500() -> Rgba { rgb(0x615fff) }
+pub fn emerald_400() -> Rgba { rgb(0x00d492) }
+pub fn emerald_500() -> Rgba { rgb(0x00bc7d) }
+pub fn amber_400() -> Rgba { rgb(0xffb900) }
+pub fn amber_500() -> Rgba { rgb(0xfe9a00) }
+pub fn sky_300() -> Rgba { rgb(0x74d4ff) }
+pub fn sky_400() -> Rgba { rgb(0x00bcff) }
+pub fn sky_500() -> Rgba { rgb(0x00a6f4) }
+pub fn green_300() -> Rgba { rgb(0x7bf1a8) }
+pub fn green_400() -> Rgba { rgb(0x05df72) }
+pub fn green_500() -> Rgba { rgb(0x00c950) }
+pub fn red_300() -> Rgba { rgb(0xffa2a2) }
+pub fn red_400() -> Rgba { rgb(0xff6467) }
+pub fn red_500() -> Rgba { rgb(0xfb2c36) }
+pub fn blue_400_v4() -> Rgba { rgb(0x51a2ff) }
+pub fn zinc_500_v4() -> Rgba { rgb(0x71717b) }
+/// `bg-black/50`, the drawer scrim.
+pub fn scrim() -> Rgba { rgba(0x00000080) }
+
+/// `<colour>/<n>`: the same colour at `a` opacity.
+pub fn alpha(c: Rgba, a: f32) -> Rgba { Rgba { a, ..c } }

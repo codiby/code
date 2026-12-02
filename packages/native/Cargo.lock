@@ -1059,6 +1059,7 @@ dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "chrono",
  "codiby-webview",
  "gpui-kit",
  "gpui-pre",

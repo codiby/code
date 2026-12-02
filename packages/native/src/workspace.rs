@@ -16,6 +16,9 @@ impl CodibyApp {
 
     pub(crate) fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let content = match (&self.active, self.nav) {
+            (_, NavView::Board) => self.render_board(window, cx).into_any_element(),
+            (_, NavView::Automations) => self.render_automations(window, cx).into_any_element(),
+            (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
             (Some(id), _) => {
                 let id = id.clone();
                 let chat = self.render_chat(&id, window, cx).into_any_element();

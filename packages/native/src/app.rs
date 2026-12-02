@@ -57,6 +57,9 @@ pub struct CodibyApp {
     pub(crate) browsers: crate::browser::Browsers,
     #[cfg(target_os = "macos")]
     pub(crate) browser_tick: Option<Task<()>>,
+    pub(crate) board: crate::views::board::BoardState,
+    pub(crate) automations: crate::views::automations::AutomationsState,
+    pub(crate) agent: crate::views::agent::AgentState,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -139,6 +142,9 @@ impl CodibyApp {
             browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
             #[cfg(target_os = "macos")]
             browser_tick: None,
+            board: crate::views::board::BoardState::new(window, cx),
+            automations: Default::default(),
+            agent: Default::default(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub],
         }
@@ -165,6 +171,7 @@ impl CodibyApp {
                     .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
                     .unwrap_or_default();
                 self.default_permission_mode = p.get("defaultPermissionMode").and_then(Value::as_str).map(str::to_owned);
+                self.board.on_prefs(&p);
                 self.prefs = Some(Prefs::parse(&p));
                 self.rebuild_sections();
             }
@@ -232,6 +239,7 @@ impl CodibyApp {
         if self.on_permission_frame(kind, frame) {
             return;
         }
+        self.board_on_frame(kind, frame);
         let _ = (kind, frame, cx);
     }
 

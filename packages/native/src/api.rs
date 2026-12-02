@@ -77,6 +77,8 @@ pub struct SessionInfo {
     #[serde(default)]
     pub cwd: String,
     #[serde(default)]
+    pub created_at: f64,
+    #[serde(default)]
     pub updated_at: f64,
     #[serde(default)]
     pub last_sent_at: f64,
@@ -94,6 +96,8 @@ pub struct SessionInfo {
     pub effort: Option<String>,
     #[serde(default)]
     pub provider: String,
+    #[serde(default)]
+    pub ready: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

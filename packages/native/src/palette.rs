@@ -119,14 +119,8 @@ impl CodibyApp {
     pub(crate) fn run_action(&mut self, run: Run, window: &mut Window, cx: &mut Context<Self>) {
         self.palette = None;
         match run {
-            Run::Nav(v) => {
-                self.nav = v;
-                if let Some(prev) = self.active.take() {
-                    if !self.keep_subscriptions {
-                        self.client.unsubscribe(&prev);
-                    }
-                }
-            }
+            // Nav views show over an open chat, which stays selected.
+            Run::Nav(v) => self.nav = v,
             Run::NewSession => {
                 if let Some(prev) = self.active.take() {
                     if !self.keep_subscriptions {
