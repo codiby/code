@@ -11,7 +11,138 @@ use crate::ui::icon;
 use crate::app::CodibyApp;
 use crate::theme;
 
+use std::sync::Arc;
+
+use base64::Engine as _;
+use serde_json::{Value, json};
+
+/// `MAX_IMAGE_BYTES` in `ChatComposer.tsx`.
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
+
+/// An image waiting in the composer: what goes on the wire (`images` of
+/// `send_message`) plus the decoded thumbnail.
+#[derive(Clone)]
+pub(crate) struct PastedImage {
+    pub media_type: &'static str,
+    pub data: String,
+    pub thumb: Arc<Image>,
+}
+
+impl PastedImage {
+    /// Formats the model accepts go through as they are; TIFF and BMP (what
+    /// macOS screenshots and some apps put on the clipboard) become PNG.
+    fn from_bytes(format: ImageFormat, bytes: Vec<u8>) -> Option<Self> {
+        let (media_type, format, bytes) = match format {
+            ImageFormat::Png => ("image/png", format, bytes),
+            ImageFormat::Jpeg => ("image/jpeg", format, bytes),
+            ImageFormat::Gif => ("image/gif", format, bytes),
+            ImageFormat::Webp => ("image/webp", format, bytes),
+            ImageFormat::Tiff | ImageFormat::Bmp => {
+                let decoded = image::load_from_memory(&bytes).ok()?;
+                let mut png = std::io::Cursor::new(Vec::new());
+                decoded.write_to(&mut png, image::ImageFormat::Png).ok()?;
+                ("image/png", ImageFormat::Png, png.into_inner())
+            }
+            _ => return None,
+        };
+        if bytes.len() > MAX_IMAGE_BYTES {
+            eprintln!("codiby: pasted image over 10 MB, skipped");
+            return None;
+        }
+        Some(Self {
+            media_type,
+            data: base64::engine::general_purpose::STANDARD.encode(&bytes),
+            thumb: Arc::new(Image::from_bytes(format, bytes)),
+        })
+    }
+
+    fn from_path(path: &std::path::Path) -> Option<Self> {
+        let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+        let format = match ext.as_str() {
+            "png" => ImageFormat::Png,
+            "jpg" | "jpeg" => ImageFormat::Jpeg,
+            "gif" => ImageFormat::Gif,
+            "webp" => ImageFormat::Webp,
+            "tif" | "tiff" => ImageFormat::Tiff,
+            "bmp" => ImageFormat::Bmp,
+            _ => return None,
+        };
+        Self::from_bytes(format, std::fs::read(path).ok()?)
+    }
+
+    pub(crate) fn wire(images: &[PastedImage]) -> Value {
+        Value::Array(images.iter().map(|i| json!({"media_type": i.media_type, "data": i.data})).collect())
+    }
+}
+
 impl CodibyApp {
+    /// ⌘V in the composer: images on the clipboard (bitmap data or copied
+    /// image files) are attached; returns false when there were none, so
+    /// the text input pastes as usual.
+    pub(crate) fn paste_images(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(item) = cx.read_from_clipboard() else { return false };
+        let mut found = false;
+        for entry in &item.entries {
+            match entry {
+                ClipboardEntry::Image(img) => {
+                    found = true;
+                    if let Some(p) = PastedImage::from_bytes(img.format, img.bytes.clone()) {
+                        self.pasted_images.push(p);
+                    }
+                }
+                ClipboardEntry::ExternalPaths(paths) => {
+                    for p in paths.paths().iter().filter_map(|p| PastedImage::from_path(p)) {
+                        found = true;
+                        self.pasted_images.push(p);
+                    }
+                }
+                ClipboardEntry::String(_) => {}
+            }
+        }
+        if found {
+            cx.notify();
+        }
+        found
+    }
+
+    fn render_pasted_images(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div().pt(px(12.)).px(px(14.)).flex().flex_wrap().gap(px(8.)).children(self.pasted_images.iter().enumerate().map(|(i, p)| {
+            div()
+                .id(("pasted-image", i))
+                .group("pasted")
+                .relative()
+                .size(px(64.))
+                .rounded(px(10.))
+                .overflow_hidden()
+                .border_1()
+                .border_color(theme::border_light())
+                .bg(theme::surface_light())
+                .child(img(p.thumb.clone()).size_full().object_fit(ObjectFit::Cover))
+                .child(
+                    div()
+                        .id(("pasted-image-remove", i))
+                        .absolute()
+                        .top(px(3.))
+                        .right(px(3.))
+                        .size(px(18.))
+                        .rounded_full()
+                        .bg(hsla(0., 0., 0., 0.65))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if i < this.pasted_images.len() {
+                                this.pasted_images.remove(i);
+                            }
+                            cx.notify();
+                        }))
+                        .child(icon(IconName::Close, 10., gpui_kit::white())),
+                )
+        }))
+    }
+
+
     pub(crate) fn render_composer(&self, in_session: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let target = self.composer_target();
         let session = target.as_ref().and_then(|id| self.sessions.iter().find(|s| &s.id == id));
@@ -42,7 +173,7 @@ impl CodibyApp {
             "default" => ("Ask", false),
             _ => ("Bypass All", true),
         };
-        let send_active = streaming || !self.composer.read(cx).value().trim().is_empty();
+        let send_active = streaming || !self.pasted_images.is_empty() || !self.composer.read(cx).value().trim().is_empty();
         div()
             .w_full()
             .rounded(px(18.))
@@ -52,8 +183,17 @@ impl CodibyApp {
                 BoxShadow { color: hsla(0., 0., 0., 0.28), offset: point(px(0.), px(8.)), blur_radius: px(22.), spread_radius: px(0.), inset: false },
                 BoxShadow { color: hsla(0., 0., 1., 0.06), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
             ])
+            .when(!self.pasted_images.is_empty(), |d| d.child(self.render_pasted_images(cx)))
             .child(
-                div().pt(px(14.)).px(px(16.)).child(
+                div()
+                    .pt(px(14.))
+                    .px(px(16.))
+                    .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Paste, _, cx| {
+                        if this.paste_images(cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .child(
                     Textarea::new(&self.composer)
                         .appearance(false)
                         .text_size(px(14.))
@@ -128,5 +268,43 @@ impl CodibyApp {
                             }),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::PastedImage;
+    use gpui_kit::ImageFormat;
+
+    fn encoded(format: image::ImageFormat) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(4, 3, image::Rgba([200, 30, 90, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, format).unwrap();
+        out.into_inner()
+    }
+
+    #[::core::prelude::v1::test]
+    fn png_passes_through() {
+        let bytes = encoded(image::ImageFormat::Png);
+        let p = PastedImage::from_bytes(ImageFormat::Png, bytes.clone()).unwrap();
+        assert_eq!(p.media_type, "image/png");
+        use base64::Engine as _;
+        assert_eq!(base64::engine::general_purpose::STANDARD.decode(&p.data).unwrap(), bytes);
+    }
+
+    #[::core::prelude::v1::test]
+    fn tiff_becomes_png() {
+        let p = PastedImage::from_bytes(ImageFormat::Tiff, encoded(image::ImageFormat::Tiff)).unwrap();
+        assert_eq!(p.media_type, "image/png");
+        use base64::Engine as _;
+        let png = base64::engine::general_purpose::STANDARD.decode(&p.data).unwrap();
+        assert_eq!(image::load_from_memory(&png).unwrap().width(), 4);
+        let wire = PastedImage::wire(&[p]);
+        assert_eq!(wire[0]["media_type"], "image/png");
+    }
+
+    #[::core::prelude::v1::test]
+    fn unsupported_format_is_skipped() {
+        assert!(PastedImage::from_bytes(ImageFormat::Svg, b"<svg/>".to_vec()).is_none());
     }
 }

@@ -216,12 +216,21 @@ impl Client {
     }
 
     pub fn send_message(&self, session_id: &str, text: &str) {
-        self.send(json!({
+        self.send_message_with_images(session_id, text, Value::Null);
+    }
+
+    /// `images` is the `[{media_type, data}]` array of `sendMessage`, or null.
+    pub fn send_message_with_images(&self, session_id: &str, text: &str, images: Value) {
+        let mut frame = json!({
             "type": "send_message",
             "sessionId": session_id,
             "text": text,
             "client": {"kind": "native", "device": std::env::consts::OS},
-        }));
+        });
+        if !images.is_null() {
+            frame["images"] = images;
+        }
+        self.send(frame);
     }
 
     pub fn interrupt(&self, session_id: &str) {

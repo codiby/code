@@ -167,7 +167,7 @@ impl CodibyApp {
 
     /// The first send from the new-session stage: create the session with
     /// the draft's choices, open it, then send the text.
-    pub(crate) fn create_session_and_send(&mut self, text: String, cx: &mut Context<Self>) {
+    pub(crate) fn create_session_and_send(&mut self, text: String, images: Value, cx: &mut Context<Self>) {
         let Some(cwd) = self.draft_cwd() else { return };
         let body = json!({
             "cwd": cwd,
@@ -189,7 +189,7 @@ impl CodibyApp {
                         this.draft = Draft::default();
                         this.note_session_host(&id, host.as_deref());
                         this.select_session(id.clone(), cx);
-                        this.client_for(&id).send_message(&id, &text);
+                        this.client_for(&id).send_message_with_images(&id, &text, images);
                     }
                     None => eprintln!("codiby: could not create a session in {cwd} on {}", host.as_deref().unwrap_or("this machine")),
                 }

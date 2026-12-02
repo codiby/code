@@ -55,6 +55,7 @@ pub struct CodibyApp {
     pub(crate) default_permission_mode: Option<String>,
     pub(crate) open_menu: Option<crate::menus::Menu>,
     pub(crate) draft: crate::menus::Draft,
+    pub(crate) pasted_images: Vec<crate::composer::PastedImage>,
     pub(crate) palette: Option<crate::palette::Palette>,
     /// cwd → git branch (`/git-info`), `None` outside a repository.
     pub(crate) git_branches: HashMap<String, Option<String>>,
@@ -156,6 +157,7 @@ impl CodibyApp {
             model_choices: Vec::new(),
             default_permission_mode: None,
             open_menu: None,
+            pasted_images: Vec::new(),
             draft: Default::default(),
             palette: None,
             git_branches: HashMap::new(),
@@ -370,14 +372,17 @@ impl CodibyApp {
 
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.pasted_images.is_empty() {
             return;
         }
+        let images = std::mem::take(&mut self.pasted_images);
+        let images = if images.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&images) };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         match self.composer_target() {
-            Some(id) => self.client_for(&id).send_message(&id, &text),
-            None => self.create_session_and_send(text, cx),
+            Some(id) => self.client_for(&id).send_message_with_images(&id, &text, images),
+            None => self.create_session_and_send(text, images, cx),
         }
+        cx.notify();
     }
 
     /// The session the composer sends to: the open chat, or the session the
