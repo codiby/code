@@ -8,6 +8,8 @@ mod browser;
 mod chat;
 mod chat_state;
 mod images;
+#[cfg(feature = "snapshot")]
+mod thread_fixture;
 mod composer;
 mod format;
 mod layout;
@@ -118,6 +120,9 @@ mod snapshot {
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
         if let Ok(pages) = std::env::var("CODIBY_SNAPSHOT_MD") {
             return markdown_pages(view, window, path, pages.parse().unwrap_or(6), cx);
+        }
+        if let Ok(scenario) = std::env::var("CODIBY_SNAPSHOT_THREAD") {
+            return thread_fixture(view, window, path, scenario, cx);
         }
         let session = std::env::var("CODIBY_SNAPSHOT_SESSION").ok();
         // `CODIBY_SNAPSHOT_NAV=<view>` opens a nav view before the shot.
@@ -272,6 +277,48 @@ mod snapshot {
                 }
                 // A viewport minus some overlap, so no row falls between shots.
                 y += f32::from(viewport.height) * 0.6;
+            }
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `CODIBY_SNAPSHOT_THREAD=done|queued|viewer`: the frames of a turn with
+    /// pictures, ended (`done`), running with messages queued (`queued`), or
+    /// ended with the picture viewer open (`viewer`).
+    fn thread_fixture(view: Entity<crate::app::CodibyApp>, window: AnyWindowHandle, path: String, scenario: String, cx: &mut App) {
+        use crate::thread_fixture as fx;
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            let _ = cx.update(|cx| {
+                view.update(cx, |app, cx| {
+                    app.chats.insert(fx::SESSION.into(), fx::chat(scenario == "queued"));
+                    app.active = Some(fx::SESSION.into());
+                    app.nav = crate::model::NavView::Sessions;
+                    app.chat_follow();
+                    cx.notify();
+                })
+            });
+            cx.background_executor().timer(Duration::from_millis(1200)).await;
+            if scenario == "viewer" {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    view.update(cx, |app, cx| app.open_image(fx::SESSION, &crate::images::key("u1", 0), window, cx))
+                });
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+            }
+            // Pictures decode off the main thread: draw until they are in.
+            for _ in 0..4 {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    let _ = crate::snapshot_frame(window, cx);
+                });
+                cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            match cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx)) {
+                Ok(Ok(img)) => match img.save(&path) {
+                    Ok(()) => eprintln!("snapshot: wrote {path}"),
+                    Err(e) => eprintln!("snapshot: save failed: {e}"),
+                },
+                Ok(Err(e)) | Err(e) => eprintln!("snapshot: render failed: {e}"),
             }
             let _ = cx.update(|cx| cx.quit());
         })
