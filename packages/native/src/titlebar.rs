@@ -138,7 +138,7 @@ impl CodibyApp {
                     .child(icon_button("running", IconName::LoaderCircle, false))
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
                     .child(icon_button("theme", IconName::Sun, false))
-                    .child(icon_button("terminal", IconName::Terminal, false))
+                    .child(icon_button("terminal", IconName::Terminal, false).on_click(cx.listener(|this, _, window, cx| this.spawn_terminal(window, cx))))
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
                     .child(icon_button("layout-tabs", IconName::PanelsTopLeft, true))
                     .child(icon_button("layout-grid", IconName::LayoutGrid, false))

@@ -120,6 +120,20 @@ pub struct ChatMessage {
     pub is_error: bool,
     #[serde(default, rename = "parentToolUseId")]
     pub parent_tool_use_id: Option<String>,
+    #[serde(default, rename = "isTerminal")]
+    pub is_terminal: bool,
+    #[serde(default, rename = "isManagedTerminal")]
+    pub is_managed_terminal: bool,
+    #[serde(default, rename = "terminalCommand")]
+    pub terminal_command: Option<String>,
+    #[serde(default, rename = "terminalName")]
+    pub terminal_name: Option<String>,
+    #[serde(default, rename = "exitCode")]
+    pub exit_code: Option<i32>,
+    #[serde(default, rename = "terminalExited")]
+    pub terminal_exited: bool,
+    #[serde(default, rename = "terminalExitCode")]
+    pub terminal_exit_code: Option<i32>,
 }
 
 impl ChatMessage {

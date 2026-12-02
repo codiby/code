@@ -10,6 +10,7 @@ mod composer;
 mod format;
 mod sidebar;
 mod statusbar;
+mod terminal;
 mod titlebar;
 mod workspace;
 mod menus;
@@ -133,6 +134,7 @@ mod snapshot {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                 }
             }
+            let created_terminal = crate::terminal::snapshot::run(view.clone(), window, cx).await;
             // `CODIBY_SNAPSHOT_PALETTE=<query>` opens the command palette.
             if let Ok(q) = std::env::var("CODIBY_SNAPSHOT_PALETTE") {
                 let _ = cx.update_window(window, |_, window, cx| {
@@ -164,6 +166,9 @@ mod snapshot {
                     Err(e) => eprintln!("snapshot: save failed: {e}"),
                 },
                 Ok(Err(e)) | Err(e) => eprintln!("snapshot: render failed: {e}"),
+            }
+            if let Some((sid, pid)) = created_terminal {
+                crate::terminal::snapshot::kill(&sid, &pid);
             }
             let _ = cx.update(|cx| cx.quit());
         })

@@ -65,6 +65,7 @@ pub struct CodibyApp {
     pub(crate) avatars: crate::views::avatars::Avatars,
     pub(crate) inbox: crate::views::inbox::InboxState,
     pub(crate) overview: crate::views::overview::OverviewState,
+    pub(crate) terminals: crate::terminal::Terminals,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -156,6 +157,7 @@ impl CodibyApp {
             avatars: Default::default(),
             inbox,
             overview: Default::default(),
+            terminals: Default::default(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub, inbox_sub],
         }
@@ -171,6 +173,7 @@ impl CodibyApp {
         match ev {
             Event::Connected => {
                 self.connected = true;
+                self.terminals_on_connected();
                 self.views_on_connected(cx);
             }
             Event::Disconnected => self.connected = false,
@@ -254,7 +257,7 @@ impl CodibyApp {
         if self.on_browser_frame(kind, frame, cx) {
             return;
         }
-        if self.on_permission_frame(kind, frame) {
+        if self.on_permission_frame(kind, frame) || self.on_terminal_frame(kind, frame, cx) {
             return;
         }
         self.board_on_frame(kind, frame);

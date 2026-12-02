@@ -27,6 +27,7 @@ impl CodibyApp {
                 let browser = self.session_has_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
                 #[cfg(not(target_os = "macos"))]
                 let browser = None;
+                let browser = browser.or_else(|| self.render_terminal_pane(&id, window, cx));
                 self.render_session_area(&id, browser, window, cx).into_any_element()
             }
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
