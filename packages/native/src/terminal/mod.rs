@@ -187,7 +187,7 @@ impl CodibyApp {
             return;
         }
         let sid = session_id.to_owned();
-        let port = api::server_port();
+        let port = self.port_for(&sid);
         cx.spawn(async move |this, cx| {
             let path = format!("/sessions/{sid}/terminals");
             let res = cx.background_executor().spawn(async move { api::get_json(port, &path) }).await;
@@ -217,7 +217,7 @@ impl CodibyApp {
                 proc_id: proc_id.to_owned(),
                 attached: false,
                 exit_code,
-                client: self.client.clone(),
+                client: self.client_for(session_id).clone(),
             }));
             self.terminals.live.insert(proc_id.to_owned(), live.clone());
             // An exited PTY can't be attached; show what it printed instead.
@@ -230,7 +230,7 @@ impl CodibyApp {
 
     fn load_terminal_output(&self, session_id: &str, proc_id: &str, live: LiveRef, cx: &mut Context<Self>) {
         let path = format!("/sessions/{session_id}/terminals/{proc_id}?output=1");
-        let port = api::server_port();
+        let port = self.port_for(session_id);
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { api::get_json(port, &path) }).await;
             let Some(out) = res.ok().and_then(|v| v.get("output").and_then(Value::as_str).map(str::to_owned)) else { return };
@@ -254,7 +254,7 @@ impl CodibyApp {
     pub(crate) fn create_terminal(&mut self, session_id: String, mut body: Value, cx: &mut Context<Self>) {
         let newly_open = self.terminals.open.insert(session_id.clone());
         cx.notify();
-        let port = api::server_port();
+        let port = self.port_for(&session_id);
         let grid = self.terminals.grid.clone();
         cx.spawn(async move |this, cx| {
             // Let the pane lay out once so the shell starts at its real size.
@@ -294,7 +294,7 @@ impl CodibyApp {
     /// Close === kill (`deleteTerminal`); the tab goes on `terminal_removed`.
     pub(crate) fn kill_terminal(&mut self, session_id: &str, proc_id: &str, cx: &mut Context<Self>) {
         let path = format!("/sessions/{session_id}/terminals/{proc_id}");
-        let port = api::server_port();
+        let port = self.port_for(session_id);
         cx.background_executor()
             .spawn(async move {
                 if let Err(e) = api::send_json(port, "DELETE", &path, &Value::Null) {

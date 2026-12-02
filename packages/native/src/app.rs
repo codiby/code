@@ -67,6 +67,7 @@ pub struct CodibyApp {
     pub(crate) overview: crate::views::overview::OverviewState,
     pub(crate) terminals: crate::terminal::Terminals,
     pub(crate) overlays: crate::overlays::Overlays,
+    pub(crate) remotes: crate::remotes::Remotes,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -160,6 +161,7 @@ impl CodibyApp {
             overview: Default::default(),
             terminals: Default::default(),
             overlays: Default::default(),
+            remotes: Default::default(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub, inbox_sub],
         }
@@ -167,7 +169,7 @@ impl CodibyApp {
 
     pub(crate) fn rebuild_sections(&mut self) {
         if let Some(p) = &self.prefs {
-            self.sections = tree::sections(p, &self.sessions);
+            self.sections = tree::sections(&self.sidebar_prefs(p), &self.sessions);
         }
     }
 
@@ -178,10 +180,11 @@ impl CodibyApp {
                 self.terminals_on_connected();
                 self.views_on_connected(cx);
                 self.overlays_on_connected(cx);
+                self.remotes_on_local_connected(cx);
             }
             Event::Disconnected => self.connected = false,
             Event::Sessions(s) => {
-                self.sessions = s;
+                self.set_local_sessions(s);
                 self.rebuild_sections();
             }
             Event::Preferences(p) => {
@@ -268,6 +271,9 @@ impl CodibyApp {
         if self.on_permission_frame(kind, frame) || self.on_terminal_frame(kind, frame, cx) {
             return;
         }
+        if self.on_remotes_frame(kind, frame, cx) {
+            return;
+        }
         self.board_on_frame(kind, frame);
         self.views_raw_frame(kind, frame, cx);
         self.right_panel_frame(kind, frame, cx);
@@ -292,7 +298,7 @@ impl CodibyApp {
                 self.activity_left(&prev);
             }
         }
-        self.client.subscribe(&id);
+        self.client_for(&id).subscribe(&id);
         self.active = Some(id);
         self.refresh_git_branch(cx);
         self.nav = NavView::Sessions;
@@ -329,7 +335,7 @@ impl CodibyApp {
             return;
         }
         self.git_branches.insert(cwd.clone(), None);
-        let port = api::server_port();
+        let port = self.active_port();
         cx.spawn(async move |this, cx| {
             let path = cwd.clone();
             let info = cx
@@ -352,7 +358,7 @@ impl CodibyApp {
         }
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         match self.composer_target() {
-            Some(id) => self.client.send_message(&id, &text),
+            Some(id) => self.client_for(&id).send_message(&id, &text),
             None => self.create_session_and_send(text, cx),
         }
     }

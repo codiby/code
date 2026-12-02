@@ -124,7 +124,7 @@ impl CodibyApp {
             Run::NewSession => {
                 if let Some(prev) = self.active.take() {
                     if !self.keep_subscriptions {
-                        self.client.unsubscribe(&prev);
+                        self.client_for(&prev).unsubscribe(&prev);
                     }
                 }
                 self.nav = NavView::Sessions;
@@ -132,7 +132,7 @@ impl CodibyApp {
             Run::Open(id) => self.open_session(id, cx),
             Run::Interrupt => {
                 if let Some(id) = &self.active {
-                    self.client.interrupt(id);
+                    self.client_for(id).interrupt(id);
                 }
             }
             Run::Pick(p) => self.apply_pick(p),

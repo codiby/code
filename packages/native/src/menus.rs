@@ -24,6 +24,7 @@ pub(crate) enum Menu {
     Effort,
     Mode,
     Folder,
+    Host,
 }
 
 #[derive(Clone, Debug)]
@@ -32,6 +33,7 @@ pub(crate) enum Pick {
     Effort(String),
     Mode(String),
     Folder(String),
+    Host(Option<String>),
 }
 
 /// Choices for a session that does not exist yet.
@@ -41,6 +43,10 @@ pub(crate) struct Draft {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub mode: Option<String>,
+    /// Remote the session will run on (`None` = this machine).
+    pub host: Option<String>,
+    /// The user chose a host; until then the chip reads "Host".
+    pub host_picked: bool,
 }
 
 impl CodibyApp {
@@ -74,7 +80,7 @@ impl CodibyApp {
     }
 
     fn default_mode(&self) -> String {
-        self.default_permission_mode.clone().unwrap_or_else(|| "default".into())
+        self.host_default_mode().unwrap_or_else(|| "default".into())
     }
 
     /// The new session's folder: the draft's, else the most recently used one.
@@ -84,10 +90,20 @@ impl CodibyApp {
 
     /// Folders of open sessions, most recently used first, then project folders.
     pub(crate) fn recent_folders(&self) -> Vec<String> {
-        let mut by_recent: Vec<_> = self.sessions.iter().filter(|s| !s.cwd.is_empty() && s.status != "archived").collect();
+        // Only the draft host's folders: `/Users/…` means nothing on a remote.
+        let host = self.draft.host.as_deref();
+        let mut by_recent: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|s| !s.cwd.is_empty() && s.status != "archived" && s.remote_id.as_deref() == host)
+            .collect();
         by_recent.sort_by(|a, b| b.last_sent_at.total_cmp(&a.last_sent_at));
         let mut out: Vec<String> = Vec::new();
-        let projects = self.prefs.iter().flat_map(|p| p.projects.iter().flat_map(|p| p.folders.iter().cloned()));
+        let projects = self.prefs.iter().flat_map(|p| {
+            p.projects.iter().flat_map(|p| {
+                p.folders.iter().zip(&p.folder_hosts).filter(|(_, h)| self.folder_on_host(h, host)).map(|(f, _)| f.clone())
+            })
+        });
         for cwd in by_recent.into_iter().map(|s| s.cwd.clone()).chain(projects) {
             if !out.contains(&cwd) && !cwd.contains("/.wt/") {
                 out.push(cwd);
@@ -109,34 +125,43 @@ impl CodibyApp {
                 Pick::Effort(e) => self.draft.effort = Some(e).filter(|e| !e.is_empty()),
                 Pick::Mode(m) => self.draft.mode = Some(m),
                 Pick::Folder(f) => self.draft.cwd = Some(f),
+                Pick::Host(h) => {
+                    // The folder can't follow to another machine (`changeTarget`).
+                    if h != self.draft.host {
+                        self.draft.cwd = None;
+                    }
+                    self.draft.host = h;
+                    self.draft.host_picked = true;
+                }
             }
             return;
         };
+        let client = self.client_for(&sid).clone();
+        let port = self.port_for(&sid);
         let session = self.sessions.iter_mut().find(|s| s.id == sid);
         match pick {
             Pick::Model(m) => {
-                self.client.send(json!({"type": "set_model", "sessionId": sid, "model": m}));
+                client.send(json!({"type": "set_model", "sessionId": sid, "model": m}));
                 if let Some(s) = session {
                     s.model = Some(m).filter(|m| !m.is_empty());
                 }
             }
             Pick::Effort(e) => {
-                self.client.send(json!({"type": "set_effort", "sessionId": sid, "effort": e}));
+                client.send(json!({"type": "set_effort", "sessionId": sid, "effort": e}));
                 if let Some(s) = session {
                     s.effort = Some(e).filter(|e| !e.is_empty());
                 }
             }
             Pick::Mode(m) => {
-                self.client.send(json!({"type": "set_permission_mode", "sessionId": sid, "mode": m}));
+                client.send(json!({"type": "set_permission_mode", "sessionId": sid, "mode": m}));
                 if let Some(s) = session {
                     s.permission_mode = m.clone();
                 }
-                let port = api::server_port();
                 std::thread::spawn(move || {
                     let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": m}));
                 });
             }
-            Pick::Folder(_) => {}
+            Pick::Folder(_) | Pick::Host(_) => {}
         }
     }
 
@@ -152,17 +177,21 @@ impl CodibyApp {
             "provider": "claude",
             "defer_start": true,
         });
-        let port = api::server_port();
+        // A remote session is created on the remote's own bridge, through its
+        // tunnel (`createSession`); port 0 (tunnel down) fails, never local.
+        let host = self.draft.host.clone();
+        let port = self.host_port(host.as_deref());
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", "/sessions", &body) }).await;
             let _ = this.update(cx, |this, cx| {
                 match res.ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)) {
                     Some(id) => {
                         this.draft = Draft::default();
+                        this.note_session_host(&id, host.as_deref());
                         this.select_session(id.clone(), cx);
-                        this.client.send_message(&id, &text);
+                        this.client_for(&id).send_message(&id, &text);
                     }
-                    None => eprintln!("codiby: could not create a session in {cwd}"),
+                    None => eprintln!("codiby: could not create a session in {cwd} on {}", host.as_deref().unwrap_or("this machine")),
                 }
                 cx.notify();
             });
@@ -177,6 +206,7 @@ impl CodibyApp {
             Menu::Effort => "sel-effort",
             Menu::Mode => "sel-mode",
             Menu::Folder => "sel-folder",
+            Menu::Host => "sel-host",
         };
         let chip = div()
             .id(id)
@@ -212,7 +242,7 @@ impl CodibyApp {
         let items: Vec<(String, Option<String>, bool, Pick)> = match which {
             Menu::Model => {
                 let current = self.current_model().unwrap_or_default();
-                let default_id = self.default_models.get("claude").cloned();
+                let default_id = self.host_default_model("claude");
                 let mut v = vec![(
                     match &default_id {
                         Some(id) => format!("Default ({})", self.model_label(id)),
@@ -246,6 +276,11 @@ impl CodibyApp {
                     })
                     .collect()
             }
+            Menu::Host => self
+                .host_menu_items()
+                .into_iter()
+                .map(|(label, sub, selected, host)| (label, sub, selected, Pick::Host(host)))
+                .collect(),
         };
         let mut list = div()
             .id("menu")

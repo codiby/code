@@ -154,7 +154,7 @@ impl CodibyApp {
                         Err(e) => reply["error"] = Value::from(if e.is_empty() { "browser action failed".into() } else { e }),
                     }
                     let _ = this.update(cx, |this, cx| {
-                        this.client.send(reply);
+                        this.client_for(&sid).send(reply);
                         cx.notify();
                     });
                 })

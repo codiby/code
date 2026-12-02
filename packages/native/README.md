@@ -51,6 +51,7 @@ CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png carg
 | File | What |
 | --- | --- |
 | `src/api.rs` | WebSocket thread, frame parsing, REST helpers |
+| `src/remotes.rs` | Remote bridges: `/remotes`, tunnels via the bridge's `/remote-tunnels`, one socket per remote, merged sessions and groups, `client_for` / `port_for` routing, host picker |
 | `src/tree.rs` | Sidebar tree, ported from `lib/project-scope.ts` + `lib/group-tree.ts` |
 | `src/app.rs` | Main window: titlebar, sidebar, workspace (new-session stage, chat), statusbar |
 | `src/ui.rs` | Shared pieces: icons, nav chips, badges |
@@ -104,6 +105,6 @@ meter. Not in them yet: remote hosts and host sync in Memory, the Telegram /
 voice / Tailscale / mobile / remotes / plugins / hooks / environment settings
 pages, rebinding shortcuts, project permissions / env / MCP / hooks tabs.
 
-Not yet: remote hosts, and the
+Not yet: the
 Windows shell (the WebView2 backend of `codiby-webview` compiles but the
 native app itself is macOS-only so far).

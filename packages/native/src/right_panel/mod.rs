@@ -263,7 +263,7 @@ impl CodibyApp {
     ) where
         T: DeserializeOwned + Send + 'static,
     {
-        let port = api::server_port();
+        let port = self.active_port();
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
@@ -449,7 +449,7 @@ impl CodibyApp {
             #[serde(default)]
             remote: Vec<String>,
         }
-        let port = api::server_port();
+        let port = self.active_port();
         let r = root.clone();
         cx.spawn(async move |this, cx| {
             let pick = cx
@@ -497,7 +497,7 @@ impl CodibyApp {
 
     fn load_notes(&mut self, sid: &str, _window: &mut Window, cx: &mut Context<Self>) {
         let sid_owned = sid.to_owned();
-        let port = api::server_port();
+        let port = self.active_port();
         let path = format!("/sessions/{}/notes", enc(sid));
         let Some(input) = self.right.notes_input.clone() else { return };
         let window_handle = _window.window_handle();
@@ -525,7 +525,7 @@ impl CodibyApp {
         };
         let content = input.read(cx).value().to_string();
         self.right.notes_saving = true;
-        let port = api::server_port();
+        let port = self.active_port();
         cx.spawn(async move |this, cx| {
             let body = serde_json::json!({"content": content, "revision": notes.revision});
             let res = cx

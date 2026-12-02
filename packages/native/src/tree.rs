@@ -29,6 +29,45 @@ pub struct Project {
     pub name: String,
     pub color: Option<String>,
     pub folders: Vec<String>,
+    /// Host of each folder, in step with `folders`.
+    pub folder_hosts: Vec<FolderHost>,
+}
+
+/// Where a project folder lives, as stored: a host identity (`host_…`), a
+/// legacy registry id, or neither (this machine).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FolderHost {
+    Local,
+    Host(String),
+    Remote(String),
+}
+
+/// Translates folder hosts into this window's terms (`projectDefs` in
+/// `ChatApp.tsx`): the local host identity and each remote's.
+#[derive(Clone, Debug, Default)]
+pub struct Hosts {
+    pub local: Option<String>,
+    /// remote id → `host_…`.
+    pub remotes: HashMap<String, String>,
+}
+
+impl Hosts {
+    /// The remote a folder belongs to: `None` = this machine, `Some("host:…")`
+    /// for a host not reachable from here (matches no session).
+    pub(crate) fn remote_of(&self, h: &FolderHost) -> Option<String> {
+        match h {
+            FolderHost::Local => None,
+            FolderHost::Remote(r) => Some(r.clone()),
+            FolderHost::Host(id) if self.local.as_deref() == Some(id.as_str()) => None,
+            // Before `/host` answers, an unknown identity still reads as local
+            // unless a remote claims it.
+            FolderHost::Host(id) => match self.remotes.iter().find(|(_, h)| *h == id) {
+                Some((r, _)) => Some(r.clone()),
+                None if self.local.is_none() => None,
+                None => Some(format!("host:{id}")),
+            },
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -59,12 +98,14 @@ pub fn group_hex(color: &str) -> Option<u32> {
     })
 }
 
+#[derive(Clone)]
 pub struct Prefs {
     pub groups: HashMap<String, Group>,
     pub map: HashMap<String, String>,
     pub pinned: Vec<String>,
     pub group_order: HashMap<String, Vec<String>>,
     pub projects: Vec<Project>,
+    pub hosts: Hosts,
 }
 
 fn str_of(v: &Value, k: &str) -> Option<String> {
@@ -123,18 +164,27 @@ impl Prefs {
                 m.iter()
                     .filter_map(|(id, v)| {
                         let name = str_of(v, "name")?.trim().to_owned();
-                        let folders = v
+                        let raw: Vec<&Value> = v
                             .get("folders")
                             .and_then(Value::as_array)
-                            .map(|a| a.iter().filter_map(|f| str_of(f, "path")).map(|p| trim_slash(p.trim())).collect())
+                            .map(|a| a.iter().filter(|f| str_of(f, "path").is_some_and(|p| !p.trim().is_empty())).collect())
                             .unwrap_or_default();
-                        Some(Project { id: id.clone(), name, color: str_of(v, "color"), folders })
+                        let folders = raw.iter().filter_map(|f| str_of(f, "path")).map(|p| trim_slash(p.trim())).collect();
+                        let folder_hosts = raw
+                            .iter()
+                            .map(|f| match (str_of(f, "hostId"), str_of(f, "remoteId")) {
+                                (Some(h), _) => FolderHost::Host(h),
+                                (None, Some(r)) => FolderHost::Remote(r),
+                                _ => FolderHost::Local,
+                            })
+                            .collect();
+                        Some(Project { id: id.clone(), name, color: str_of(v, "color"), folders, folder_hosts })
                     })
                     .collect()
             })
             .unwrap_or_default();
         projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        Prefs { groups, map, pinned, group_order, projects }
+        Prefs { groups, map, pinned, group_order, projects, hosts: Hosts::default() }
     }
 
     fn ancestor_chain(&self, gid: &str) -> Vec<String> {
@@ -151,10 +201,15 @@ impl Prefs {
     }
 }
 
-fn in_project(s: &SessionInfo, p: &Project) -> bool {
+/// `sessionInProject`: in one of the project's folders, on that folder's host.
+fn in_project(s: &SessionInfo, p: &Project, hosts: &Hosts) -> bool {
     let cwd = trim_slash(&s.cwd);
     !cwd.is_empty()
-        && p.folders.iter().any(|f| cwd == *f || cwd.starts_with(&format!("{f}/")) || cwd.starts_with(&format!("{f}\\")))
+        && p.folders.iter().enumerate().any(|(i, f)| {
+            let host = p.folder_hosts.get(i).map(|h| hosts.remote_of(h)).unwrap_or(None);
+            host == s.remote_id
+                && (cwd == *f || cwd.starts_with(&format!("{f}/")) || cwd.starts_with(&format!("{f}\\")))
+        })
 }
 
 /// Builds the sections the sidebar shows with "All projects" selected.
@@ -166,7 +221,7 @@ pub fn sections(prefs: &Prefs, sessions: &[SessionInfo]) -> Vec<Section> {
     let mut claimed = HashSet::new();
     let mut out = Vec::new();
     for p in &prefs.projects {
-        let kept: Vec<&SessionInfo> = open.iter().copied().filter(|s| in_project(s, p)).collect();
+        let kept: Vec<&SessionInfo> = open.iter().copied().filter(|s| in_project(s, p, &prefs.hosts)).collect();
         let mut keep: HashSet<String> = HashSet::new();
         for s in &kept {
             claimed.insert(s.id.clone());

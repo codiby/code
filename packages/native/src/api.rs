@@ -6,7 +6,8 @@
 //! touch GPUI's executors. Frames go out on a channel the UI drains.
 
 use std::net::TcpStream;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
@@ -98,6 +99,14 @@ pub struct SessionInfo {
     pub provider: String,
     #[serde(default)]
     pub ready: bool,
+    /// Remote this session lives on (`None` = the local bridge). Stamped by
+    /// the connection that reported it, as `claude-client.ts` does.
+    #[serde(default, rename = "remoteId")]
+    pub remote_id: Option<String>,
+    #[serde(default, rename = "remoteColor")]
+    pub remote_color: Option<String>,
+    #[serde(default, rename = "remoteName")]
+    pub remote_name: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -224,20 +233,39 @@ impl Client {
 /// `packages/ui/src/lib/conn.ts` (2 s doubling, capped at 15 s) and replays
 /// the subscriptions it has seen go out.
 pub fn connect(port: u16) -> (Client, async_channel::Receiver<Event>) {
+    connect_to(Arc::new(AtomicU16::new(port)), "codiby-ws")
+}
+
+/// Same as `connect`, but the port is read on every (re)connect, so a remote's
+/// SSH tunnel can move to a new local port under a live client. Port 0 means
+/// "not known yet": the thread waits instead of dialing anything.
+pub fn connect_to(port: Arc<AtomicU16>, name: &str) -> (Client, async_channel::Receiver<Event>) {
     let (out_tx, out_rx) = mpsc::channel::<Value>();
     let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
     thread::Builder::new()
-        .name("codiby-ws".into())
+        .name(name.into())
         .spawn(move || run(port, out_rx, ev_tx))
         .expect("spawn ws thread");
     (Client { out: out_tx }, ev_rx)
 }
 
-fn run(port: u16, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Event>) {
+fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Event>) {
     let mut backoff = Duration::from_secs(2);
     let mut subscribed: Vec<(String, bool)> = Vec::new();
     loop {
-        match open(port) {
+        let p = port.load(Ordering::Relaxed);
+        if p == 0 {
+            // Keep the subscription list current while there is nowhere to send.
+            while let Ok(frame) = out_rx.try_recv() {
+                track_subscription(&frame, &mut subscribed);
+            }
+            if ev_tx.is_closed() {
+                return;
+            }
+            thread::sleep(Duration::from_millis(500));
+            continue;
+        }
+        match open(p) {
             Ok(mut ws) => {
                 backoff = Duration::from_secs(2);
                 let _ = ev_tx.send_blocking(Event::Connected);
@@ -255,13 +283,18 @@ fn run(port: u16, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Ev
                 }
                 let _ = ev_tx.send_blocking(Event::Disconnected);
             }
-            Err(err) => eprintln!("codiby: ws connect failed: {err}"),
+            Err(err) => eprintln!("codiby: ws connect to {p} failed: {err}"),
         }
         if ev_tx.is_closed() {
             return;
         }
-        thread::sleep(backoff);
-        backoff = (backoff * 2).min(Duration::from_secs(15));
+        // Sleep in slices so a tunnel that moved to a new port is redialed at once.
+        let mut waited = Duration::ZERO;
+        while waited < backoff && port.load(Ordering::Relaxed) == p {
+            thread::sleep(Duration::from_millis(250));
+            waited += Duration::from_millis(250);
+        }
+        backoff = if port.load(Ordering::Relaxed) == p { (backoff * 2).min(Duration::from_secs(15)) } else { Duration::from_secs(2) };
     }
 }
 
