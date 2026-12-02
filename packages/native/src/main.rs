@@ -11,6 +11,7 @@ mod statusbar;
 mod titlebar;
 mod workspace;
 mod model;
+mod right_panel;
 mod theme;
 mod tree;
 mod ui;

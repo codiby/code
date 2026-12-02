@@ -36,6 +36,7 @@ pub struct CodibyApp {
     pub(crate) chats: HashMap<String, Chat>,
     pub(crate) composer: Entity<TextareaState>,
     pub(crate) chat_scroll: ScrollHandle,
+    pub(crate) right: crate::right_panel::RightPanel,
     /// Model id → label, from `/providers/claude/info`.
     pub(crate) model_labels: HashMap<String, String>,
     /// `prefs.defaultModels`: provider → model id new sessions default to.
@@ -102,6 +103,7 @@ impl CodibyApp {
             chats: HashMap::new(),
             composer,
             chat_scroll: ScrollHandle::new(),
+            right: Default::default(),
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
             keep_subscriptions: false,
@@ -187,8 +189,8 @@ impl CodibyApp {
     }
 
     /// Frames without a typed event. Each feature module claims its own kinds here.
-    pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, _cx: &mut Context<Self>) {
-        let _ = (kind, frame);
+    pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
+        self.right_panel_frame(kind, frame, cx);
     }
 
     #[allow(dead_code)]
@@ -253,6 +255,7 @@ impl CodibyApp {
 
 impl Render for CodibyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_right_panel(window, cx);
         div()
             .size_full()
             .flex()

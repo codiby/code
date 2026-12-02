@@ -51,37 +51,27 @@ impl CodibyApp {
                     .justify_end()
                     .px(px(8.))
                     .gap(px(2.))
-                    .child(panel_tab(IconName::LayoutGrid, "Resources"))
-                    .child(panel_tab(IconName::Bot, "Agents")),
+                    .child(self.render_header_chips(cx)),
             )
             .child(
                 div()
-                    .id("chat-scroll")
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.chat_scroll)
-                    .child(thread),
+                    .flex()
+                    .child(
+                        div()
+                            .id("chat-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.chat_scroll)
+                            .child(thread),
+                    )
+                    .children(self.render_drawer(cx)),
             )
             .child(div().flex_none().w_full().max_w(px(896.)).mx_auto().px(px(0.)).pb(px(12.)).child(self.render_composer(true, cx)))
     }
-}
-
-pub(crate) fn panel_tab(glyph: IconName, label: &'static str) -> impl IntoElement {
-    div()
-        .h(px(22.))
-        .pl(px(6.))
-        .pr(px(8.))
-        .rounded(px(6.))
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme::zinc_400())
-        .hover(|s| s.bg(theme::surface_light()))
-        .child(icon(glyph, 12., theme::zinc_400()))
-        .child(label)
 }
 
 pub(crate) fn render_message(m: &ChatMessage, _window: &mut Window) -> Option<AnyElement> {

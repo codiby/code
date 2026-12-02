@@ -12,7 +12,7 @@ use crate::theme;
 impl CodibyApp {
     // ── Titlebar ───────────────────────────────────────────────────────────
 
-    pub(crate) fn render_titlebar(&self, _cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.active_session();
         let sep = || div().text_size(px(13.)).text_color(theme::zinc_700()).px(px(2.)).child("/");
         div()
@@ -138,7 +138,10 @@ impl CodibyApp {
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
                     .child(icon_button("layout-tabs", IconName::PanelsTopLeft, true))
                     .child(icon_button("layout-grid", IconName::LayoutGrid, false))
-                    .child(icon_button("right-panel", IconName::PanelRight, false)),
+                    .child(
+                        icon_button("right-panel", IconName::PanelRight, !self.right.collapsed && self.nav == crate::model::NavView::Sessions)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
+                    ),
             )
     }
 }
