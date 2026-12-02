@@ -80,7 +80,7 @@ impl CodibyApp {
             if self.activity.tracked.insert(id.clone()) {
                 self.activity.conn.entry(id.clone()).or_insert_with(|| "connecting".into());
                 if self.active.as_deref() != Some(id.as_str()) {
-                    self.client.subscribe_lite(id);
+                    self.client_for(id).subscribe_lite(id);
                 }
             }
         }
@@ -92,9 +92,9 @@ impl CodibyApp {
     pub(crate) fn activity_left(&mut self, id: &str) {
         self.activity.awaiting.remove(id);
         if self.activity.tracked.contains(id) {
-            self.client.subscribe_lite(id);
+            self.client_for(id).subscribe_lite(id);
         } else {
-            self.client.unsubscribe(id);
+            self.client_for(id).unsubscribe(id);
         }
     }
 

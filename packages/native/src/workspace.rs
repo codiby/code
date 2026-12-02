@@ -54,23 +54,6 @@ impl CodibyApp {
     }
 
     pub(crate) fn render_new_session_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let chip = |label: &'static str| {
-            div()
-                .h(px(22.))
-                .px(px(8.))
-                .rounded(px(6.))
-                .border_1()
-                .border_color(theme::border_light())
-                .flex()
-                .items_center()
-                .gap(px(4.))
-                .text_size(px(10.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(theme::zinc_400())
-                .child(div().size(px(6.)).rounded_full().border_1().border_color(theme::zinc_500()))
-                .child(label)
-                .child(icon(IconName::ChevronDown, 11., theme::zinc_500()))
-        };
         div()
             .size_full()
             .flex()
@@ -93,7 +76,7 @@ impl CodibyApp {
                             .font_weight(FontWeight::LIGHT)
                             .text_color(theme::zinc_400())
                             .child("New session in")
-                            .child(chip("HOST"))
+                            .when(self.has_remotes(), |d| d.child(self.render_host_chip(cx)))
                             .child(self.render_folder_select(cx))
                             .child("with")
                             .child(

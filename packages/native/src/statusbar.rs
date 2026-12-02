@@ -52,6 +52,7 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .gap(px(12.))
+                    .children(self.render_remote_status())
                     .child(
                         div()
                             .flex()

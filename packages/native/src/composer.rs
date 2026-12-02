@@ -114,7 +114,7 @@ impl CodibyApp {
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if streaming {
                                     if let Some(id) = this.composer_target() {
-                                        this.client.interrupt(&id);
+                                        this.client_for(&id).interrupt(&id);
                                     }
                                 } else {
                                     this.submit(window, cx);

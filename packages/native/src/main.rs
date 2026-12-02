@@ -16,6 +16,7 @@ mod menus;
 mod model;
 mod palette;
 mod permission;
+mod remotes;
 mod right_panel;
 mod theme;
 mod tree;
@@ -152,7 +153,7 @@ mod snapshot {
             // `CODIBY_SNAPSHOT_MENU=model|effort|mode|folder` opens that select.
             if let Ok(m) = std::env::var("CODIBY_SNAPSHOT_MENU") {
                 use crate::menus::Menu;
-                let menu = match m.as_str() { "effort" => Menu::Effort, "mode" => Menu::Mode, "folder" => Menu::Folder, _ => Menu::Model };
+                let menu = match m.as_str() { "effort" => Menu::Effort, "mode" => Menu::Mode, "folder" => Menu::Folder, "host" => Menu::Host, _ => Menu::Model };
                 let _ = cx.update(|cx| view.update(cx, |v, cx| { v.open_menu = Some(menu); cx.notify(); }));
             }
             if let Some(nav) = nav {

@@ -70,13 +70,13 @@ impl CodibyApp {
         if let Some(u) = updated_input {
             frame["updatedInput"] = u;
         }
-        self.client.send(frame);
+        self.client_for(sid).send(frame);
         if let Some(mode) = mode {
-            self.client.send(json!({"type": "set_permission_mode", "sessionId": sid, "mode": mode}));
+            self.client_for(sid).send(json!({"type": "set_permission_mode", "sessionId": sid, "mode": mode}));
             if let Some(s) = self.sessions.iter_mut().find(|s| s.id == sid) {
                 s.permission_mode = mode.to_owned();
             }
-            let (port, sid, mode) = (crate::api::server_port(), sid.to_owned(), mode.to_owned());
+            let (port, sid, mode) = (self.port_for(sid), sid.to_owned(), mode.to_owned());
             std::thread::spawn(move || {
                 let _ = crate::api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": mode}));
             });

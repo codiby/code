@@ -657,11 +657,11 @@ impl CodibyApp {
         if want != self.inbox.inline_session {
             if let Some(prev) = self.inbox.inline_session.take() {
                 if self.active.as_deref() != Some(prev.as_str()) {
-                    self.client.subscribe_lite(&prev);
+                    self.client_for(&prev).subscribe_lite(&prev);
                 }
             }
             if let Some(id) = &want {
-                self.client.subscribe(id);
+                self.client_for(id).subscribe(id);
                 self.inbox.detail_scroll.scroll_to_bottom();
             }
             self.inbox.inline_session = want;

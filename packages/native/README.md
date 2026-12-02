@@ -44,6 +44,7 @@ CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNA
 | File | What |
 | --- | --- |
 | `src/api.rs` | WebSocket thread, frame parsing, REST helpers |
+| `src/remotes.rs` | Remote bridges: `/remotes`, tunnels via the bridge's `/remote-tunnels`, one socket per remote, merged sessions and groups, `client_for` / `port_for` routing, host picker |
 | `src/tree.rs` | Sidebar tree, ported from `lib/project-scope.ts` + `lib/group-tree.ts` |
 | `src/app.rs` | Main window: titlebar, sidebar, workspace (new-session stage, chat), statusbar |
 | `src/ui.rs` | Shared pieces: icons, nav chips, badges |
@@ -71,4 +72,4 @@ previews, the agent chat window, panel resizing, tab reordering.
 
 Not yet:
 pickers (model, effort, mode, host, folder), creating sessions, command
-palette, terminals, permission prompts, light theme, remotes.
+palette, terminals, permission prompts, light theme.

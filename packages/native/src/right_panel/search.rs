@@ -37,7 +37,7 @@ impl CodibyApp {
         if !ignore.is_empty() {
             path.push_str(&format!("&ignore={}", enc(&ignore)));
         }
-        let port = api::server_port();
+        let port = self.active_port();
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(std::time::Duration::from_millis(150)).await;
             if this.update(cx, |this, _| this.right.search_seq != seq).unwrap_or(true) {

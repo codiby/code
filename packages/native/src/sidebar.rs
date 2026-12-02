@@ -204,6 +204,7 @@ impl CodibyApp {
                     }))
                     .child(icon(if expanded { IconName::FolderOpen } else { IconName::Folder }, 15., theme::zinc_500()))
                     .child(div().flex_1().min_w_0().truncate().child(group.name.clone()))
+                    .children(self.group_remote_badge(group, children))
                     .child(div().text_size(px(11.)).text_color(theme::zinc_600()).child(count.to_string()))
                     .child(chevron(expanded));
                 let mut col = div().flex().flex_col().gap(px(2.)).child(row);
@@ -251,6 +252,7 @@ impl CodibyApp {
                     .when(streaming, |d| d.bg(dot_color)),
             )
             .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
+            .children(self.session_remote_badge(s))
             .when(pinned && !active, |d| d.child(icon(IconName::Pin, 11., theme::zinc_500())))
             .when(active, |d| d.child(icon(IconName::X, 14., theme::zinc_400())))
             .when(!active, |d| d.child(div().text_size(px(11.)).text_color(theme::zinc_600()).child(age)))
