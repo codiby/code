@@ -110,8 +110,14 @@ mod snapshot {
                 cx.notify();
             });
         }
+        // `inbox[:<row>]` / `overview` go through the views' own opener.
+        let named_nav = nav.clone().filter(|n| n.starts_with("inbox") || n == "overview");
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_millis(if nav_view.is_some() { 5000 } else { 2500 })).await;
+            if let Some(nav) = named_nav {
+                let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
+                cx.background_executor().timer(Duration::from_millis(2500)).await;
+            }
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
@@ -143,6 +149,10 @@ mod snapshot {
                 use crate::menus::Menu;
                 let menu = match m.as_str() { "effort" => Menu::Effort, "mode" => Menu::Mode, "folder" => Menu::Folder, _ => Menu::Model };
                 let _ = cx.update(|cx| view.update(cx, |v, cx| { v.open_menu = Some(menu); cx.notify(); }));
+            }
+            if let Some(nav) = nav {
+                let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
+                cx.background_executor().timer(Duration::from_millis(2500)).await;
             }
             let _ = cx.update_window(window, |_, window, _| window.refresh());
             cx.background_executor().timer(Duration::from_millis(300)).await;

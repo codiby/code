@@ -13,8 +13,9 @@ use crate::theme;
 
 impl CodibyApp {
     pub(crate) fn render_composer(&self, in_session: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let session = self.active_session();
-        let streaming = self.active.as_ref().and_then(|id| self.chats.get(id)).is_some_and(|c| c.streaming);
+        let target = self.composer_target();
+        let session = target.as_ref().and_then(|id| self.sessions.iter().find(|s| &s.id == id));
+        let streaming = target.as_ref().and_then(|id| self.chats.get(id)).is_some_and(|c| c.streaming);
         let model_label = match self.current_model() {
             Some(m) => self.model_label(&m),
             None => {
@@ -112,8 +113,8 @@ impl CodibyApp {
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if streaming {
-                                    if let Some(id) = &this.active {
-                                        this.client.interrupt(id);
+                                    if let Some(id) = this.composer_target() {
+                                        this.client.interrupt(&id);
                                     }
                                 } else {
                                     this.submit(window, cx);

@@ -1066,6 +1066,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "raw-window-handle",
+ "regex",
  "serde",
  "serde_json",
  "tungstenite",

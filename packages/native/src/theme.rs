@@ -76,3 +76,25 @@ pub fn scrim() -> Rgba { rgba(0x00000080) }
 
 /// `<colour>/<n>`: the same colour at `a` opacity.
 pub fn alpha(c: Rgba, a: f32) -> Rgba { Rgba { a, ..c } }
+
+// Inbox (`.inbox` custom properties in global.css).
+pub fn ib_k_session() -> Rgba { rgb(0x8b7cf6) }
+pub fn ib_k_slack() -> Rgba { rgb(0xe0457b) }
+pub fn ib_k_pr() -> Rgba { rgb(0x3fb950) }
+pub fn ib_warn() -> Rgba { rgb(0xe3a33b) }
+pub fn ib_err() -> Rgba { rgb(0xef6b5e) }
+pub fn ib_ok() -> Rgba { rgb(0x3ccf8e) }
+pub fn ib_mute() -> Rgba { zinc_600() }
+
+// Overview (`.overview` custom properties in global.css).
+pub fn ov_faint() -> Rgba { rgb(0x5c5c66) }
+pub fn ov_grp() -> Rgba { rgb(0x141517) }
+pub fn ov_c1() -> Rgba { rgb(0xa9a9b4) }
+pub fn ov_c2() -> Rgba { rgb(0x5d5d68) }
+pub fn ov_c3() -> Rgba { rgb(0x34353c) }
+pub fn ov_t1() -> Rgba { rgb(0x8b7cf6) }
+pub fn ov_t2() -> Rgba { rgb(0x5f53b8) }
+pub fn ov_t3() -> Rgba { rgb(0x3a3470) }
+pub fn ov_grid() -> Rgba { rgb(0x202126) }
+pub fn ov_warn_bg() -> Rgba { rgb(0x2a2112) }
+pub fn ov_warn_bd() -> Rgba { rgb(0x4d3a17) }

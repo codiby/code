@@ -44,23 +44,29 @@ pub(crate) struct Draft {
 }
 
 impl CodibyApp {
+    /// The session the composer acts on (see `composer_target`).
+    pub(crate) fn composer_session(&self) -> Option<&crate::api::SessionInfo> {
+        let id = self.composer_target()?;
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
     /// Current values: the open session's, else the draft's.
     pub(crate) fn current_model(&self) -> Option<String> {
-        match self.active_session() {
+        match self.composer_session() {
             Some(s) => s.model.clone().filter(|m| !m.is_empty()),
             None => self.draft.model.clone(),
         }
     }
 
     pub(crate) fn current_effort(&self) -> Option<String> {
-        match self.active_session() {
+        match self.composer_session() {
             Some(s) => s.effort.clone().filter(|e| !e.is_empty()),
             None => self.draft.effort.clone(),
         }
     }
 
     pub(crate) fn current_mode(&self) -> String {
-        match self.active_session() {
+        match self.composer_session() {
             Some(s) if !s.permission_mode.is_empty() => s.permission_mode.clone(),
             Some(_) => "bypassPermissions".into(),
             None => self.draft.mode.clone().unwrap_or_else(|| self.default_mode()),
@@ -97,7 +103,7 @@ impl CodibyApp {
 
     pub(crate) fn apply_pick(&mut self, pick: Pick) {
         self.open_menu = None;
-        let Some(sid) = self.active.clone() else {
+        let Some(sid) = self.composer_target() else {
             match pick {
                 Pick::Model(m) => self.draft.model = Some(m).filter(|m| !m.is_empty()),
                 Pick::Effort(e) => self.draft.effort = Some(e).filter(|e| !e.is_empty()),

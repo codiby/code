@@ -17,6 +17,7 @@ impl CodibyApp {
 
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let now = now_ms();
+        let inbox_count = self.inbox_count();
         let mut tree = div().id("sidebar-tree").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).flex().flex_col();
         for (i, sec) in self.sections.iter().enumerate() {
             tree = tree.child(self.render_section(sec, i == 0, now, cx));
@@ -25,13 +26,14 @@ impl CodibyApp {
             nav_chip(id, glyph, label, self.nav == view)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.nav = view;
+                    this.views_on_nav(view, cx);
                     cx.notify();
                 }))
         };
         let new_session = nav_chip("new-session", IconName::Plus, "New session", self.active.is_none() && self.nav == NavView::Sessions)
             .on_click(cx.listener(|this, _, _, cx| {
                 if let Some(prev) = this.active.take() {
-                    this.client.unsubscribe(&prev);
+                    this.activity_left(&prev);
                 }
                 this.nav = NavView::Sessions;
                 cx.notify();
@@ -69,7 +71,9 @@ impl CodibyApp {
                     .gap(px(1.))
                     .child(new_session)
                     .child(nav("nav-overview", IconName::LayoutGrid, "Overview", NavView::Overview))
-                    .child(nav("nav-inbox", IconName::Inbox, "Inbox", NavView::Inbox).child(pill_badge("99+")))
+                    .child(nav("nav-inbox", IconName::Inbox, "Inbox", NavView::Inbox).when(inbox_count > 0, |d| {
+                        d.child(pill_badge(if inbox_count > 99 { "99+".to_string() } else { inbox_count.to_string() }))
+                    }))
                     .child(nav("nav-board", IconName::SquareKanban, "Board", NavView::Board))
                     .child(nav("nav-automations", IconName::Repeat, "Automations", NavView::Automations))
                     .child(nav("nav-agent", IconName::Bot, "Agent", NavView::Agent)),
@@ -216,7 +220,7 @@ impl CodibyApp {
     }
 
     pub(crate) fn render_session_row(&self, s: &SessionInfo, pinned: bool, now: f64, cx: &mut Context<Self>) -> impl IntoElement {
-        let active = self.active.as_deref() == Some(s.id.as_str());
+        let active = self.nav == NavView::Sessions && self.active.as_deref() == Some(s.id.as_str());
         let streaming = self.chats.get(&s.id).is_some_and(|c| c.streaming);
         let id = s.id.clone();
         let age = tree::format_age(if s.last_sent_at > 0.0 { s.last_sent_at } else { s.updated_at }, now);
