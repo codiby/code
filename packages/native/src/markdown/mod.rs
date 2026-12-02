@@ -5,6 +5,7 @@
 mod autolink;
 mod blocks;
 mod colors;
+pub(crate) use colors::{violet_300, violet_400};
 pub(crate) mod detect;
 pub(crate) mod diff_doc;
 mod diff_doc_view;

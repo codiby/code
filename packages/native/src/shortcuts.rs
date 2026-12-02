@@ -1,0 +1,694 @@
+//! Keyboard shortcuts of the desktop app (`lib/keybindings.ts`, the window
+//! keydown handlers in `ChatApp.tsx`, the composer's keys, Electron's menu).
+
+/// Logs `action` when `CODIBY_LOG_ACTIONS` is set, so a simulated key run
+/// can tell which action a keystroke reached.
+pub(crate) fn fired(action: &str) {
+    if std::env::var_os("CODIBY_LOG_ACTIONS").is_some() {
+        eprintln!("action: {action}");
+    }
+}
+
+use gpui_kit::*;
+use serde_json::Value;
+
+use crate::app::CodibyApp;
+use crate::overlays::settings::COMMANDS;
+use crate::palette::{TogglePalette, ToggleSidebar};
+
+actions!(
+    codiby,
+    [
+        ToggleExplorer,
+        ToggleTerminals,
+        NewTerminal,
+        FindInTerminal,
+        FocusChatInput,
+        SearchFiles,
+        OpenFile,
+        CloseTab,
+        NewSession,
+        ArchiveSession,
+        ShowExplorerCard,
+        ShowChangesCard,
+        ShowToolsCard,
+        NextSession,
+        PreviousSession,
+        CyclePermissionMode,
+        QueueMessage,
+        WrapInlineCode,
+        WrapCodeBlock,
+        Quit,
+        Hide,
+        HideOthers,
+        ShowAll,
+        Minimize,
+        Zoom,
+        ToggleFullScreen,
+    ]
+);
+
+/// The composer's key context: keys that act on the draft.
+pub(crate) const COMPOSER: &str = "Composer";
+/// Composer keys match at the text field itself, so they outrank the
+/// window-wide commands bound to the same chord (⌘⇧E).
+const IN_COMPOSER: &str = "Composer > Input";
+
+/// A chord of `lib/keybindings.ts` (`mod+shift+b`) as a GPUI keystroke
+/// (`cmd-shift-b`); `None` for an empty one. A key GPUI can't parse is
+/// skipped when it is bound.
+pub(crate) fn gpui_chord(chord: &str) -> Option<String> {
+    let parts: Vec<String> = chord
+        .split('+')
+        .map(|seg| match seg {
+            "mod" => "cmd".to_owned(),
+            "arrowup" => "up".to_owned(),
+            "arrowdown" => "down".to_owned(),
+            "arrowleft" => "left".to_owned(),
+            "arrowright" => "right".to_owned(),
+            k => k.to_owned(),
+        })
+        .collect();
+    let out = parts.join("-");
+    (!out.is_empty() && !out.ends_with('-')).then_some(out)
+}
+
+/// The action a `COMMANDS` id runs, and the key context it is gated on
+/// (`when` in keybindings.ts: `terminalsFocused` is the terminal's own context).
+fn command_action(id: &str) -> Option<(Box<dyn Action>, Option<&'static str>)> {
+    Some(match id {
+        "command-palette" => (Box::new(TogglePalette), None),
+        "toggle-sidebar" => (Box::new(ToggleSidebar), None),
+        "toggle-explorer" => (Box::new(ToggleExplorer), None),
+        "toggle-terminals" => (Box::new(ToggleTerminals), None),
+        "new-terminal" => (Box::new(NewTerminal), Some("Terminal")),
+        "find-in-terminal" => (Box::new(FindInTerminal), Some("Terminal")),
+        "focus-chat-input" => (Box::new(FocusChatInput), None),
+        "search-files" => (Box::new(SearchFiles), None),
+        "open-file" => (Box::new(OpenFile), None),
+        "close-tab" => (Box::new(CloseTab), None),
+        "new-session" => (Box::new(NewSession), None),
+        "archive-session" => (Box::new(ArchiveSession), None),
+        "sidebar-files" => (Box::new(ShowExplorerCard), None),
+        "sidebar-changes" => (Box::new(ShowChangesCard), None),
+        "sidebar-toolsmcp" => (Box::new(ShowToolsCard), None),
+        // Go to File, Find in Chat, Clear Chat (a fresh session in the same
+        // tab), the editor's Save / New File / Markdown preview, and the
+        // Processes / Pull Requests cards have no native counterpart yet.
+        _ => return None,
+    })
+}
+
+/// The chord each command is bound to: its default unless
+/// `~/.codiby/keybindings.json` overrides it (`null` unbinds).
+pub(crate) fn effective_chords(overrides: &serde_json::Map<String, Value>) -> Vec<(&'static str, String)> {
+    COMMANDS
+        .iter()
+        .filter_map(|(id, _, _, default)| {
+            let chord = match overrides.get(*id) {
+                Some(Value::String(c)) => Some(c.as_str()),
+                Some(Value::Null) => None,
+                _ => *default,
+            }?;
+            Some((*id, gpui_chord(chord)?))
+        })
+        .collect()
+}
+
+pub(crate) fn bind_keys(cx: &mut App) {
+    // The user's overrides, read once from the local bridge if it is up.
+    let overrides = crate::api::get_json(crate::api::server_port(), "/keybindings")
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .unwrap_or_default();
+    let mut bindings: Vec<KeyBinding> = Vec::new();
+    for (id, chord) in effective_chords(&overrides) {
+        if let Some((action, context)) = command_action(id) {
+            match KeyBinding::load(&chord, action, context.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, cx) {
+                Ok(b) => bindings.push(b),
+                Err(e) => eprintln!("codiby: keybinding {id} = {chord}: {e}"),
+            }
+        }
+    }
+    cx.bind_keys(bindings);
+    cx.bind_keys([
+        // The session switcher keys (`ChatApp.tsx`); the real Ctrl, not Cmd.
+        KeyBinding::new("ctrl-tab", NextSession, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
+        // Composer keys (`ChatComposer.tsx` handleChatKeyDown).
+        KeyBinding::new("shift-tab", CyclePermissionMode, Some(IN_COMPOSER)),
+        KeyBinding::new("cmd-enter", QueueMessage, Some(IN_COMPOSER)),
+        KeyBinding::new("alt-enter", QueueMessage, Some(IN_COMPOSER)),
+        KeyBinding::new("cmd-e", WrapInlineCode, Some(IN_COMPOSER)),
+        KeyBinding::new("cmd-shift-e", WrapCodeBlock, Some(IN_COMPOSER)),
+        // Electron's default menu.
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+    ]);
+    cx.on_action(|_: &Quit, cx| {
+        fired("Quit");
+        cx.quit();
+    });
+    cx.on_action(|_: &Hide, cx| {
+        fired("Hide");
+        cx.hide();
+    });
+    cx.on_action(|_: &HideOthers, cx| cx.hide_other_apps());
+    cx.on_action(|_: &ShowAll, cx| cx.unhide_other_apps());
+    set_menus(cx);
+}
+
+/// The menu bar Electron's default template gives the web app, with this
+/// app's own commands under View.
+fn set_menus(cx: &mut App) {
+    use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+    cx.set_menus([
+        Menu::new("Codiby Code").items([
+            MenuItem::os_submenu("Services", SystemMenuType::Services),
+            MenuItem::separator(),
+            MenuItem::action("Hide Codiby Code", Hide),
+            MenuItem::action("Hide Others", HideOthers),
+            MenuItem::action("Show All", ShowAll),
+            MenuItem::separator(),
+            MenuItem::action("Quit Codiby Code", Quit),
+        ]),
+        Menu::new("File").items([
+            MenuItem::action("New Session", NewSession),
+            MenuItem::action("Open File…", OpenFile),
+            MenuItem::separator(),
+            MenuItem::action("Close Tab", CloseTab),
+            MenuItem::action("Archive Session", ArchiveSession),
+        ]),
+        Menu::new("Edit").items([
+            MenuItem::os_action("Undo", Undo, OsAction::Undo),
+            MenuItem::os_action("Redo", Redo, OsAction::Redo),
+            MenuItem::separator(),
+            MenuItem::os_action("Cut", Cut, OsAction::Cut),
+            MenuItem::os_action("Copy", Copy, OsAction::Copy),
+            MenuItem::os_action("Paste", Paste, OsAction::Paste),
+            MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        ]),
+        Menu::new("View").items([
+            MenuItem::action("Command Palette", TogglePalette),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Sessions Sidebar", ToggleSidebar),
+            MenuItem::action("Toggle File Explorer", ToggleExplorer),
+            MenuItem::action("Toggle Terminals", ToggleTerminals),
+            MenuItem::action("Search Files", SearchFiles),
+            MenuItem::separator(),
+            MenuItem::action("Focus Chat Input", FocusChatInput),
+            MenuItem::separator(),
+            MenuItem::action("Toggle Full Screen", ToggleFullScreen),
+        ]),
+        Menu::new("Window").items([
+            MenuItem::action("Minimize", Minimize),
+            MenuItem::action("Zoom", Zoom),
+            MenuItem::separator(),
+            MenuItem::action("Next Session", NextSession),
+            MenuItem::action("Previous Session", PreviousSession),
+        ]),
+    ]);
+}
+
+/// `ESC_WINDOW_MS` in ChatComposer.tsx: the second Escape must follow the
+/// first within this long to interrupt.
+const ESC_WINDOW: std::time::Duration = std::time::Duration::from_millis(1500);
+
+impl CodibyApp {
+    /// Escape in the composer: drops the last waiting quote; while a turn
+    /// runs, the first press arms and a second one in time interrupts.
+    /// Returns whether it was handled.
+    pub(crate) fn composer_escape(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.composer_target() else { return false };
+        if let Some(n) = self.quotes.pending.get(&id).map(Vec::len).filter(|n| *n > 0) {
+            fired("RemoveLastQuote");
+            self.remove_pending_reply(&id, n - 1, window, cx);
+            return true;
+        }
+        if !self.chats.get(&id).is_some_and(|c| c.streaming) {
+            self.esc_armed = None;
+            return false;
+        }
+        match self.esc_armed.take() {
+            Some(at) if at.elapsed() < ESC_WINDOW => {
+                fired("InterruptTurn");
+                self.client_for(&id).interrupt(&id);
+            }
+            _ => {
+                fired("ArmInterrupt");
+                self.esc_armed = Some(std::time::Instant::now());
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(ESC_WINDOW).await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.esc_armed.is_some_and(|t| t.elapsed() >= ESC_WINDOW) {
+                            this.esc_armed = None;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+        true
+    }
+}
+
+impl CodibyApp {
+    /// The handlers of the window-wide shortcuts, on the root element.
+    pub(crate) fn shortcut_handlers(&self, root: Div, cx: &mut Context<Self>) -> Div {
+        root.key_context("Workspace")
+            .on_action(cx.listener(|this, _: &ToggleExplorer, _, cx| {
+                fired("ToggleExplorer");
+                this.toggle_right_panel(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTerminals, window, cx| {
+                fired("ToggleTerminals");
+                this.toggle_terminals(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewTerminal, window, cx| {
+                fired("NewTerminal");
+                if !this.active.as_deref().is_some_and(is_fixture) {
+                    this.spawn_terminal(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindInTerminal, window, cx| {
+                fired("FindInTerminal");
+                if let Some(l) = this.active_terminal().and_then(|(_, pid)| this.live_terminal(&pid).map(|l| l.view.clone())) {
+                    l.update(cx, |v, cx| v.open_find(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FocusChatInput, window, cx| {
+                fired("FocusChatInput");
+                this.composer.update(cx, |s, cx| s.focus(window, cx));
+            }))
+            .on_action(cx.listener(|this, _: &SearchFiles, _, cx| {
+                fired("SearchFiles");
+                this.right.collapsed = false;
+                this.right.search_active = true;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ShowExplorerCard, _, cx| this.show_card(crate::right_panel::Card::Files, "ShowExplorerCard", cx)))
+            .on_action(cx.listener(|this, _: &ShowChangesCard, _, cx| this.show_card(crate::right_panel::Card::Changes, "ShowChangesCard", cx)))
+            .on_action(cx.listener(|this, _: &ShowToolsCard, _, cx| this.show_card(crate::right_panel::Card::ToolsMcp, "ShowToolsCard", cx)))
+            .on_action(cx.listener(|this, _: &OpenFile, _, cx| {
+                fired("OpenFile");
+                this.prompt_open_file(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &NewSession, window, cx| {
+                fired("NewSession");
+                this.run_action(crate::palette::Run::NewSession, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ArchiveSession, _, cx| {
+                fired("ArchiveSession");
+                if let Some(id) = this.active.clone() {
+                    this.archive_session(&id, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextSession, _, cx| this.step_session(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousSession, _, cx| this.step_session(-1, cx)))
+            .on_action(cx.listener(|_, _: &Minimize, window, _| {
+                fired("Minimize");
+                window.minimize_window();
+            }))
+            .on_action(cx.listener(|_, _: &Zoom, window, _| window.zoom_window()))
+            .on_action(cx.listener(|_, _: &ToggleFullScreen, window, _| {
+                fired("ToggleFullScreen");
+                window.toggle_fullscreen();
+            }))
+    }
+
+    /// The composer's own keys, on the element around its text field.
+    pub(crate) fn composer_handlers(&self, el: Div, cx: &mut Context<Self>) -> Div {
+        use gpui_kit::component::input::{MoveDown, MoveUp};
+        el.key_context(COMPOSER)
+            .on_action(cx.listener(|this, _: &CyclePermissionMode, _, cx| {
+                fired("CyclePermissionMode");
+                this.cycle_permission_mode(cx);
+            }))
+            .on_action(cx.listener(|this, _: &QueueMessage, window, cx| {
+                fired("QueueMessage");
+                this.submit_with(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WrapInlineCode, window, cx| {
+                fired("WrapInlineCode");
+                this.wrap_composer(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &WrapCodeBlock, window, cx| {
+                fired("WrapCodeBlock");
+                this.wrap_composer(true, window, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
+                if this.composer_history(true, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
+                if this.composer_history(false, window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            // A backtick over selected text wraps it instead of replacing it.
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let m = ev.keystroke.modifiers;
+                if ev.keystroke.key == "`" && !m.platform && !m.control && !m.alt && !this.composer.read(cx).selected_range().is_empty() {
+                    this.wrap_composer(false, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+    }
+
+    fn show_card(&mut self, card: crate::right_panel::Card, name: &str, cx: &mut Context<Self>) {
+        fired(name);
+        self.right.collapsed = false;
+        self.right.search_active = false;
+        self.right.tab = card;
+        cx.notify();
+    }
+
+    /// ⌘J: shows the terminal pane (a new shell when the session has none)
+    /// and focuses it, or hides it and goes back to the composer.
+    pub(crate) fn toggle_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sid) = self.active.clone() else { return };
+        if self.terminals.open.remove(&sid) {
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+        } else if let Some(pid) = self.terminals.active.get(&sid).cloned().or_else(|| self.terminals.lists.get(&sid).and_then(|l| l.first()).map(|t| t.proc_id.clone())) {
+            self.show_terminal(&sid, &pid, cx);
+            self.focus_terminal(window, cx);
+        } else if !is_fixture(&sid) {
+            self.spawn_terminal(window, cx);
+        } else {
+            self.terminals.open.insert(sid);
+        }
+        cx.notify();
+    }
+
+    /// ⌘O: a native open panel, then the file in the preview.
+    fn prompt_open_file(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: false, prompt: Some("Open".into()) });
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(paths))) = rx.await else { return };
+            let Some(path) = paths.into_iter().next() else { return };
+            let _ = this.update(cx, |this, cx| {
+                this.right.collapsed = false;
+                this.open_file(path.to_string_lossy().into_owned(), cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// ⌘W (`close-tab`): the open file first, then the terminal pane, then
+    /// the session itself, as the web closes its tab.
+    fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.right.preview.take().is_some() {
+            fired("CloseTab: file");
+        } else if let Some(sid) = self.active.clone().filter(|s| self.terminals.open.contains(s)) {
+            fired("CloseTab: terminal");
+            self.terminals.open.remove(&sid);
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+        } else if let Some(id) = self.active.clone() {
+            fired("CloseTab: session");
+            self.archive_session(&id, cx);
+        }
+        cx.notify();
+    }
+
+    /// `handleCloseTab`: the session leaves the open tabs (archived).
+    fn archive_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        if is_fixture(id) {
+            return;
+        }
+        let port = self.port_for(id);
+        let id = id.to_owned();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = crate::api::send_json(port, "PATCH", &format!("/sessions/{id}"), &serde_json::json!({"status": "archived"})) {
+                    eprintln!("codiby: archive: {e}");
+                }
+            })
+            .detach();
+    }
+
+    /// Ctrl+Tab / Ctrl+⇧Tab: the next or previous open session, most
+    /// recently used first, as the switcher steps.
+    fn step_session(&mut self, dir: isize, cx: &mut Context<Self>) {
+        fired(if dir > 0 { "NextSession" } else { "PreviousSession" });
+        let ids = self.open_session_ids();
+        if ids.len() < 2 {
+            return;
+        }
+        let at = self.active.as_ref().and_then(|a| ids.iter().position(|i| i == a)).unwrap_or(0) as isize;
+        let next = (at + dir).rem_euclid(ids.len() as isize) as usize;
+        self.open_session(ids[next].clone(), cx);
+    }
+
+    /// Shift+Tab in the composer: default → acceptEdits → plan → bypass.
+    fn cycle_permission_mode(&mut self, cx: &mut Context<Self>) {
+        let next = next_mode(&self.current_mode()).to_owned();
+        self.apply_pick(crate::menus::Pick::Mode(next));
+        cx.notify();
+    }
+
+    /// ⌘E: `` `code` `` around the selection; ⌘⇧E: a fenced block.
+    fn wrap_composer(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.composer.update(cx, |s, cx| {
+            let text = s.value().to_string();
+            let r = s.selected_range();
+            let (wrapped, caret) = wrap_text(&text[r.clone()], block);
+            s.replace(wrapped.clone(), window, cx);
+            let at = r.start + caret;
+            s.set_selected_range(at..at, cx);
+        });
+    }
+
+    /// ↑ on the draft's first line walks back through this session's
+    /// messages, ↓ on its last line walks forward and then restores the draft.
+    fn composer_history(&mut self, back: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(sid) = self.composer_target() else { return false };
+        let (text, range) = {
+            let s = self.composer.read(cx);
+            (s.value().to_string(), s.selected_range())
+        };
+        // The web needs the caret at the very start (end), where a first ↑
+        // (↓) on the first (last) line puts it; here one press on that line does.
+        let at_edge = range.is_empty() && if back { !text[..range.start].contains('\n') } else { !text[range.end..].contains('\n') };
+        if !at_edge {
+            return false;
+        }
+        let sent: Vec<String> = self
+            .chats
+            .get(&sid)
+            .map(|c| {
+                c.messages
+                    .iter()
+                    .rev()
+                    .filter(|m| m.role == "user" && !m.is_terminal)
+                    .map(|m| crate::reply::read_replies(&m.text()).0)
+                    .filter(|t| !t.trim().is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let (idx, draft) = self.history.clone().unwrap_or((-1, String::new()));
+        let next = if back { idx + 1 } else { idx - 1 };
+        if back && next as usize >= sent.len() {
+            return false;
+        }
+        if !back && idx < 0 {
+            return false;
+        }
+        fired(if back { "HistoryBack" } else { "HistoryForward" });
+        let draft = if idx < 0 { text } else { draft };
+        let value = if next < 0 { draft.clone() } else { sent[next as usize].clone() };
+        self.history = if next < 0 { None } else { Some((next, draft)) };
+        self.composer.update(cx, |s, cx| {
+            s.set_value(value.clone(), window, cx);
+            let at = if back { 0 } else { value.len() };
+            s.set_selected_range(at..at, cx);
+        });
+        self.retokenize_composer(cx);
+        true
+    }
+}
+
+/// The mode after `cur` in the Shift+Tab cycle.
+pub(crate) fn next_mode(cur: &str) -> &'static str {
+    let modes = crate::menus::MODES;
+    let i = modes.iter().position(|(id, _)| *id == cur).unwrap_or(modes.len() - 1);
+    modes[(i + 1) % modes.len()].0
+}
+
+/// The fixture thread of snapshot runs, which no bridge knows about.
+pub(crate) fn is_fixture(session_id: &str) -> bool {
+    cfg!(feature = "snapshot") && session_id == "thread-fixture"
+}
+
+/// `wrapSelection` / `wrapCodeBlock`: the selection wrapped, and where the
+/// caret goes inside the result (after it, or inside an empty pair).
+pub(crate) fn wrap_text(sel: &str, block: bool) -> (String, usize) {
+    if block {
+        let body = sel.trim_end_matches('\n');
+        let out = format!("```\n{body}\n```");
+        let caret = if body.is_empty() { 4 } else { out.len() };
+        (out, caret)
+    } else {
+        let out = format!("`{sel}`");
+        let caret = if sel.is_empty() { 1 } else { out.len() };
+        (out, caret)
+    }
+}
+
+/// `CODIBY_SNAPSHOT_THREAD=keys`: presses every shortcut on the fixture
+/// thread, from the thread or from the composer, and logs what fired.
+#[cfg(feature = "snapshot")]
+pub(crate) mod snapshot {
+    use std::time::Duration;
+
+    use gpui_kit::*;
+
+    use crate::app::CodibyApp;
+
+    const STEPS: &[(&str, &str)] = &[
+        ("thread", "cmd-b"),
+        ("thread", "cmd-b"),
+        ("thread", "cmd-shift-b"),
+        ("thread", "cmd-shift-b"),
+        ("thread", "cmd-shift-f"),
+        ("thread", "cmd-shift-e"),
+        ("thread", "cmd-shift-g"),
+        ("thread", "cmd-j"),
+        ("thread", "cmd-j"),
+        ("thread", "cmd-w"),
+        ("thread", "cmd-k"),
+        ("thread", "cmd-k"),
+        ("thread", "cmd-l"),
+        ("composer", "shift-tab"),
+        ("composer", "cmd-e"),
+        ("composer", "cmd-shift-e"),
+        ("composer", "up"),
+        ("composer", "up"),
+        ("composer", "down"),
+        ("composer", "down"),
+        ("composer", "cmd-enter"),
+        ("composer", "escape"),
+        ("thread", "r"),
+        ("thread", "escape"),
+    ];
+
+    pub(crate) async fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, cx: &mut AsyncApp) {
+        for (target, key) in STEPS {
+            let _ = cx.update_window(window, |_, window, cx| {
+                view.update(cx, |app, _| {
+                    if !app.sessions.iter().any(|s| s.id == crate::thread_fixture::SESSION) {
+                        app.sessions.push(serde_json::from_value(serde_json::json!({"id": crate::thread_fixture::SESSION, "name": "Sticky header", "cwd": "/tmp", "permission_mode": "default"})).unwrap());
+                    }
+                });
+                view.update(cx, |app, cx| match *target {
+                    "composer" => {
+                        if app.composer.read(cx).value().is_empty() {
+                            app.composer.update(cx, |s, cx| s.set_value("draft", window, cx));
+                        }
+                        app.composer.update(cx, |s, cx| s.focus(window, cx));
+                    }
+                    _ => app.thread_focus.focus(window, cx),
+                });
+            });
+            let _ = cx.update_window(window, |_, window, cx| {
+                let _ = crate::snapshot_frame(window, cx);
+            });
+            eprintln!("keys: {target}: {key}");
+            let ks = Keystroke::parse(key).unwrap();
+            let _ = cx.update_window(window, move |_, window, cx| window.dispatch_keystroke(ks, cx));
+            cx.background_executor().timer(Duration::from_millis(80)).await;
+            let _ = cx.update_window(window, |_, window, cx| {
+                let app = view.read(cx);
+                let s = app.composer.read(cx);
+                eprintln!(
+                    "keys:   sidebar_collapsed={} right_collapsed={} search={} tab={:?} palette={} composer={:?} mode={}",
+                    app.layout.sidebar_collapsed,
+                    app.right.collapsed,
+                    app.right.search_active,
+                    app.right.tab,
+                    app.palette.is_some(),
+                    s.value(),
+                    app.current_mode(),
+                );
+                let _ = window;
+            });
+        }
+        let _ = cx.update_window(window, |_, window, _| {
+            use super::*;
+            for (name, action) in [
+                ("Quit", Box::new(Quit) as Box<dyn Action>),
+                ("Hide", Box::new(Hide)),
+                ("HideOthers", Box::new(HideOthers)),
+                ("Minimize", Box::new(Minimize)),
+                ("ToggleFullScreen", Box::new(ToggleFullScreen)),
+                ("NewTerminal", Box::new(NewTerminal)),
+                ("FindInTerminal", Box::new(FindInTerminal)),
+                ("NextSession", Box::new(NextSession)),
+                ("ArchiveSession", Box::new(ArchiveSession)),
+                ("OpenFile", Box::new(OpenFile)),
+            ] {
+                let keys: Vec<String> = window
+                    .bindings_for_action(action.as_ref())
+                    .iter()
+                    .map(|b| b.keystrokes().iter().map(|k| k.inner().unparse(OperatingSystem::Mac)).collect::<Vec<_>>().join(" "))
+                    .collect();
+                eprintln!("keys: bound {name} -> {keys:?}");
+            }
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    #[test]
+    fn chords_become_gpui_keystrokes() {
+        assert_eq!(gpui_chord("mod+shift+b").as_deref(), Some("cmd-shift-b"));
+        assert_eq!(gpui_chord("mod+shift+enter").as_deref(), Some("cmd-shift-enter"));
+        assert_eq!(gpui_chord("mod+alt+arrowup").as_deref(), Some("cmd-alt-up"));
+    }
+
+    #[test]
+    fn overrides_replace_or_unbind_defaults() {
+        let o = serde_json::json!({"toggle-sidebar": "mod+alt+s", "command-palette": null});
+        let chords = effective_chords(o.as_object().unwrap());
+        assert!(chords.contains(&("toggle-sidebar", "cmd-alt-s".into())));
+        assert!(!chords.iter().any(|(id, _)| *id == "command-palette"));
+        assert!(chords.contains(&("toggle-terminals", "cmd-j".into())));
+        // Unbound by default and not overridden: no chord.
+        assert!(!chords.iter().any(|(id, _)| *id == "new-session"));
+    }
+
+    #[test]
+    fn every_bound_default_has_an_action_or_is_listed_as_missing() {
+        let missing = ["file-switcher", "find-in-chat", "clear-chat", "save-file", "new-file", "toggle-markdown-preview", "sidebar-processes", "sidebar-prs"];
+        for (id, ..) in COMMANDS {
+            assert!(command_action(id).is_some() != missing.contains(id), "{id}");
+        }
+    }
+
+    #[test]
+    fn shift_tab_cycles_permission_modes() {
+        assert_eq!(next_mode("default"), "acceptEdits");
+        assert_eq!(next_mode("acceptEdits"), "plan");
+        assert_eq!(next_mode("plan"), "bypassPermissions");
+        assert_eq!(next_mode("bypassPermissions"), "default");
+    }
+
+    #[test]
+    fn wraps_selections() {
+        assert_eq!(wrap_text("x", false), ("`x`".into(), 3));
+        assert_eq!(wrap_text("", false), ("``".into(), 1));
+        assert_eq!(wrap_text("a\nb\n", true), ("```\na\nb\n```".into(), 11));
+        assert_eq!(wrap_text("", true), ("```\n\n```".into(), 4));
+    }
+}

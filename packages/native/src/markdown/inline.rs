@@ -91,9 +91,61 @@ struct HtmlMarks {
     mark: i32,
 }
 
+static QUOTE_OPEN_RE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"^<codiby-quote id="[^"\n<>]{1,200}" role="(user|assistant)">$"#).unwrap());
+
+/// An inline quote (`.md-quote-chip`): a violet chip with the quote on one
+/// line, cut to the chip's 128px.
+fn push_quote_chip(text: &str, b: &mut RunBuilder) {
+    let preview = crate::reply::compact_quote_preview(text);
+    if preview.is_empty() {
+        return;
+    }
+    let cut: String = preview.chars().take(18).collect();
+    let label = if cut.len() < preview.len() { format!("{}\u{2026}", cut.trim_end()) } else { cut };
+    let (bd, bg, fg) = if theme::is_light() {
+        (gpui_kit::rgba(0x7c3aed47), gpui_kit::rgba(0x7c3aed17), gpui_kit::rgb(0x5b21b6))
+    } else {
+        (gpui_kit::rgba(0xa78bfa5c), gpui_kit::rgba(0x8b5cf624), gpui_kit::rgb(0xddd6fe))
+    };
+    let chip = SegStyle {
+        color: Some(fg.into()),
+        pill: Some(Pill { fill: bg.into(), border: Some((bd.into(), BorderStyle::Solid)) }),
+        ..Default::default()
+    };
+    b.push(&format!("\u{2009}\u{201c} {label}\u{2009}"), &chip);
+}
+
 pub fn push_inline(nodes: &[Node], st: &SegStyle, b: &mut RunBuilder, ic: &InlineCx) {
     let mut marks = HtmlMarks::default();
+    // The text of a `<codiby-quote>` being read, and its raw form in case
+    // it never closes.
+    let mut quote: Option<(String, String)> = None;
     for n in nodes {
+        if let Some((text, raw)) = &mut quote {
+            match n {
+                Node::Text(t) => {
+                    text.push_str(&t.value);
+                    raw.push_str(&t.value);
+                    continue;
+                }
+                Node::Html(h) if h.value == "</codiby-quote>" => {
+                    push_quote_chip(text, b);
+                    quote = None;
+                    continue;
+                }
+                _ => {
+                    let raw = std::mem::take(raw);
+                    quote = None;
+                    b.push(&raw, st);
+                }
+            }
+        }
+        if let Node::Html(h) = n {
+            if QUOTE_OPEN_RE.is_match(&h.value) {
+                quote = Some((String::new(), h.value.clone()));
+                continue;
+            }
+        }
         let mut cur = st.clone();
         if marks.bold > 0 {
             cur = strong_style(&cur);
@@ -154,6 +206,9 @@ pub fn push_inline(nodes: &[Node], st: &SegStyle, b: &mut RunBuilder, ic: &Inlin
                 }
             }
         }
+    }
+    if let Some((_, raw)) = quote {
+        b.push(&raw, st);
     }
 }
 
@@ -282,6 +337,15 @@ mod tests {
         assert!(!r.text.contains("hidden"));
         assert!(r.text.contains("bold"));
         assert!(r.text.contains("<span>"));
+    }
+
+    #[test]
+    fn inline_quotes_render_as_chips() {
+        let token = crate::reply::encode_inline_quote(&crate::reply::InlineQuote { id: "m1".into(), role: "assistant".into(), text: "a & <b>\nwith a long tail here".into() });
+        let r = build(&format!("See {token} now"));
+        assert!(r.text.starts_with("See \u{2009}\u{201c} a & <b> with a lon\u{2026}"), "{}", r.text);
+        assert!(r.text.ends_with(" now"));
+        assert_eq!(r.pills.len(), 1);
     }
 
     #[test]

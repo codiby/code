@@ -69,6 +69,15 @@ pub struct CodibyApp {
     pub(crate) remotes: crate::remotes::Remotes,
     /// Pane sizes and the drag resizing one (`layout.rs`).
     pub(crate) layout: crate::layout::Layout,
+    /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
+    pub(crate) quotes: crate::quote_ui::Quotes,
+    /// Focused by a press in the thread, so keys reach the thread (the
+    /// selection bar's R / C) instead of the composer.
+    pub(crate) thread_focus: FocusHandle,
+    /// When the first Escape of a double-Escape interrupt was pressed.
+    pub(crate) esc_armed: Option<std::time::Instant>,
+    /// Walking the composer's history: (index, newest first; the draft it left).
+    pub(crate) history: Option<(isize, String)>,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -115,8 +124,10 @@ impl CodibyApp {
             TextareaState::new(window, cx).placeholder("Send a message…").auto_grow(1, 10)
         });
         let sub = cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, secondary: false } = ev {
-                this.submit(window, cx);
+            match ev {
+                InputEvent::PressEnter { shift: false, secondary: false } => this.submit(window, cx),
+                InputEvent::Change => this.retokenize_composer(cx),
+                _ => {}
             }
         });
         let pump = cx.spawn(async move |this, cx| {
@@ -191,6 +202,10 @@ impl CodibyApp {
             overlays: Default::default(),
             remotes: Default::default(),
             layout: crate::layout::Layout::load(),
+            quotes: Default::default(),
+            thread_focus: cx.focus_handle(),
+            esc_armed: None,
+            history: None,
             _tasks: vec![pump, tick, models],
             _subs: vec![sub, inbox_sub],
         }
@@ -368,15 +383,33 @@ impl CodibyApp {
     }
 
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.composer.read(cx).value().trim().to_string();
-        if text.is_empty() && self.pasted_images.is_empty() {
+        self.submit_with(false, window, cx);
+    }
+
+    /// Sends the draft; `queue` (⌘↵ / ⌥↵) waits for a running turn instead
+    /// of interrupting it, whatever `interruptOnSend` says.
+    pub(crate) fn submit_with(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.history = None;
+        let mut text = self.composer.read(cx).value().trim().to_string();
+        let target = self.composer_target();
+        let replies = target.as_deref().map(|id| self.pending_replies(id, cx)).unwrap_or_default();
+        // Quotes with notes are a message on their own, even with an empty composer.
+        let has_notes = replies.iter().any(|r| r.note.is_some());
+        if text.is_empty() && self.pasted_images.is_empty() && !has_notes {
             return;
+        }
+        if !replies.is_empty() {
+            text = crate::reply::with_replies(if text.is_empty() { " " } else { &text }, &replies);
+            if let Some(id) = &target {
+                self.quotes.pending.remove(id);
+                self.quotes.hot = None;
+            }
         }
         let pasted = std::mem::take(&mut self.pasted_images);
         let images = if pasted.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&pasted) };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         match self.composer_target() {
-            Some(id) => self.send_to_session(&id, text, images, &pasted),
+            Some(id) => self.send_to_session(&id, text, images, &pasted, queue),
             None => self.create_session_and_send(text, images, cx),
         }
         cx.notify();
@@ -385,7 +418,7 @@ impl CodibyApp {
     /// `handleSend` for an existing session: the message shows at once, as
     /// a bubble when the session is idle, as queued while a turn runs (or as
     /// a bubble that stops the turn, with barge-in on).
-    pub(crate) fn send_to_session(&mut self, id: &str, text: String, images: Value, pasted: &[crate::composer::PastedImage]) {
+    pub(crate) fn send_to_session(&mut self, id: &str, text: String, images: Value, pasted: &[crate::composer::PastedImage], queue: bool) {
         let msg_id = new_message_id();
         // The bubble shows the pasted pictures without decoding them again.
         for (i, p) in pasted.iter().enumerate() {
@@ -395,7 +428,7 @@ impl CodibyApp {
             .iter()
             .map(|p| api::WireImage { media_type: p.media_type.to_owned(), data: p.data.clone() })
             .collect();
-        let interrupt_on_send = self.overlays.prefs.get("interruptOnSend").and_then(Value::as_bool) != Some(false);
+        let interrupt_on_send = !queue && self.overlays.prefs.get("interruptOnSend").and_then(Value::as_bool) != Some(false);
         let chat = self.chats.entry(id.to_owned()).or_default();
         let interrupt = if chat.streaming && !interrupt_on_send {
             chat.push_queued(api::QueuedMessage { id: msg_id.clone(), content: text.clone(), images: wire_images });
@@ -410,6 +443,10 @@ impl CodibyApp {
         };
         if self.active.as_deref() == Some(id) {
             self.chat_follow();
+        }
+        if crate::shortcuts::is_fixture(id) {
+            crate::shortcuts::fired(&format!("send {text:?} interrupt={interrupt:?}"));
+            return;
         }
         self.client_for(id).send_message_opts(id, &text, images, Some(&msg_id), interrupt);
     }
@@ -460,6 +497,9 @@ impl Render for CodibyApp {
         let _timer = crate::perf::RenderTimer::start();
         #[cfg(target_os = "macos")]
         self.sync_browser_visibility();
+        crate::selection::begin_frame();
+        self.sync_quote_marks(cx);
+        let selection_bar = self.render_selection_bar(cx);
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
         let drag_capture = self.render_drag_capture(cx);
@@ -469,7 +509,8 @@ impl Render for CodibyApp {
         #[cfg(target_os = "macos")]
         crate::markdown::begin_frame(palette.is_some() || self.open_menu.is_some() || !overlays.is_empty() || viewer.is_some());
         self.sync_right_panel(window, cx);
-        div()
+        let root = self.shortcut_handlers(div(), cx);
+        root
             .size_full()
             .relative()
             .on_action(cx.listener(|this, _: &crate::palette::TogglePalette, window, cx| {
@@ -477,6 +518,18 @@ impl Render for CodibyApp {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &crate::palette::ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
+            .on_action(cx.listener(|this, _: &crate::quote_ui::ReplyToSelection, window, cx| this.reply_to_selection(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::quote_ui::CommentOnSelection, window, cx| this.comment_on_selection(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::quote_ui::CopySelection, window, cx| this.copy_selection(window, cx)))
+            .on_action(cx.listener(|this, _: &crate::quote_ui::DismissSelection, window, cx| {
+                crate::shortcuts::fired("DismissSelection");
+                gpui_kit::base::TextSelection::clear(window, cx);
+                this.dismiss_selection_bar(cx);
+            }))
+            // A press anywhere but the bar takes it away; the end of one
+            // places it again over whatever is selected then.
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
             .flex()
             .flex_col()
             .bg(theme::base())
@@ -497,6 +550,7 @@ impl Render for CodibyApp {
             .children(overlays)
             .children(drag_capture)
             .children(viewer)
+            .children(selection_bar)
     }
 }
 

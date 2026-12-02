@@ -25,6 +25,10 @@ mod overlays;
 mod palette;
 mod permission;
 mod remotes;
+mod quote_ui;
+mod reply;
+mod selection;
+mod shortcuts;
 mod right_panel;
 mod theme;
 mod tree;
@@ -55,7 +59,8 @@ const FONTS: &[&[u8]] = &[
 fn main() {
     gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
         gpui_kit::init(cx);
-        palette::bind_keys(cx);
+        shortcuts::bind_keys(cx);
+        quote_ui::bind_keys(cx);
         cx.text_system()
             .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
             .expect("embedded fonts");
@@ -293,6 +298,9 @@ mod snapshot {
             let _ = cx.update(|cx| {
                 view.update(cx, |app, cx| {
                     app.chats.insert(fx::SESSION.into(), fx::chat(scenario == "queued"));
+                    if scenario.starts_with("selection") || scenario == "keys" {
+                        app.sessions.push(serde_json::from_value(serde_json::json!({"id": fx::SESSION, "name": "Sticky header", "cwd": "/tmp"})).expect("fixture session"));
+                    }
                     app.active = Some(fx::SESSION.into());
                     app.nav = crate::model::NavView::Sessions;
                     app.chat_follow();
@@ -312,6 +320,12 @@ mod snapshot {
                     let _ = crate::snapshot_frame(window, cx);
                 });
                 cx.background_executor().timer(Duration::from_millis(500)).await;
+            }
+            if scenario.starts_with("selection") {
+                crate::quote_ui::snapshot::run(view.clone(), window, &scenario, cx).await;
+            }
+            if scenario == "keys" {
+                crate::shortcuts::snapshot::run(view.clone(), window, cx).await;
             }
             match cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx)) {
                 Ok(Ok(img)) => match img.save(&path) {

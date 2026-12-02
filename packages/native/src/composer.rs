@@ -184,8 +184,9 @@ impl CodibyApp {
                 BoxShadow { color: hsla(0., 0., 1., 0.06), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
             ])
             .when(!self.pasted_images.is_empty(), |d| d.child(self.render_pasted_images(cx)))
+            .children(target.as_deref().and_then(|id| self.render_reply_tray(id, cx)))
             .child(
-                div()
+                self.composer_handlers(div(), cx)
                     .pt(px(14.))
                     .px(px(16.))
                     .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Paste, _, cx| {
@@ -193,8 +194,18 @@ impl CodibyApp {
                             cx.stop_propagation();
                         }
                     }))
+                    // Escape with quotes waiting drops the last one.
+                    .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
+                        if this.composer_escape(window, cx) {
+                            cx.stop_propagation();
+                        }
+                    }))
                     .child(
                     Textarea::new(&self.composer)
+                        .token({
+                            let composer = self.composer.clone();
+                            move |t, _, _| crate::quote_ui::quote_chip(composer.clone(), t)
+                        })
                         .appearance(false)
                         .text_size(px(14.))
                         .text_color(theme::zinc_200()),
