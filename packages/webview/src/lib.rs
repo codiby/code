@@ -17,6 +17,11 @@
 //! ARIA snapshot still comes from the injected script, so both platforms
 //! produce the same tree.
 //!
+//! A live view can move to another parent view or window with
+//! `WebView::reparent` (`removeFromSuperview` / `addSubview:` of the same
+//! `WKWebView` on macOS, `put_ParentWindow` on WebView2): the page keeps its
+//! state, history, cookies, buffers and any open dialog.
+//!
 //! Everything is main-thread (UI-thread) only, like the views it wraps.
 
 use serde::{Deserialize, Serialize};

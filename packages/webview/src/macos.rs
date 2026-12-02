@@ -356,6 +356,48 @@ impl WebView {
         }
     }
 
+    /// Moves the view under another parent `NSView`, in this window or
+    /// another, at `frame` in the new parent. It is the same `WKWebView`
+    /// throughout (this side holds the only strong reference while it is
+    /// detached), so the page, its history, cookies, the console / network
+    /// buffers and a dialog left open all carry over; nothing reloads.
+    /// Keyboard focus follows when the view had it.
+    ///
+    /// # Safety
+    /// `parent` must be a live `NSView*`, and this must run on the main thread.
+    pub unsafe fn reparent(&self, parent: NonNull<c_void>, frame: Rect) -> Result<()> {
+        let parent: &NSView = unsafe { parent.cast::<NSView>().as_ref() };
+        let current = unsafe { self.view.superview() };
+        if current.as_deref().is_some_and(|c| std::ptr::eq(c, parent)) {
+            self.view.setFrame(to_ns_rect(parent, frame));
+            return Ok(());
+        }
+        let had_focus = self.has_focus();
+        self.view.removeFromSuperview();
+        self.view.setFrame(to_ns_rect(parent, frame));
+        parent.addSubview(&self.view);
+        if had_focus {
+            self.focus_view();
+        }
+        Ok(())
+    }
+
+    /// The `NSView*` the view sits in, if any.
+    pub fn parent(&self) -> Option<NonNull<c_void>> {
+        let sv = unsafe { self.view.superview() }?;
+        NonNull::new(Retained::as_ptr(&sv) as *mut c_void)
+    }
+
+    /// Whether the view (or something inside it) is its window's first responder.
+    fn has_focus(&self) -> bool {
+        let Some(w) = self.view.window() else { return false };
+        let Some(r) = w.firstResponder() else { return false };
+        match r.downcast_ref::<NSView>() {
+            Some(v) => unsafe { v.isDescendantOf(&self.view) },
+            None => false,
+        }
+    }
+
     /// Stops the view painting its own white canvas, so a page with a
     /// transparent background shows the window behind it.
     pub fn set_transparent(&self) {
@@ -365,6 +407,10 @@ impl WebView {
 
     pub fn set_visible(&self, visible: bool) {
         self.view.setHidden(!visible);
+    }
+
+    pub fn is_visible(&self) -> bool {
+        !self.view.isHidden()
     }
 
     pub fn navigate(&self, url: &str) -> Result<()> {

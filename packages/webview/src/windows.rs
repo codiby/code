@@ -89,7 +89,8 @@ enum Token {
 }
 
 struct Shared {
-    parent: HWND,
+    /// Changes on [`WebView::reparent`].
+    parent: Cell<HWND>,
     state: RefCell<State>,
     frame: Cell<Rect>,
     visible: Cell<bool>,
@@ -153,7 +154,7 @@ impl Shared {
     }
 
     fn apply_bounds(&self, core: &Core) {
-        let scale = match unsafe { GetDpiForWindow(self.parent) } {
+        let scale = match unsafe { GetDpiForWindow(self.parent.get()) } {
             0 => 1.0,
             dpi => dpi as f64 / 96.0,
         };
@@ -294,7 +295,7 @@ impl WebView {
 
         let parent = HWND(parent.as_ptr());
         let shared = Rc::new(Shared {
-            parent,
+            parent: Cell::new(parent),
             state: RefCell::new(State::Starting(Vec::new())),
             frame: Cell::new(frame),
             visible: Cell::new(true),
@@ -359,6 +360,33 @@ impl WebView {
         if let Some(core) = self.shared.core() {
             self.shared.apply_bounds(&core);
         }
+    }
+
+    /// Moves the view into another `HWND` (another window's, say) at
+    /// `frame` in it, with `ICoreWebView2Controller::put_ParentWindow`: the
+    /// same controller and page, so nothing reloads. Before the controller
+    /// is up, it is simply created in the new parent.
+    ///
+    /// # Safety
+    /// `parent` must be a live `HWND` on this UI thread.
+    pub unsafe fn reparent(&self, parent: NonNull<c_void>, frame: Rect) -> Result<()> {
+        let hwnd = HWND(parent.as_ptr());
+        self.shared.parent.set(hwnd);
+        self.shared.frame.set(frame);
+        if let Some(core) = self.shared.core() {
+            unsafe { core.controller.SetParentWindow(hwnd) }.map_err(werr)?;
+            self.shared.apply_bounds(&core);
+        }
+        Ok(())
+    }
+
+    /// The `HWND` the view is hosted in.
+    pub fn parent(&self) -> Option<NonNull<c_void>> {
+        NonNull::new(self.shared.parent.get().0)
+    }
+
+    pub fn is_visible(&self) -> bool {
+        self.shared.visible.get()
     }
 
     pub fn set_visible(&self, visible: bool) {
@@ -649,7 +677,7 @@ fn create_controller(shared: &Rc<Shared>, env: &ICoreWebView2Environment) {
         }
         Ok(())
     }));
-    if let Err(e) = unsafe { env.CreateCoreWebView2Controller(shared.parent, &on_controller) } {
+    if let Err(e) = unsafe { env.CreateCoreWebView2Controller(shared.parent.get(), &on_controller) } {
         shared.finish(Err(werr(e).0));
     }
 }
