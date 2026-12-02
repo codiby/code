@@ -5,6 +5,8 @@ mod api;
 mod app;
 #[cfg(target_os = "macos")]
 mod browser;
+#[cfg(target_os = "macos")]
+mod browser_window;
 mod chat;
 mod chat_state;
 mod images;

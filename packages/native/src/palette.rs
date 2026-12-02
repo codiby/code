@@ -23,6 +23,9 @@ pub(crate) enum Run {
     Interrupt,
     Pick(Pick),
     Terminal(TermCmd),
+    /// Pop the active session's browser out (`true`) or dock it.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Browser(bool),
     ToggleSidebar,
 }
 
@@ -54,6 +57,7 @@ fn section_glyph(section: &str) -> (IconName, Rgba) {
         "Sessions" => (IconName::Layers, theme::rgb(0xffb900)),
         "Session" => (IconName::MessageSquare, theme::rgb(0xffb900)),
         "Terminal" => (IconName::SquareTerminal, theme::rgb(0x00d492)),
+        "Browser" => (IconName::Globe, theme::rgb(0x00bcff)),
         _ => (IconName::Command, theme::zinc_400()),
     }
 }
@@ -114,6 +118,15 @@ impl CodibyApp {
             }
             out.push(term("Rename terminal", TermCmd::Rename));
         }
+        #[cfg(target_os = "macos")]
+        if let Some(sid) = self.active_browser() {
+            if self.browser_detached(&sid) {
+                out.push(Action { label: "Show browser window".into(), section: "Browser", run: Run::Browser(true) });
+                out.push(Action { label: "Dock browser".into(), section: "Browser", run: Run::Browser(false) });
+            } else {
+                out.push(Action { label: "Pop out browser".into(), section: "Browser", run: Run::Browser(true) });
+            }
+        }
         let mut sessions: Vec<_> = self.sessions.iter().filter(|s| s.status != "archived").collect();
         sessions.sort_by(|a, b| b.last_sent_at.total_cmp(&a.last_sent_at));
         out.extend(sessions.into_iter().map(|s| Action {
@@ -161,6 +174,20 @@ impl CodibyApp {
             }
             Run::Pick(p) => self.apply_pick(p),
             Run::ToggleSidebar => self.toggle_sidebar(cx),
+            #[cfg(target_os = "macos")]
+            Run::Browser(pop) => {
+                if let Some(sid) = self.active_browser() {
+                    if pop {
+                        self.detach_browser(&sid, cx);
+                    } else {
+                        self.dock_browser(&sid, cx);
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
+            #[cfg(not(target_os = "macos"))]
+            Run::Browser(_) => {}
             Run::Terminal(c) => {
                 if let Some((sid, pid)) = self.active_terminal() {
                     match c {

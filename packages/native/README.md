@@ -103,8 +103,16 @@ previews, the agent chat window, tab reordering.
 Embedded browser (macOS, `codiby-webview` over WKWebView): `open_browser` /
 `close_browser` / `focus_browser` and every `browser_request` action of the
 bridge's `browser_*` tools, a tab strip with URL bar and navigation, the web
-view following the panel layout. `CODIBY_BROWSER_SELFTEST=1 cargo run
---features snapshot` drives all actions against the fixture page.
+view following the panel layout. A session's browser (all its tabs) pops
+out into a window of its own (the toolbar's pop-out button, or "Pop out
+browser" in the palette): the same web views move there live
+(`WebView::reparent`), so pages keep their state and every action keeps
+answering; the side pane shows "Show window / Dock here", closing the window
+or its Dock button docks back, closing the last tab closes it, and several
+sessions can be out at once. `CODIBY_BROWSER_SELFTEST=1 cargo run --features
+snapshot` drives all actions against the fixture page docked, popped out and
+docked again, checking page state across each move (`CODIBY_SNAPSHOT=<stem>.png`
+also saves `<stem>-detached.png` and `<stem>-placeholder.png`).
 
 Terminals: the session's PTYs in a tabbed pane beside the chat (live output
 through a VT emulator: colours, cursor, alternate screen, scrollback; keys,

@@ -9,7 +9,12 @@
 //!   result shapes the bridge expects (`provider/browser-cdp.ts`). A request
 //!   for a view this client does not have gets no reply, so another client's
 //!   answer can win the race.
+//! - A session's browser (all its tabs) pops out into a window of its own and
+//!   docks back (`browser_window.rs`); the web views move between windows
+//!   live, so the agent keeps driving the same pages throughout.
 
+use std::cell::Cell;
+use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::rc::Rc;
@@ -19,6 +24,7 @@ use base64::Engine as _;
 use codiby_webview::{DialogKind, MouseButton, Rect, WebView, parse_key_combo};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
@@ -32,8 +38,13 @@ pub(crate) struct BrowserTab {
     pub name: String,
     pub title: String,
     pub view: Rc<WebView>,
-    url_input: Option<Entity<InputState>>,
+    /// The URL bar, made in the window that shows the tab (an input belongs
+    /// to one window, so popping out or docking makes a new one).
+    url_input: Option<(AnyWindowHandle, Entity<InputState>)>,
     last_url: String,
+    /// Where the host last placed the view, in its window: for snapshots
+    /// and for docking back at the old size.
+    pub host: Rc<Cell<Option<Bounds<Pixels>>>>,
     _sub: Option<Subscription>,
 }
 
@@ -45,18 +56,37 @@ impl BrowserTab {
 
 #[derive(Default)]
 pub(crate) struct Browsers {
-    /// The window's content `NSView`, parent of every web view.
+    /// The main window's content `NSView`, parent of every docked web view.
     pub parent: Option<NonNull<c_void>>,
     pub tabs: Vec<BrowserTab>,
     /// Session id → name of the browser tab in front.
-    pub active: std::collections::HashMap<String, String>,
+    pub active: HashMap<String, String>,
     /// Session ids whose browser panel is open.
     pub open_panels: std::collections::HashSet<String>,
+    /// Session id → the window its browser is popped out into.
+    pub detached: HashMap<String, crate::browser_window::DetachedBrowser>,
+    /// Sessions whose window is about to open.
+    pub popping: std::collections::HashSet<String>,
 }
 
 impl Browsers {
-    fn find(&self, session_id: &str, name: &str) -> Option<usize> {
+    pub(crate) fn find(&self, session_id: &str, name: &str) -> Option<usize> {
         self.tabs.iter().position(|t| t.session_id == session_id && t.name == name)
+    }
+
+    /// The `NSView` a session's web views live in: its window's when popped out.
+    pub(crate) fn parent_for(&self, session_id: &str) -> Option<NonNull<c_void>> {
+        self.detached.get(session_id).map(|d| d.parent).or(self.parent)
+    }
+
+    pub(crate) fn tabs_for_mut<'a>(&'a mut self, session_id: &'a str) -> impl Iterator<Item = &'a mut BrowserTab> + 'a {
+        self.tabs.iter_mut().filter(move |t| t.session_id == session_id)
+    }
+
+    /// The session's tab in front.
+    pub(crate) fn active_tab(&self, session_id: &str) -> Option<&BrowserTab> {
+        let name = self.active.get(session_id)?;
+        self.tabs.iter().find(|t| t.session_id == session_id && &t.name == name)
     }
 
     pub fn tabs_for<'a>(&'a self, session_id: &'a str) -> impl Iterator<Item = &'a BrowserTab> + 'a {
@@ -89,7 +119,7 @@ impl CodibyApp {
                 let url = s(frame, "url");
                 if let Some(i) = self.browsers.find(&sid, &name) {
                     let _ = self.browsers.tabs[i].view.navigate(&url);
-                } else if let Some(parent) = self.browsers.parent {
+                } else if let Some(parent) = self.browsers.parent_for(&sid) {
                     let jar = frame.get("cookieJar").and_then(Value::as_str);
                     let frame_rect = Rect { x: 0., y: 0., width: 1024., height: 768. };
                     match unsafe { WebView::with_jar(parent, frame_rect, jar) } {
@@ -103,6 +133,7 @@ impl CodibyApp {
                                 view: Rc::new(view),
                                 url_input: None,
                                 last_url: url,
+                                host: Rc::default(),
                                 _sub: None,
                             });
                         }
@@ -117,6 +148,10 @@ impl CodibyApp {
             "close_browser" => {
                 if let Some(i) = self.browsers.find(&sid, &name) {
                     self.browsers.tabs.remove(i);
+                }
+                // The last tab takes its window with it.
+                if self.browsers.tabs_for(&sid).next().is_none() {
+                    self.close_browser_window(&sid, cx);
                 }
                 if self.browsers.active.get(&sid) == Some(&name) {
                     let next = self.browsers.tabs_for(&sid).next().map(|t| t.name.clone());
@@ -135,7 +170,9 @@ impl CodibyApp {
             "focus_browser" => {
                 if self.browsers.find(&sid, &name).is_some() {
                     self.browsers.active.insert(sid.clone(), name);
-                    self.browsers.open_panels.insert(sid);
+                    self.browsers.open_panels.insert(sid.clone());
+                    self.raise_browser_window(&sid, cx);
+                    cx.notify();
                 }
                 true
             }
@@ -206,26 +243,28 @@ impl CodibyApp {
         self.browsers.open_panels.contains(session_id) && self.browsers.tabs_for(session_id).next().is_some()
     }
 
-    /// Shows only the web view that is on screen; everything else stays hidden
-    /// (but alive, so the agent can keep driving it).
+    /// Shows only the web views that are on screen; everything else stays
+    /// hidden (but alive, so the agent can keep driving it). A popped-out
+    /// browser shows its front tab whatever the main window is doing.
     pub(crate) fn sync_browser_visibility(&self) {
-        let visible = self
+        let docked = self
             .active
             .as_ref()
             .filter(|_| self.nav == crate::model::NavView::Sessions && self.palette.is_none() && self.overlays.modal.is_none() && self.right.preview.is_none())
-            .filter(|sid| self.session_has_browser(sid))
-            .and_then(|sid| self.browsers.active.get(sid).map(|n| (sid.clone(), n.clone())));
+            .filter(|sid| self.session_has_browser(sid) && !self.browsers.detached.contains_key(*sid));
         for t in &self.browsers.tabs {
-            let on = visible.as_ref().is_some_and(|(sid, n)| *sid == t.session_id && *n == t.name);
+            let front = self.browsers.active.get(&t.session_id) == Some(&t.name);
+            let on = front && (self.browsers.detached.contains_key(&t.session_id) || docked == Some(&t.session_id));
             t.view.set_visible(on);
         }
     }
 
-    pub(crate) fn render_browser_panel(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let active_name = self.browsers.active.get(session_id).cloned().unwrap_or_default();
-        // URL bars are created lazily: they need a window.
+    /// URL bars for the session's tabs, made in `window` (lazily: they need
+    /// one) and kept in step with the pages while they are not being edited.
+    fn ensure_url_inputs(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let here = window.window_handle();
         for t in self.browsers.tabs.iter_mut().filter(|t| t.session_id == session_id) {
-            if t.url_input.is_none() {
+            if t.url_input.as_ref().is_none_or(|(w, _)| *w != here) {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter URL"));
                 let view = t.view.clone();
                 let sub = cx.subscribe_in(&input, window, move |_, input, ev: &InputEvent, _, cx| {
@@ -234,10 +273,10 @@ impl CodibyApp {
                         let _ = view.navigate(&url);
                     }
                 });
-                t.url_input = Some(input);
+                t.url_input = Some((here, input));
                 t._sub = Some(sub);
             }
-            if let Some(input) = &t.url_input {
+            if let Some((_, input)) = &t.url_input {
                 let focused = input.read(cx).focus_handle(cx).is_focused(window);
                 if !focused && input.read(cx).value() != t.last_url.as_str() {
                     let url = t.last_url.clone();
@@ -245,13 +284,133 @@ impl CodibyApp {
                 }
             }
         }
-        let Some(tab) = self.browsers.tabs.iter().find(|t| t.session_id == session_id && t.name == active_name) else {
+    }
+
+    /// Drops the session's URL bars: they are remade in the window that
+    /// shows the tabs next.
+    pub(crate) fn drop_url_inputs(&mut self, session_id: &str) {
+        for t in self.browsers.tabs_for_mut(session_id) {
+            t.url_input = None;
+            t._sub = None;
+        }
+    }
+
+    pub(crate) fn render_browser_panel(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if self.browsers.detached.contains_key(session_id) {
+            return self.render_browser_placeholder(session_id, cx);
+        }
+        self.ensure_url_inputs(session_id, window, cx);
+        let Some(tab) = self.browsers.active_tab(session_id) else {
             return div().into_any_element();
         };
-        let view = tab.view.clone();
-        let frame_view = view.clone();
+        let sid = session_id.to_owned();
+        let pop = nav_button("b-pop-out", IconName::SquareArrowOutUpRight, true)
+            .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
+            .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid, cx)));
+        let toolbar = browser_toolbar(tab).child(pop);
+        let host = browser_host(tab);
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface())
+            .child(self.browser_tab_strip(session_id, false, cx).h(px(32.)).px(px(6.)).border_b_1().border_color(theme::border()))
+            .child(toolbar)
+            .child(host)
+            .into_any_element()
+    }
 
-        let mut strip = div().h(px(32.)).flex_none().flex().items_center().gap(px(2.)).px(px(6.)).border_b_1().border_color(theme::border());
+    /// The side pane while the session's browser is in a window of its own.
+    fn render_browser_placeholder(&self, session_id: &str, cx: &mut Context<Self>) -> AnyElement {
+        let title = self.browsers.active_tab(session_id).map(|t| t.title.clone()).unwrap_or_default();
+        let (sid_show, sid_dock) = (session_id.to_owned(), session_id.to_owned());
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .bg(theme::surface())
+            .child(icon(IconName::AppWindow, 22., theme::zinc_600()))
+            .child(div().text_size(px(12.)).text_color(theme::zinc_500()).child("This browser is open in its own window."))
+            .child(div().max_w(px(320.)).truncate().text_size(px(11.5)).text_color(theme::zinc_600()).child(title))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(pill_button("b-show-window", IconName::SquareArrowOutUpRight, "Show window").on_click(cx.listener(
+                        move |this, _, _, cx| this.detach_browser(&sid_show, cx),
+                    )))
+                    .child(pill_button("b-dock-here", IconName::ArrowDownToLine, "Dock here").on_click(cx.listener(
+                        move |this, _, _, cx| this.dock_browser(&sid_dock, cx),
+                    ))),
+            )
+            .into_any_element()
+    }
+
+    /// The popped-out window's content: tabs and Dock in the titlebar row,
+    /// the navigation toolbar, and the page filling the rest.
+    pub(crate) fn render_browser_window(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+        self.ensure_url_inputs(session_id, window, cx);
+        self.sync_browser_visibility();
+        let tab = self.browsers.active_tab(session_id)?;
+        let title = tab.title.clone();
+        let sid = session_id.to_owned();
+        let dock = div()
+            .id("b-window-dock")
+            .flex_none()
+            .h(px(24.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded(px(5.))
+            .text_size(px(11.5))
+            .text_color(theme::zinc_200())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::surface_light()))
+            .child(icon(IconName::ArrowDownToLine, 13., theme::zinc_500()))
+            .child("Dock")
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| this.dock_browser(&sid, cx)));
+        let header = self
+            .browser_tab_strip(session_id, true, cx)
+            .id("b-window-header")
+            .h(px(38.))
+            .pl(px(80.))
+            .pr(px(8.))
+            .border_b_1()
+            .border_color(theme::border())
+            .on_mouse_down(gpui_kit::MouseButton::Left, |ev, window, _| {
+                if ev.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(div().flex_1())
+            .child(dock);
+        let el = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme::surface())
+            .font_family(theme::FONT_SANS)
+            .text_color(theme::zinc_100())
+            .child(header)
+            .child(browser_toolbar(tab))
+            .child(browser_host(tab))
+            .into_any_element();
+        Some((el, title))
+    }
+
+    /// One pill per tab; a click brings it forward, its × closes it. In the
+    /// popped-out window the strip sits in the titlebar, so presses on a tab
+    /// don't move the window.
+    fn browser_tab_strip(&self, session_id: &str, in_titlebar: bool, cx: &mut Context<Self>) -> Div {
+        let active_name = self.browsers.active.get(session_id).cloned().unwrap_or_default();
+        let mut strip = div().flex_none().flex().items_center().gap(px(2.)).min_w_0();
         for t in self.browsers.tabs_for(session_id) {
             let active = t.name == active_name;
             let (sid, name) = (t.session_id.clone(), t.name.clone());
@@ -272,6 +431,7 @@ impl CodibyApp {
                     .when(active, |d| d.bg(theme::surface_lighter()))
                     .hover(|s| s.bg(theme::surface_light()))
                     .cursor_pointer()
+                    .when(in_titlebar, |d| d.on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.browsers.active.insert(sid.clone(), name.clone());
                         cx.notify();
@@ -297,70 +457,94 @@ impl CodibyApp {
                     ),
             );
         }
+        strip
+    }
+}
 
-        let nav_btn = |id: &'static str, glyph: IconName, enabled: bool| {
+fn nav_button(id: &'static str, glyph: IconName, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex_none()
+        .size(px(26.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .when(enabled, |d| d.hover(|s| s.bg(theme::surface_light())).cursor_pointer())
+        .child(icon(glyph, 14., if enabled { theme::zinc_400() } else { theme::zinc_700() }))
+}
+
+/// Back / forward / reload and the URL bar.
+fn browser_toolbar(tab: &BrowserTab) -> Div {
+    let view = &tab.view;
+    let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+    div()
+        .h(px(36.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(2.))
+        .px(px(6.))
+        .border_b_1()
+        .border_color(theme::border())
+        .child(nav_button("b-back", IconName::ArrowLeft, view.can_go_back()).on_click(move |_, _, _| v1.go_back()))
+        .child(nav_button("b-fwd", IconName::ArrowRight, view.can_go_forward()).on_click(move |_, _, _| v2.go_forward()))
+        .child(nav_button("b-reload", IconName::RotateCw, true).on_click(move |_, _, _| v3.reload()))
+        .child(
             div()
-                .id(id)
-                .size(px(26.))
-                .rounded(px(6.))
+                .flex_1()
+                .min_w_0()
+                .h(px(26.))
+                .mx(px(4.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .bg(theme::surface_light())
                 .flex()
                 .items_center()
-                .justify_center()
-                .when(enabled, |d| d.hover(|s| s.bg(theme::surface_light())).cursor_pointer())
-                .child(icon(glyph, 14., if enabled { theme::zinc_400() } else { theme::zinc_700() }))
-        };
-        let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
-        let toolbar = div()
-            .h(px(36.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .gap(px(2.))
-            .px(px(6.))
-            .border_b_1()
-            .border_color(theme::border())
-            .child(nav_btn("b-back", IconName::ArrowLeft, view.can_go_back()).on_click(move |_, _, _| v1.go_back()))
-            .child(nav_btn("b-fwd", IconName::ArrowRight, view.can_go_forward()).on_click(move |_, _, _| v2.go_forward()))
-            .child(nav_btn("b-reload", IconName::RotateCw, true).on_click(move |_, _, _| v3.reload()))
-            .child(
-                div()
-                    .flex_1()
-                    .h(px(26.))
-                    .ml(px(4.))
-                    .px(px(8.))
-                    .rounded(px(7.))
-                    .bg(theme::surface_light())
-                    .flex()
-                    .items_center()
-                    .text_size(px(12.))
-                    .when_some(tab.url_input.as_ref(), |d, input| d.child(Input::new(input).appearance(false).text_size(px(12.)))),
-            );
-
-        // The web view is a native subview: this element only reserves its
-        // place and hands the bounds over every frame.
-        let host = canvas(
-            move |bounds, _, _| {
-                frame_view.set_frame(Rect {
-                    x: f64::from(bounds.origin.x),
-                    y: f64::from(bounds.origin.y),
-                    width: f64::from(bounds.size.width),
-                    height: f64::from(bounds.size.height),
-                });
-            },
-            |_, _, _, _| {},
+                .text_size(px(12.))
+                .when_some(tab.url_input.as_ref(), |d, (_, input)| d.child(Input::new(input).appearance(false).text_size(px(12.)))),
         )
-        .size_full();
+}
 
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme::surface())
-            .child(strip)
-            .child(toolbar)
-            .child(div().flex_1().min_h_0().bg(gpui_kit::white()).child(host))
-            .into_any_element()
-    }
+/// The web view is a native subview: this element only reserves its place
+/// and hands the bounds over every frame (in whichever window it is in).
+fn browser_host(tab: &BrowserTab) -> Div {
+    let (view, host) = (tab.view.clone(), tab.host.clone());
+    let canvas = canvas(
+        move |bounds, _, _| {
+            host.set(Some(bounds));
+            view.set_frame(Rect {
+                x: f64::from(bounds.origin.x),
+                y: f64::from(bounds.origin.y),
+                width: f64::from(bounds.size.width),
+                height: f64::from(bounds.size.height),
+            });
+        },
+        |_, _, _, _| {},
+    )
+    .size_full();
+    div().flex_1().min_h_0().bg(gpui_kit::white()).child(canvas)
+}
+
+/// The outlined button of the pane's placeholder.
+fn pill_button(id: &'static str, glyph: IconName, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::border_light())
+        .bg(theme::surface_light())
+        .text_size(px(11.5))
+        .text_color(theme::zinc_200())
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::surface_lighter()))
+        .child(icon(glyph, 12., theme::zinc_400()))
+        .child(label)
 }
 
 /// One `browser_request`. Result shapes follow `cdp.ts` so the bridge's text
