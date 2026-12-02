@@ -15,17 +15,7 @@ use crate::model::NavView;
 use crate::theme;
 use crate::tree::{self, Prefs, Section};
 
-#[derive(Default)]
-pub(crate) struct Chat {
-    pub(crate) messages: Vec<ChatMessage>,
-    pub(crate) partial_text: String,
-    pub(crate) partial_thinking: String,
-    pub(crate) streaming: bool,
-    pub(crate) loaded: bool,
-    pub(crate) perm_request: Option<crate::permission::PermRequest>,
-    /// Bumped whenever `messages` changes in place.
-    pub(crate) rev: u64,
-}
+pub(crate) use crate::chat_state::Chat;
 
 pub struct CodibyApp {
     pub(crate) client: Client,
@@ -57,6 +47,7 @@ pub struct CodibyApp {
     pub(crate) draft: crate::menus::Draft,
     pub(crate) pasted_images: Vec<crate::composer::PastedImage>,
     pub(crate) palette: Option<crate::palette::Palette>,
+    pub(crate) image_viewer: Option<crate::images::Viewer>,
     /// cwd → git branch (`/git-info`), `None` outside a repository.
     pub(crate) git_branches: HashMap<String, Option<String>>,
     /// Keep every session subscribed when switching (the bench mode in
@@ -89,6 +80,28 @@ fn urlencode(s: &str) -> String {
             _ => format!("%{b:02X}"),
         })
         .collect()
+}
+
+/// A v4-shaped random id, as `crypto.randomUUID()` gives the web's echoes.
+pub(crate) fn new_message_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let mut bytes = [0u8; 16];
+    for chunk in bytes.chunks_mut(8) {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0));
+        chunk.copy_from_slice(&h.finish().to_le_bytes());
+    }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    let hex: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+    format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
+}
+
+fn local_user_message(id: &str, text: &str, images: Vec<api::WireImage>) -> ChatMessage {
+    let mut m: ChatMessage = serde_json::from_value(serde_json::json!({"id": id, "role": "user", "content": text, "timestamp": now_ms()}))
+        .expect("user message");
+    m.images = images;
+    m
 }
 
 pub(crate) fn now_ms() -> f64 {
@@ -160,6 +173,7 @@ impl CodibyApp {
             pasted_images: Vec::new(),
             draft: Default::default(),
             palette: None,
+            image_viewer: None,
             git_branches: HashMap::new(),
             keep_subscriptions: false,
             #[cfg(target_os = "macos")]
@@ -219,14 +233,10 @@ impl CodibyApp {
                 self.overlays_on_prefs(&p);
                 self.rebuild_sections();
             }
-            Event::SessionState { session_id, messages, partial_text, streaming, perm_request, interrupted } => {
+            Event::SessionState { session_id, messages, partial_text, partial_thinking, streaming, perm_request, interrupted, queued } => {
                 self.activity_snapshot(&session_id, perm_request.is_some(), interrupted);
                 let chat = self.chats.entry(session_id.clone()).or_default();
-                chat.messages = messages;
-                chat.rev += 1;
-                chat.partial_text = partial_text;
-                chat.streaming = streaming;
-                chat.loaded = true;
+                chat.apply_state(messages, partial_text, partial_thinking, streaming, queued);
                 chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
                 // A (re)loaded history opens at its end; new messages and
                 // streamed text then follow it while the reader stays there.
@@ -235,33 +245,20 @@ impl CodibyApp {
                 }
             }
             Event::Message { session_id, message } => {
-                let chat = self.chats.entry(session_id.clone()).or_default();
-                if let Some(slot) = chat.messages.iter_mut().rev().find(|m| m.id == message.id) {
-                    *slot = message;
-                } else {
-                    chat.messages.push(message);
-                }
-                chat.rev += 1;
+                self.chats.entry(session_id).or_default().apply_message(message);
             }
             Event::PartialText { session_id, text } => {
-                self.chats.entry(session_id.clone()).or_default().partial_text = text;
+                self.chats.entry(session_id).or_default().apply_partial_text(text);
             }
             Event::PartialThinking { session_id, text } => {
                 self.chats.entry(session_id).or_default().partial_thinking = text;
             }
-            Event::Status { session_id, status } => {
+            Event::Status { session_id, status, has_queued } => {
                 self.activity_status(&session_id, &status, cx);
-                let chat = self.chats.entry(session_id).or_default();
-                match status.as_str() {
-                    "streaming" => chat.streaming = true,
-                    "turn_complete" | "interrupted" | "disconnected" => {
-                        chat.streaming = false;
-                        chat.perm_request = None;
-                        chat.partial_text.clear();
-                        chat.partial_thinking.clear();
-                    }
-                    _ => {}
-                }
+                self.chats.entry(session_id).or_default().apply_status(&status, has_queued);
+            }
+            Event::Queue { session_id, queue } => {
+                self.chats.entry(session_id).or_default().apply_queue(queue);
             }
             Event::SessionName { session_id, name } => {
                 if let Some(s) = self.sessions.iter_mut().find(|s| s.id == session_id) {
@@ -375,13 +372,54 @@ impl CodibyApp {
         if text.is_empty() && self.pasted_images.is_empty() {
             return;
         }
-        let images = std::mem::take(&mut self.pasted_images);
-        let images = if images.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&images) };
+        let pasted = std::mem::take(&mut self.pasted_images);
+        let images = if pasted.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&pasted) };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         match self.composer_target() {
-            Some(id) => self.client_for(&id).send_message_with_images(&id, &text, images),
+            Some(id) => self.send_to_session(&id, text, images, &pasted),
             None => self.create_session_and_send(text, images, cx),
         }
+        cx.notify();
+    }
+
+    /// `handleSend` for an existing session: the message shows at once, as
+    /// a bubble when the session is idle, as queued while a turn runs (or as
+    /// a bubble that stops the turn, with barge-in on).
+    pub(crate) fn send_to_session(&mut self, id: &str, text: String, images: Value, pasted: &[crate::composer::PastedImage]) {
+        let msg_id = new_message_id();
+        // The bubble shows the pasted pictures without decoding them again.
+        for (i, p) in pasted.iter().enumerate() {
+            crate::images::remember(&crate::images::key(&msg_id, i), p.thumb.clone());
+        }
+        let wire_images: Vec<api::WireImage> = pasted
+            .iter()
+            .map(|p| api::WireImage { media_type: p.media_type.to_owned(), data: p.data.clone() })
+            .collect();
+        let interrupt_on_send = self.overlays.prefs.get("interruptOnSend").and_then(Value::as_bool) != Some(false);
+        let chat = self.chats.entry(id.to_owned()).or_default();
+        let interrupt = if chat.streaming && !interrupt_on_send {
+            chat.push_queued(api::QueuedMessage { id: msg_id.clone(), content: text.clone(), images: wire_images });
+            Some(false)
+        } else {
+            let barge_in = chat.streaming;
+            chat.partial_text.clear();
+            chat.partial_thinking.clear();
+            chat.queued.clear();
+            chat.push_local(local_user_message(&msg_id, &text, wire_images));
+            barge_in.then_some(true)
+        };
+        if self.active.as_deref() == Some(id) {
+            self.chat_follow();
+        }
+        self.client_for(id).send_message_opts(id, &text, images, Some(&msg_id), interrupt);
+    }
+
+    /// The `×` on a queued bubble: drop it here and from the bridge's queue.
+    pub(crate) fn cancel_queued(&mut self, session_id: &str, message_id: &str, cx: &mut Context<Self>) {
+        if let Some(chat) = self.chats.get_mut(session_id) {
+            chat.cancel_queued(message_id);
+        }
+        self.client_for(session_id).cancel_queued_message(session_id, message_id);
         cx.notify();
     }
 
@@ -425,10 +463,11 @@ impl Render for CodibyApp {
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
         let drag_capture = self.render_drag_capture(cx);
+        let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them
         // out of the way of anything drawn over the chat.
         #[cfg(target_os = "macos")]
-        crate::markdown::begin_frame(palette.is_some() || self.open_menu.is_some() || !overlays.is_empty());
+        crate::markdown::begin_frame(palette.is_some() || self.open_menu.is_some() || !overlays.is_empty() || viewer.is_some());
         self.sync_right_panel(window, cx);
         div()
             .size_full()
@@ -457,6 +496,7 @@ impl Render for CodibyApp {
             .children(palette)
             .children(overlays)
             .children(drag_capture)
+            .children(viewer)
     }
 }
 

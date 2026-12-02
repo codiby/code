@@ -5,6 +5,8 @@ use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::text::TextViewStyle;
 use serde_json::Value;
+use std::rc::Rc;
+
 use crate::api::ChatMessage;
 use crate::markdown::{self, Actions, MdCtx, ThreadEnv};
 use crate::ui::icon;
@@ -23,6 +25,8 @@ pub(crate) enum Row {
     Thinking,
     Partial,
     Working,
+    /// `queued[i]`: a message waiting for the running turn.
+    Queued(usize),
     Loading,
     /// The thread's bottom padding.
     Bottom,
@@ -66,6 +70,7 @@ fn row_key(m: &ChatMessage, result: Option<&ChatMessage>) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     m.id.hash(&mut h);
     content_len(&m.content).hash(&mut h);
+    m.images.len().hash(&mut h);
     m.tool_input.as_ref().map(content_len).hash(&mut h);
     (m.is_error, m.terminal_exited, m.exit_code).hash(&mut h);
     if let Some(r) = result {
@@ -73,6 +78,13 @@ fn row_key(m: &ChatMessage, result: Option<&ChatMessage>) -> u64 {
         content_len(&r.content).hash(&mut h);
         r.is_error.hash(&mut h);
     }
+    h.finish()
+}
+
+fn queued_key(q: &crate::api::QueuedMessage) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("queued", &q.id, q.content.len(), q.images.len()).hash(&mut h);
     h.finish()
 }
 
@@ -91,6 +103,7 @@ fn row_kind(row: Row) -> u64 {
         Row::Working => 5,
         Row::Loading => 6,
         Row::Bottom => 7,
+        Row::Queued(_) => 8,
     }
 }
 
@@ -143,6 +156,8 @@ impl CodibyApp {
                 } else if c.streaming && c.perm_request.is_none() {
                     rows.push(Row::Working);
                 }
+                // After the live reply, as the web's queued bubbles are.
+                rows.extend((0..c.queued.len()).map(Row::Queued));
             }
             None => rows.push(Row::Loading),
         }
@@ -150,7 +165,10 @@ impl CodibyApp {
         let mut keys = Vec::with_capacity(rows.len());
         keys.push(tail_key(Row::Top));
         keys.extend_from_slice(&t.body_keys);
-        keys.extend(rows[1 + t.body.len()..].iter().map(|r| tail_key(*r)));
+        keys.extend(rows[1 + t.body.len()..].iter().map(|r| match (r, chat) {
+            (Row::Queued(i), Some(c)) => queued_key(&c.queued[*i]),
+            _ => tail_key(*r),
+        }));
 
         if switched {
             t.session = id.to_owned();
@@ -186,6 +204,16 @@ impl CodibyApp {
             Row::Thinking => Some(thought_row(&c.partial_thinking).into_any_element()),
             Row::Partial => Some(assistant_text(&c.partial_text, env.streaming_ctx("partial"), window, cx).into_any_element()),
             Row::Working => Some(div().py(px(6.)).text_size(px(12.)).text_color(theme::zinc_500()).child("Working…").into_any_element()),
+            Row::Queued(i) => c.queued.get(i).map(|q| {
+                let (sid2, qid) = (sid.clone(), q.id.clone());
+                let cancel: Rc<dyn Fn(&mut Window, &mut App)> = {
+                    let weak = cx.entity().downgrade();
+                    Rc::new(move |_, cx| {
+                        let _ = weak.update(cx, |this, cx| this.cancel_queued(&sid2, &qid, cx));
+                    })
+                };
+                user_bubble(&q.id, q.content.clone(), &q.images, open_image(&env), Some(cancel))
+            }),
             Row::Loading => Some(loading().into_any_element()),
         };
         match el {
@@ -262,6 +290,12 @@ impl CodibyApp {
                 let _ = weak.update(cx, |this, cx| this.open_session(id, cx));
             }),
             session_name: Box::new(move |id| names.get(id).cloned()),
+            open_image: {
+                let (weak, sid) = (cx.entity().downgrade(), session_id.to_owned());
+                Rc::new(move |key, window, cx| {
+                    let _ = weak.update(cx, |this, cx| this.open_image(&sid, &key, window, cx));
+                })
+            },
         })
     }
 }
@@ -277,25 +311,26 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadE
     }
     let text = m.text();
     Some(match m.role.as_str() {
-        "user" => div()
-            .w_full()
-            .flex()
-            .justify_end()
-            .py(px(6.))
-            .child(
-                div()
-                    .max_w(relative(0.75))
-                    .px(px(14.))
-                    .py(px(8.))
-                    .rounded(px(16.))
-                    .rounded_br(px(4.))
-                    .bg(theme::user_bubble())
-                    .text_size(px(13.))
-                    .line_height(relative(1.625))
-                    .text_color(theme::zinc_300())
-                    .child(text),
-            )
-            .into_any_element(),
+        "user" => user_bubble(&m.id, text, &m.images, open_image(env), None),
+        "system" if !m.images.is_empty() => {
+            // A picture posted into the chat (`post_image_to_session`).
+            let open = open_image(env);
+            div()
+                .w_full()
+                .py(px(8.))
+                .px(px(8.))
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap(px(6.))
+                .child(div().flex().flex_wrap().justify_center().gap(px(6.)).children(
+                    m.images.iter().enumerate().map(|(i, im)| crate::images::thumb(&crate::images::key(&m.id, i), im, 800., 288., false, open.clone())),
+                ))
+                .when(!text.is_empty(), |d| {
+                    d.child(div().max_w(relative(0.75)).text_size(px(11.)).text_color(theme::zinc_500()).child(text))
+                })
+                .into_any_element()
+        }
         "system" => div()
             .w_full()
             .py(px(4.))
@@ -306,9 +341,84 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadE
             .child(text)
             .into_any_element(),
         _ if m.is_thinking => thought_row(&text).into_any_element(),
-        _ if m.tool_name.is_some() => tool_row(m, env.result_of(&m.id, all), window, cx).into_any_element(),
+        _ if m.tool_name.is_some() => tool_row(m, env.result_of(&m.id, all), open_image(env), window, cx).into_any_element(),
         _ => assistant_text(&text, env.ctx(m.id.clone()), window, cx).into_any_element(),
     })
+}
+
+fn open_image(env: &ThreadEnv) -> Option<Rc<dyn Fn(String, &mut Window, &mut App)>> {
+    env.actions.as_ref().map(|a| a.open_image.clone())
+}
+
+/// A user bubble (`MessageBubble.tsx`): its pictures, then its text. With
+/// `cancel` it is a queued one: dimmed, dashed, a `Queued` line and an `×`.
+pub(crate) fn user_bubble(
+    id: &str,
+    text: String,
+    images: &[crate::api::WireImage],
+    open: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
+) -> AnyElement {
+    let pending = cancel.is_some();
+    let group = SharedString::from(format!("user-bubble-{id}"));
+    let bubble = div()
+        .px(px(14.))
+        .py(px(8.))
+        .rounded(px(16.))
+        .rounded_br(px(4.))
+        .bg(theme::user_bubble())
+        .text_size(px(13.))
+        .line_height(relative(1.625))
+        .text_color(theme::zinc_300())
+        .when(pending, |d| d.opacity(0.5).border_1().border_dashed().border_color(theme::rgba(0xfb718566)))
+        .when(!images.is_empty(), |d| {
+            d.child(div().flex().flex_wrap().gap(px(6.)).when(!text.is_empty() || pending, |d| d.mb(px(6.))).children(
+                images.iter().enumerate().map(|(i, im)| crate::images::thumb(&crate::images::key(id, i), im, 560., 160., true, open.clone())),
+            ))
+        })
+        .when(!text.is_empty(), |d| d.child(text))
+        .when(pending, |d| {
+            d.child(
+                div()
+                    .mt(px(4.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(10.))
+                    .text_color(theme::alpha(theme::rgb(0x93c5fd), 0.7))
+                    .child(div().size(px(6.)).rounded_full().bg(theme::alpha(theme::blue_400(), 0.6)))
+                    .child("QUEUED"),
+            )
+        });
+    let mut wrap = div().id(group.clone()).group(group.clone()).relative().max_w(relative(0.75)).child(bubble);
+    if let Some(cancel) = cancel {
+        wrap = wrap.child(
+            div()
+                .id(SharedString::from(format!("cancel-queued-{id}")))
+                .absolute()
+                .top(px(-6.))
+                .left(px(-6.))
+                .size(px(20.))
+                .rounded_full()
+                .bg(theme::rgb(0x09090b))
+                .border_1()
+                .border_color(theme::alpha(theme::rgb(0x3b82f6), 0.4))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(11.))
+                .text_color(theme::alpha(theme::rgb(0x93c5fd), 0.8))
+                .cursor_pointer()
+                // `opacity-0 group-hover:opacity-100`; snapshots show it.
+                .when(!cfg!(feature = "snapshot"), |d| d.opacity(0.).group_hover(group.clone(), |s| s.opacity(1.)))
+                .on_click(move |_, window, cx| {
+                    cx.stop_propagation();
+                    cancel(window, cx);
+                })
+                .child("×"),
+        );
+    }
+    div().w_full().flex().justify_end().py(px(6.)).child(wrap).into_any_element()
 }
 
 /// `text-[13px] text-zinc-300 leading-relaxed` around the message markdown.
@@ -352,7 +462,13 @@ pub(crate) fn thought_row(text: &str) -> impl IntoElement {
 }
 
 /// A tool call: one line, and on click (`MessageBubble.tsx`) its input and result.
-pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+pub(crate) fn tool_row(
+    m: &ChatMessage,
+    result: Option<&ChatMessage>,
+    open_image: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    _window: &mut Window,
+    _cx: &mut App,
+) -> impl IntoElement {
     // In the process-wide store: a row scrolled out of the list is dropped
     // with its element state, and must come back as the reader left it.
     let key = format!("tool-open:{}", m.id);
@@ -402,14 +518,14 @@ pub(crate) fn tool_row(m: &ChatMessage, result: Option<&ChatMessage>, _window: &
         });
     let mut col = div().w_full().flex().flex_col().child(row);
     if open {
-        col = col.child(tool_details(&name, m.tool_input.as_ref(), result));
+        col = col.child(tool_details(&name, m.tool_input.as_ref(), result, open_image));
     }
     col
 }
 
 /// The expanded body: the input in the shape that reads best for the tool,
 /// then the result.
-fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>) -> impl IntoElement {
+fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>, open: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>) -> impl IntoElement {
     let s = |k: &str| input.and_then(|v| v.get(k)).and_then(Value::as_str);
     let block = |text: String, color: Rgba| {
         div()
@@ -452,7 +568,26 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>)
             }
         }
     }
-    if let Some(r) = result {
+    if let Some((r, pics)) = result.and_then(|r| crate::images::tool_result_images(r).map(|p| (r, p))) {
+        // `ToolResultContent`: the pictures and the text beside them, not the JSON.
+        let open = open.clone();
+        body = body.child(
+            div()
+                .w_full()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(gpui_kit::rgb(0x0d0d0d))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .children(pics.images.iter().enumerate().map(|(i, im)| crate::images::thumb(&crate::images::key(&r.id, i), im, 760., 320., false, open.clone())))
+                .when(!pics.text.is_empty(), |d| {
+                    d.child(div().font_family(theme::FONT_MONO).text_size(px(11.)).text_color(theme::zinc_400()).child(clip(&pics.text, 6000)))
+                }),
+        );
+    } else if let Some(r) = result {
         let text = r.text();
         if !text.trim().is_empty() {
             body = body.child(block(clip(text.trim_end(), 6000), if r.is_error { theme::red_400() } else { theme::zinc_400() }));

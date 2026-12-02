@@ -307,7 +307,7 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
             let mut p = Phase::default();
             let mut text = String::new();
             let _ = cx.update(|cx| {
-                view.update(cx, |app, cx| app.on_event(Event::Status { session_id: sid.clone(), status: "streaming".into() }, cx))
+                view.update(cx, |app, cx| app.on_event(Event::Status { session_id: sid.clone(), status: "streaming".into(), has_queued: false }, cx))
             });
             let start = Instant::now();
             for tok in tokens.iter().take(240) {

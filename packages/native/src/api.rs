@@ -145,6 +145,46 @@ pub struct ChatMessage {
     pub terminal_exited: bool,
     #[serde(default, rename = "terminalExitCode")]
     pub terminal_exit_code: Option<i32>,
+    /// Pictures sent with a user message, or posted into the chat (`system`).
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub images: Vec<WireImage>,
+    #[serde(default, rename = "agentId")]
+    pub agent_id: Option<String>,
+    /// Set on the message `onTurnComplete` adds with the turn's result.
+    #[serde(default, rename = "costUsd")]
+    pub cost_usd: Option<f64>,
+    #[serde(default, rename = "durationMs")]
+    pub duration_ms: Option<f64>,
+    /// A message this client put in the thread before the bridge echoed it.
+    #[serde(skip)]
+    pub local: bool,
+}
+
+/// One `{media_type, data}` picture, `data` base64.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct WireImage {
+    #[serde(default)]
+    pub media_type: String,
+    #[serde(default)]
+    pub data: String,
+}
+
+/// A user message waiting in the bridge's turn queue (`QueuedMessage`).
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct QueuedMessage {
+    pub id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub images: Vec<WireImage>,
+}
+
+fn null_as_default<'de, D, T>(d: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Default + Deserialize<'de>,
+{
+    Ok(Option::<T>::deserialize(d)?.unwrap_or_default())
 }
 
 impl ChatMessage {
@@ -168,14 +208,18 @@ pub enum Event {
         session_id: String,
         messages: Vec<ChatMessage>,
         partial_text: String,
+        partial_thinking: String,
         streaming: bool,
         perm_request: Option<Value>,
         interrupted: bool,
+        queued: Vec<QueuedMessage>,
     },
     Message { session_id: String, message: ChatMessage },
     PartialText { session_id: String, text: String },
     PartialThinking { session_id: String, text: String },
-    Status { session_id: String, status: String },
+    /// `hasQueued`: a queued follow-up starts as this turn completes.
+    Status { session_id: String, status: String, has_queued: bool },
+    Queue { session_id: String, queue: Vec<QueuedMessage> },
     SessionName { session_id: String, name: String },
     /// Any other frame, untouched, for modules that consume it
     /// (`inbox_item`, `permission_request`, `todos`, …).
@@ -221,6 +265,13 @@ impl Client {
 
     /// `images` is the `[{media_type, data}]` array of `sendMessage`, or null.
     pub fn send_message_with_images(&self, session_id: &str, text: &str, images: Value) {
+        self.send_message_opts(session_id, text, images, None, None);
+    }
+
+    /// `sendMessage` with its options: `id` names the message so the bridge's
+    /// echo (or its queue entry) reconciles with the local copy; `interrupt`
+    /// overrides the barge-in preference for a message sent mid-turn.
+    pub fn send_message_opts(&self, session_id: &str, text: &str, images: Value, id: Option<&str>, interrupt: Option<bool>) {
         let mut frame = json!({
             "type": "send_message",
             "sessionId": session_id,
@@ -230,7 +281,17 @@ impl Client {
         if !images.is_null() {
             frame["images"] = images;
         }
+        if let Some(id) = id {
+            frame["id"] = json!(id);
+        }
+        if let Some(i) = interrupt {
+            frame["interrupt"] = json!(i);
+        }
         self.send(frame);
+    }
+
+    pub fn cancel_queued_message(&self, session_id: &str, message_id: &str) {
+        self.send(json!({"type": "cancel_queued_message", "sessionId": session_id, "messageId": message_id}));
     }
 
     pub fn interrupt(&self, session_id: &str) {
@@ -396,9 +457,11 @@ fn parse(text: &str) -> Option<Event> {
                     .and_then(|m| serde_json::from_value(m.clone()).ok())
                     .unwrap_or_default(),
                 partial_text: st.get("partialText").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                partial_thinking: st.get("partialThinking").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 streaming: st.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
                 perm_request: st.get("permRequest").filter(|p| !p.is_null()).cloned(),
                 interrupted: st.get("wasInterrupted").and_then(Value::as_bool).unwrap_or(false),
+                queued: queue_of(st.get("queuedMessages")),
             }
         }
         "message" => Event::Message {
@@ -407,8 +470,17 @@ fn parse(text: &str) -> Option<Event> {
         },
         "partial_text" => Event::PartialText { session_id: sid(), text: s("text") },
         "partial_thinking" => Event::PartialThinking { session_id: sid(), text: s("text") },
-        "status" => Event::Status { session_id: sid(), status: s("status") },
+        "status" => Event::Status {
+            session_id: sid(),
+            status: s("status"),
+            has_queued: v.get("hasQueued").and_then(Value::as_bool) == Some(true),
+        },
+        "queue_updated" => Event::Queue { session_id: sid(), queue: queue_of(v.get("queue")) },
         "session_name" => Event::SessionName { session_id: sid(), name: s("name") },
         other => Event::Raw { kind: other.to_owned(), frame: v.clone() },
     })
+}
+
+fn queue_of(v: Option<&Value>) -> Vec<QueuedMessage> {
+    v.and_then(|q| serde_json::from_value(q.clone()).ok()).unwrap_or_default()
 }

@@ -46,6 +46,8 @@ pub(crate) struct Actions {
     pub open_session: Box<dyn Fn(String, &mut Window, &mut App)>,
     /// A session's current name, for `codiby-session:` chips.
     pub session_name: Box<dyn Fn(&str) -> Option<String>>,
+    /// Opens the picture viewer on the thread picture with this key.
+    pub open_image: Rc<dyn Fn(String, &mut Window, &mut App)>,
 }
 
 /// Everything a message's markdown needs from outside its own text.
@@ -142,7 +144,7 @@ pub(crate) struct ThreadEnv {
 
 impl ThreadEnv {
     pub fn new(messages: &[crate::api::ChatMessage], actions: Option<Rc<Actions>>) -> Self {
-        let (parts, hidden) = explain::collect_explain_parts(messages.iter().map(|m| explain::SourceMessage {
+        let (parts, mut hidden) = explain::collect_explain_parts(messages.iter().map(|m| explain::SourceMessage {
             id: &m.id,
             role: &m.role,
             content: m.content.as_str().unwrap_or(""),
@@ -154,6 +156,7 @@ impl ThreadEnv {
                 results.insert(id.clone(), i);
             }
         }
+        hidden.extend(crate::chat_state::repeated_results(messages));
         Self { actions, explain: Rc::new(parts), hidden: Rc::new(hidden), results: Rc::new(results) }
     }
 

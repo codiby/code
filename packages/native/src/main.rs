@@ -6,6 +6,8 @@ mod app;
 #[cfg(target_os = "macos")]
 mod browser;
 mod chat;
+mod chat_state;
+mod images;
 mod composer;
 mod format;
 mod layout;
