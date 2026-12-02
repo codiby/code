@@ -37,6 +37,9 @@ CODIBY_SNAPSHOT=/tmp/pr.png CODIBY_SNAPSHOT_NAV='inbox:pr:checks_failing:org/rep
 #   tab=files|changes|notes|mcp  compare=uncommitted|branch  mcp_open
 #   drawer=resources|agents  expand=<dir>  open=<file>  search=<query>  collapsed
 CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
+# open the terminal pane: new (a fresh shell, killed after the shot) | first | <procId>,
+# optionally typing into it ({enter}, {ctrl-c}, {up}… are keystrokes):
+CODIBY_SNAPSHOT_TERMINAL=new CODIBY_SNAPSHOT_TERMINAL_KEYS='ls -G{enter}' CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
 ```
 
 ## Layout
@@ -51,6 +54,7 @@ CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNA
 | `src/views/activity.rs` | Per-session status, permissions, finished turns (lite subscriptions to every open session) |
 | `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
+| `src/terminal/` | Terminals: PTY list / lifecycle (`mod.rs`), VT emulation and key encoding on `alacritty_terminal` (`emu.rs`), pane, collapsed bar and inline chat bubble (`view.rs`) |
 | `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
@@ -79,6 +83,13 @@ bridge's `browser_*` tools, a tab strip with URL bar and navigation, the web
 view following the panel layout. `CODIBY_BROWSER_SELFTEST=1 cargo run
 --features snapshot` drives all actions against the fixture page.
 
-Not yet: terminals, Memory / Skills / Settings, remote hosts, and the
+Terminals: the session's PTYs in a tabbed pane beside the chat (live output
+through a VT emulator: colours, cursor, alternate screen, scrollback; keys,
+paste and resize go to the PTY), the collapsed "Terminals" bar under the
+composer, the titlebar button spawning a shell in the session's folder, kill
+from the tab, inline bubbles for agent-run (`isManagedTerminal`) commands. Not
+in it yet: selection / copy, search, rename, mouse reporting, `/terminal`.
+
+Not yet: Memory / Skills / Settings, remote hosts, and the
 Windows shell (the WebView2 backend of `codiby-webview` compiles but the
 native app itself is macOS-only so far).

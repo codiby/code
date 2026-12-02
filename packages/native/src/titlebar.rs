@@ -141,7 +141,7 @@ impl CodibyApp {
                         icon_button("theme", if theme::is_light() { IconName::Moon } else { IconName::Sun }, false)
                             .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
                     )
-                    .child(icon_button("terminal", IconName::Terminal, false))
+                    .child(icon_button("terminal", IconName::Terminal, false).on_click(cx.listener(|this, _, window, cx| this.spawn_terminal(window, cx))))
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
                     .child(icon_button("layout-tabs", IconName::PanelsTopLeft, true))
                     .child(icon_button("layout-grid", IconName::LayoutGrid, false))

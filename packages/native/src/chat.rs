@@ -75,6 +75,7 @@ impl CodibyApp {
                     .children(self.render_drawer(cx)),
             )
             .child(div().flex_none().w_full().max_w(px(896.)).mx_auto().px(px(0.)).pb(px(12.)).child(self.render_composer(true, cx)))
+            .children(self.render_terminals_bar(id, cx))
     }
 }
 
@@ -82,6 +83,9 @@ impl CodibyApp {
 pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], window: &mut Window, cx: &mut App) -> Option<AnyElement> {
     if m.is_tool_result {
         return None;
+    }
+    if m.is_terminal {
+        return crate::terminal::render_terminal_bubble(m);
     }
     let text = m.text();
     Some(match m.role.as_str() {
