@@ -1,0 +1,14 @@
+[package]
+name = "codiby-terminal"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A GPUI terminal: VT emulation, selection, find, mouse reporting and a detachable view, driven by any byte stream"
+
+[dependencies]
+gpui-kit = "0.12"
+alacritty_terminal = "0.26.0"
+
+[[example]]
+name = "local_shell"
+path = "examples/local_shell.rs"
