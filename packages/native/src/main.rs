@@ -12,6 +12,7 @@ mod sidebar;
 mod statusbar;
 mod titlebar;
 mod workspace;
+mod menus;
 mod model;
 mod permission;
 mod theme;
@@ -99,6 +100,12 @@ mod snapshot {
                     }));
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                 }
+            }
+            // `CODIBY_SNAPSHOT_MENU=model|effort|mode|folder` opens that select.
+            if let Ok(m) = std::env::var("CODIBY_SNAPSHOT_MENU") {
+                use crate::menus::Menu;
+                let menu = match m.as_str() { "effort" => Menu::Effort, "mode" => Menu::Mode, "folder" => Menu::Folder, _ => Menu::Model };
+                let _ = cx.update(|cx| view.update(cx, |v, cx| { v.open_menu = Some(menu); cx.notify(); }));
             }
             let _ = cx.update_window(window, |_, window, _| window.refresh());
             cx.background_executor().timer(Duration::from_millis(300)).await;

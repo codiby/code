@@ -5,6 +5,7 @@ use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::input::Textarea;
 use crate::format::capitalize;
+use crate::menus::Menu;
 use crate::ui::icon;
 
 use crate::app::CodibyApp;
@@ -14,26 +15,7 @@ impl CodibyApp {
     pub(crate) fn render_composer(&self, in_session: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.active_session();
         let streaming = self.active.as_ref().and_then(|id| self.chats.get(id)).is_some_and(|c| c.streaming);
-        let select = |id: &'static str, label: String, danger: bool| {
-            div()
-                .id(id)
-                .h(px(28.))
-                .pl(px(10.))
-                .pr(px(8.))
-                .rounded(px(9.))
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(12.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if danger { theme::rose_300() } else { theme::zinc_400() })
-                .when(danger, |d| d.bg(theme::red_500_10()))
-                .hover(|s| s.bg(theme::surface_lighter()))
-                .cursor_pointer()
-                .child(label)
-                .child(icon(IconName::ChevronDown, 12., if danger { theme::rose_300() } else { theme::zinc_500() }))
-        };
-        let model_label = match session.and_then(|s| s.model.clone()).filter(|m| !m.is_empty()) {
+        let model_label = match self.current_model() {
             Some(m) => self.model_label(&m),
             None => {
                 let provider = session.map(|s| s.provider.as_str()).filter(|p| !p.is_empty()).unwrap_or("claude");
@@ -48,9 +30,12 @@ impl CodibyApp {
                 }
             }
         };
-        let effort = session.and_then(|s| s.effort.clone()).filter(|e| !e.is_empty()).map(|e| capitalize(&e)).unwrap_or_else(|| "Effort".into());
-        let mode = session.map(|s| s.permission_mode.as_str()).unwrap_or("bypassPermissions");
-        let (mode_label, danger) = match mode {
+        let effort = self
+            .current_effort()
+            .map(|e| crate::menus::EFFORTS.iter().find(|(id, _)| *id == e).map(|(_, l)| l.to_string()).unwrap_or_else(|| capitalize(&e)))
+            .unwrap_or_else(|| "Effort".into());
+        let mode = self.current_mode();
+        let (mode_label, danger) = match mode.as_str() {
             "acceptEdits" => ("Accept Edits", false),
             "plan" => ("Plan", false),
             "default" => ("Ask", false),
@@ -109,9 +94,9 @@ impl CodibyApp {
                                 .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
                         )
                     })
-                    .child(select("model", model_label, false))
-                    .child(select("effort", effort, false))
-                    .child(select("mode", mode_label.into(), danger))
+                    .child(self.select_chip(Menu::Model, model_label, false, cx))
+                    .child(self.select_chip(Menu::Effort, effort, false, cx))
+                    .child(self.select_chip(Menu::Mode, mode_label.into(), danger, cx))
                     .child(div().flex_1())
                     .child(icon(IconName::Mic, 15., theme::zinc_500()))
                     .child(

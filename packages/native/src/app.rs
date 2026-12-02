@@ -41,6 +41,12 @@ pub struct CodibyApp {
     pub(crate) model_labels: HashMap<String, String>,
     /// `prefs.defaultModels`: provider → model id new sessions default to.
     pub(crate) default_models: HashMap<String, String>,
+    /// `/providers/claude/info` models, in the server's order.
+    pub(crate) model_choices: Vec<api::ModelChoice>,
+    /// `prefs.defaultPermissionMode`: the mode new sessions start in.
+    pub(crate) default_permission_mode: Option<String>,
+    pub(crate) open_menu: Option<crate::menus::Menu>,
+    pub(crate) draft: crate::menus::Draft,
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
@@ -87,7 +93,8 @@ impl CodibyApp {
             match res {
                 Ok(list) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.model_labels = list.into_iter().map(|m| (m.id, m.label)).collect();
+                        this.model_labels = list.iter().map(|m| (m.id.clone(), m.label.clone())).collect();
+                        this.model_choices = list;
                         cx.notify();
                     });
                 }
@@ -109,6 +116,10 @@ impl CodibyApp {
             chat_scroll: ScrollHandle::new(),
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
+            model_choices: Vec::new(),
+            default_permission_mode: None,
+            open_menu: None,
+            draft: Default::default(),
             keep_subscriptions: false,
             #[cfg(target_os = "macos")]
             browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
@@ -139,6 +150,7 @@ impl CodibyApp {
                     .and_then(Value::as_object)
                     .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
                     .unwrap_or_default();
+                self.default_permission_mode = p.get("defaultPermissionMode").and_then(Value::as_str).map(str::to_owned);
                 self.prefs = Some(Prefs::parse(&p));
                 self.rebuild_sections();
             }
@@ -239,9 +251,11 @@ impl CodibyApp {
         if text.is_empty() {
             return;
         }
-        let Some(id) = self.active.clone() else { return };
-        self.client.send_message(&id, &text);
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+        match self.active.clone() {
+            Some(id) => self.client.send_message(&id, &text),
+            None => self.create_session_and_send(text, cx),
+        }
     }
 
     /// `defaultModelLabel` in `ChatComposer.tsx`: the server's label when it

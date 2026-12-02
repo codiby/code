@@ -3,6 +3,9 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use crate::model::NavView;
+use crate::menus::Menu;
+use crate::format::short_cwd;
+use gpui_kit::prelude::FluentBuilder as _;
 use crate::ui::icon;
 
 use crate::app::CodibyApp;
@@ -96,16 +99,7 @@ impl CodibyApp {
                             .text_color(theme::zinc_400())
                             .child("New session in")
                             .child(chip("HOST"))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_color(theme::zinc_500())
-                                    .child(icon(IconName::FolderClosed, 18., theme::zinc_500()))
-                                    .child("folder")
-                                    .child(icon(IconName::ChevronDown, 14., theme::zinc_500())),
-                            )
+                            .child(self.render_folder_select(cx))
                             .child("with")
                             .child(
                                 div()
@@ -141,6 +135,38 @@ impl CodibyApp {
                             ),
                     ),
             )
+    }
+}
+
+impl CodibyApp {
+    /// "New session in … folder": the folder of the draft, with its menu.
+    fn render_folder_select(&self, cx: &mut Context<Self>) -> AnyElement {
+        let cwd = self.draft_cwd();
+        let open = self.open_menu == Some(Menu::Folder);
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("new-folder")
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(4.))
+                    .rounded(px(6.))
+                    .text_color(if cwd.is_some() { theme::zinc_200() } else { theme::zinc_500() })
+                    .hover(|s| s.bg(theme::surface_light()))
+                    .when(open, |d| d.bg(theme::surface_light()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_menu(Menu::Folder);
+                        cx.notify();
+                    }))
+                    .child(icon(IconName::FolderClosed, 18., theme::zinc_500()))
+                    .child(cwd.as_deref().map(short_cwd).unwrap_or_else(|| "folder".into()))
+                    .child(icon(IconName::ChevronDown, 14., theme::zinc_500())),
+            )
+            .when(open, |d| d.child(self.render_menu(Menu::Folder, Anchor::TopLeft, cx)))
+            .into_any_element()
     }
 }
 
