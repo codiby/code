@@ -293,18 +293,29 @@ impl CodibyApp {
         let grid = self.terminals.grid.clone();
         cx.spawn(async move |this, cx| {
             // Let the pane lay out once so the shell starts at its real size.
+            // Without a size the bridge picks 120×30, which a narrower pane
+            // shows wrapped until the first resize reaches the shell; so wait
+            // for the measure (a window that isn't drawing can take a while)
+            // and fall back to the last size the pane had.
             if newly_open || grid.get().is_none() {
-                grid.set(None);
-                for _ in 0..20 {
+                let last = grid.replace(None);
+                for _ in 0..90 {
                     if grid.get().is_some() {
                         break;
                     }
                     cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
                 }
+                if grid.get().is_none() {
+                    grid.set(last);
+                }
             }
             if let Some((cols, rows)) = grid.get() {
                 body["cols"] = cols.into();
                 body["rows"] = rows.into();
+            }
+            #[cfg(feature = "snapshot")]
+            if std::env::var_os("CODIBY_TERMINAL_TRACE").is_some() {
+                eprintln!("terminal: create {}x{}", body["cols"], body["rows"]);
             }
             let path = format!("/sessions/{session_id}/terminals");
             let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", &path, &body) }).await;
@@ -492,6 +503,10 @@ fn on_terminal_event(this: &mut CodibyApp, client: &Client, sid: &str, pid: &str
         }
         TerminalEvent::Resize { cols, rows } => {
             let Some(l) = this.terminals.live.get_mut(pid) else { return };
+            #[cfg(feature = "snapshot")]
+            if std::env::var_os("CODIBY_TERMINAL_TRACE").is_some() {
+                eprintln!("terminal: {} {pid} {cols}x{rows}", if l.attached { "terminal_resize" } else { "terminal_attach" });
+            }
             if l.attached {
                 client.send(json!({"type": "terminal_resize", "sessionId": sid, "procId": pid, "cols": cols, "rows": rows}));
             } else {
@@ -545,6 +560,52 @@ pub(crate) mod snapshot {
         out
     }
 
+    /// Types the keystrokes in env var `var`, then lets the output land.
+    async fn type_keys(window: AnyWindowHandle, var: &str, cx: &mut AsyncApp) {
+        let Ok(spec) = std::env::var(var) else { return };
+        for k in keystrokes(&spec) {
+            let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(k, cx));
+            cx.background_executor().timer(Duration::from_millis(15)).await;
+        }
+        cx.background_executor().timer(Duration::from_millis(2000)).await;
+    }
+
+    /// `CODIBY_SNAPSHOT_TERMINAL_DUMP=1`: the grid size and its rows.
+    fn dump(term: &Entity<codiby_terminal::Terminal>, label: &str, cx: &mut AsyncApp) {
+        if std::env::var("CODIBY_SNAPSHOT_TERMINAL_DUMP").is_err() {
+            return;
+        }
+        let _ = cx.update(|cx| {
+            let t = term.read(cx);
+            let (cols, rows) = t.size();
+            let e = t.emu();
+            let cursor = e.cursor().map(|c| (c.row, c.col));
+            eprintln!("term {label}: {cols}x{rows} scrollback={} cursor={cursor:?}", e.history_size());
+            for r in 0..rows as usize {
+                let line = e.row_text(r);
+                if !line.is_empty() {
+                    eprintln!("term[{r}]: {line}");
+                }
+            }
+        });
+    }
+
+    /// After a `CODIBY_SNAPSHOT_DRAG`: types `CODIBY_SNAPSHOT_TERMINAL_KEYS_AFTER`
+    /// into the active terminal and dumps it again.
+    pub(crate) async fn after_drag(view: Entity<CodibyApp>, window: AnyWindowHandle, cx: &mut AsyncApp) {
+        let Some(term) = cx.update(|cx| {
+            let v = view.read(cx);
+            let pid = v.terminals.active.get(v.active.as_ref()?)?;
+            v.live_terminal(pid).map(|l| l.term.clone())
+        }) else {
+            return;
+        };
+        // Past the resize debounce, so the PTY has the final size.
+        cx.background_executor().timer(Duration::from_millis(400)).await;
+        type_keys(window, "CODIBY_SNAPSHOT_TERMINAL_KEYS_AFTER", cx).await;
+        dump(&term, "after", cx);
+    }
+
     fn parse_cell(s: &str) -> Option<(usize, usize)> {
         let (r, c) = s.split_once(',')?;
         Some((r.trim().parse().ok()?, c.trim().parse().ok()?))
@@ -557,8 +618,13 @@ pub(crate) mod snapshot {
         let mut created = None;
         if mode == "new" {
             let _ = cx.update_window(window, |_, window, cx| view.update(cx, |v, cx| v.spawn_terminal(window, cx)));
-            // Let the login shell finish its rc files before anything is typed.
-            cx.background_executor().timer(Duration::from_millis(4500)).await;
+            // Let the login shell finish its rc files before anything is typed,
+            // drawing meanwhile: a window macOS isn't showing draws no frames,
+            // and the pane must measure before the PTY is created.
+            for _ in 0..45 {
+                let _ = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx).map(|_| ()));
+                cx.background_executor().timer(Duration::from_millis(100)).await;
+            }
             created = cx.update(|cx| view.read(cx).terminals.active.get(&sid).cloned()).map(|p| (sid.clone(), p));
         } else {
             cx.background_executor().timer(Duration::from_millis(1000)).await;
@@ -576,32 +642,28 @@ pub(crate) mod snapshot {
                 })
             });
         }
-        let _ = cx.update_window(window, |_, window, _| window.refresh());
+        let _ = cx.update_window(window, |_, window, cx| {
+            view.update(cx, |v, cx| v.focus_terminal(window, cx));
+            window.refresh();
+        });
         cx.background_executor().timer(Duration::from_millis(1200)).await;
-        if let Ok(spec) = std::env::var("CODIBY_SNAPSHOT_TERMINAL_KEYS") {
-            for k in keystrokes(&spec) {
-                let _ = cx.update_window(window, |_, window, cx| window.dispatch_keystroke(k, cx));
-                cx.background_executor().timer(Duration::from_millis(15)).await;
-            }
-            cx.background_executor().timer(Duration::from_millis(2000)).await;
-        }
+        type_keys(window, "CODIBY_SNAPSHOT_TERMINAL_KEYS", cx).await;
         let pid = cx.update(|cx| view.read(cx).terminals.active.get(&sid).cloned())?;
         let live = cx.update(|cx| view.read(cx).live_terminal(&pid).map(|l| (l.term.clone(), l.view.clone())))?;
 
-        if std::env::var("CODIBY_SNAPSHOT_TERMINAL_DUMP").is_ok() {
-            let _ = cx.update(|cx| {
-                let t = live.0.read(cx);
-                for r in 0..t.size().1 as usize {
-                    let line = t.emu().row_text(r);
-                    if !line.is_empty() {
-                        eprintln!("term[{r}]: {line}");
-                    }
-                }
-            });
+        dump(&live.0, "before", cx);
+        if let Ok(path) = std::env::var("CODIBY_SNAPSHOT_TERMINAL_BEFORE") {
+            match cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx)) {
+                Ok(Ok(img)) => match img.save(&path) {
+                    Ok(()) => eprintln!("snapshot: wrote {path}"),
+                    Err(e) => eprintln!("snapshot: save failed: {e}"),
+                },
+                Ok(Err(e)) | Err(e) => eprintln!("snapshot: render failed: {e}"),
+            }
         }
         if std::env::var("CODIBY_SNAPSHOT_TERMINAL_CYCLE").is_ok() {
             // A PTY the cycle killed needs no kill after the shot.
-            let gone = cycle(view, sid, pid, live.0, live.1, cx).await;
+            let gone = cycle(view, window, sid, pid, live.0, live.1, cx).await;
             return if gone { None } else { created };
         }
         let detach_png = std::env::var("CODIBY_SNAPSHOT_TERMINAL_DETACH").ok();
@@ -652,6 +714,7 @@ pub(crate) mod snapshot {
     /// which windows exist at each step. Returns whether the PTY is gone.
     async fn cycle(
         app: Entity<CodibyApp>,
+        main: AnyWindowHandle,
         sid: String,
         pid: String,
         term: Entity<codiby_terminal::Terminal>,
@@ -695,6 +758,8 @@ pub(crate) mod snapshot {
                 window.remove_window();
             });
             wait(600).await;
+            // The pane takes the size back when the main window next draws.
+            let _ = cx.update_window(main, |_, window, cx| crate::snapshot_frame(window, cx).map(|_| ()));
             let (d, owner, windows, size, _) = state(cx);
             check(&format!("{close:?} docks: window gone ({windows} windows)"), d.is_none() && windows == base_windows);
             check(&format!("{close:?} docks: pane owns the grid again ({owner}, {size:?})"), owner == "pane" && size == pane_size);

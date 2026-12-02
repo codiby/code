@@ -203,6 +203,7 @@ mod snapshot {
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
             }
             crate::layout::snapshot::run(view.clone(), window, cx).await;
+            crate::terminal::snapshot::after_drag(view.clone(), window, cx).await;
             let _ = cx.update_window(window, |_, window, _| window.refresh());
             cx.background_executor().timer(Duration::from_millis(300)).await;
             let res = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx));

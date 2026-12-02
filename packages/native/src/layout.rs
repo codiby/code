@@ -597,8 +597,9 @@ pub(crate) mod snapshot {
         cx.update(|cx| {
             let l = &view.read(cx).layout;
             let split = view.read(cx).active.as_deref().map(|s| l.split(s));
+            let term = view.read(cx).active_terminal().and_then(|(_, pid)| view.read(cx).live_terminal(&pid).map(|t| t.term.read(cx).size()));
             eprintln!(
-                "drag {label}: sidebar={} collapsed={} panel={} split={split:?} files={:?} changes={} dragging={}",
+                "drag {label}: sidebar={} collapsed={} panel={} split={split:?} terminal={term:?} files={:?} changes={} dragging={}",
                 l.sidebar_w,
                 l.sidebar_collapsed,
                 l.panel_w,
