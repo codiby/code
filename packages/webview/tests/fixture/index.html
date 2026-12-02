@@ -1,0 +1,19 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Codiby webview spike</title>
+<style>body{font:14px -apple-system;background:#17181b;color:#e4e4e7;padding:24px}button,input{font:inherit;margin:6px 0;padding:6px 10px}</style>
+</head>
+<body>
+  <h1>Webview spike</h1>
+  <nav><a href="https://example.com/">Example link</a></nav>
+  <p><button id="click" onclick="out1.textContent = 'clicked trusted=' + event.isTrusted; console.log('click', event.isTrusted)">Click me</button></p>
+  <p><label for="fullname">Name</label> <input id="fullname" placeholder="Your name"></p>
+  <p><button id="fetch" onclick="fetch('/data.json').then(r => r.json()).then(j => out2.textContent = 'fetched ' + j.ok)">Load data</button></p>
+  <p><button id="ask" onclick="out3.textContent = 'confirm=' + confirm('Proceed?')">Ask</button></p>
+  <p id="out1"></p><p id="out2"></p><p id="out3"></p>
+  <script>
+    fullname.addEventListener('keydown', e => { window.lastKeyTrusted = e.isTrusted; });
+    console.warn('page loaded');
+  </script>
+</body>
+</html>

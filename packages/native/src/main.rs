@@ -7,6 +7,8 @@ mod model;
 mod theme;
 mod tree;
 mod ui;
+#[cfg(all(feature = "snapshot", target_os = "macos"))]
+mod webview_spike;
 
 use std::borrow::Cow;
 
@@ -57,6 +59,10 @@ mod snapshot {
     use gpui_kit::*;
 
     pub fn schedule(window: AnyWindowHandle, view: Entity<crate::app::CodibyApp>, cx: &mut App) {
+        #[cfg(target_os = "macos")]
+        if std::env::var("CODIBY_WEBVIEW_SPIKE").is_ok() {
+            return crate::webview_spike::run(window, cx);
+        }
         if std::env::var("CODIBY_BENCH_OPEN_ALL").is_ok() {
             return bench_open_all(view, cx);
         }

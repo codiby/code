@@ -23,3 +23,7 @@ ureq = { version = "3", default-features = false, features = ["json"] }
 [features]
 # Debug aid: `CODIBY_SNAPSHOT=out.png` renders the window offscreen and exits.
 snapshot = ["dep:gpui-pre", "gpui-pre/test-support", "dep:gpui-pre-platform", "gpui-pre-platform/test-support", "dep:image"]
+
+[target.'cfg(target_os = "macos")'.dependencies]
+codiby-webview = { path = "../webview" }
+raw-window-handle = "0.6"

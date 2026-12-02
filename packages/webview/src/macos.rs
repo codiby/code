@@ -1,0 +1,603 @@
+//! macOS backend: a `WKWebView` added as a subview of the host's `NSView`.
+#![allow(unused_unsafe)]
+
+use std::cell::RefCell;
+use std::ffi::c_void;
+use std::future::Future;
+use std::ptr::NonNull;
+use std::rc::Rc;
+
+use block2::{DynBlock, RcBlock};
+use futures_channel::oneshot;
+use objc2::rc::Retained;
+use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
+use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2_app_kit::{
+    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
+};
+use objc2_core_foundation::{CGPoint, CGRect, CGSize};
+use objc2_foundation::{
+    NSDictionary, NSError, NSHTTPURLResponse, NSProcessInfo, NSString, NSURL, NSURLRequest, NSURLResponse, ns_string,
+};
+use objc2_web_kit::{
+    WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKUserContentController,
+    WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+};
+use serde_json::Value;
+
+use crate::{ConsoleMessage, Dialog, DialogKind, Error, INJECT_JS, NetworkRequest, Rect, Result};
+
+enum Reply {
+    Alert(RcBlock<dyn Fn()>),
+    Confirm(RcBlock<dyn Fn(Bool)>),
+    Prompt(RcBlock<dyn Fn(*mut NSString)>),
+}
+
+#[derive(Default)]
+struct Shared {
+    console: RefCell<Vec<ConsoleMessage>>,
+    network: RefCell<Vec<NetworkRequest>>,
+    dialog: RefCell<Option<(Dialog, Reply)>>,
+}
+
+impl Shared {
+    /// A Resource Timing entry. The load delegate reports the start of every
+    /// network load before the entry (which lands at `responseEnd`), so a
+    /// matching delegate row means "already seen"; no row means the response
+    /// came from the HTTP cache without touching the network.
+    fn merge_resource_timing(&self, v: &Value) {
+        let Some(url) = v.get("url").and_then(Value::as_str) else { return };
+        let mut net = self.network.borrow_mut();
+        if let Some(r) = net.iter_mut().rev().find(|r| r.url == url && !r.timing_seen) {
+            r.timing_seen = true;
+            return;
+        }
+        let initiator = v.get("initiator").and_then(Value::as_str).unwrap_or("other");
+        let resource_type = match initiator {
+            "navigation" => "Document",
+            "fetch" => "Fetch",
+            "xmlhttprequest" => "XMLHTTPRequest",
+            "script" => "Script",
+            "link" | "css" => "Stylesheet",
+            "img" | "image" => "Image",
+            "video" | "audio" => "Media",
+            "beacon" => "Beacon",
+            _ => "Other",
+        };
+        let id = u64::MAX - net.len() as u64;
+        net.push(NetworkRequest {
+            id,
+            method: "GET".into(),
+            url: url.to_owned(),
+            resource_type: resource_type.into(),
+            status: v.get("status").and_then(Value::as_i64),
+            // No network load preceded it, so the HTTP cache answered. WebKit
+            // exposes neither `responseStatus` nor `transferSize` here.
+            from_cache: true,
+            finished: true,
+            timing_seen: true,
+            ..Default::default()
+        });
+    }
+
+    fn with_request(&self, id: u64, f: impl FnOnce(&mut NetworkRequest)) {
+        let mut net = self.network.borrow_mut();
+        if let Some(r) = net.iter_mut().rev().find(|r| r.id == id) {
+            f(r);
+        }
+    }
+}
+
+/// `_WKResourceLoadInfoResourceType`, in declaration order (WebKit's
+/// `_WKResourceLoadInfo.h`).
+fn resource_type(v: isize) -> &'static str {
+    match v {
+        0 => "ApplicationManifest",
+        1 => "Beacon",
+        2 => "CSPReport",
+        3 => "Document",
+        4 => "Image",
+        5 => "Fetch",
+        6 => "Font",
+        7 => "Media",
+        8 => "Object",
+        9 => "Ping",
+        10 => "Script",
+        11 => "Stylesheet",
+        12 => "XMLHTTPRequest",
+        13 => "XSLT",
+        _ => "Other",
+    }
+}
+
+fn ns(s: Option<Retained<NSString>>) -> Option<String> {
+    s.map(|s| s.to_string())
+}
+
+define_class!(
+    // One object plays every delegate role: script messages, UI (dialogs) and
+    // the private resource-load delegate.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CodibyWebViewHandler"]
+    #[ivars = Rc<Shared>]
+    struct Handler;
+
+    unsafe impl NSObjectProtocol for Handler {}
+
+    unsafe impl WKScriptMessageHandler for Handler {
+        #[unsafe(method(userContentController:didReceiveScriptMessage:))]
+        fn did_receive(&self, _c: &WKUserContentController, message: &WKScriptMessage) {
+            let body = unsafe { message.body() };
+            let Ok(text) = body.downcast::<NSString>() else { return };
+            let Ok(v) = serde_json::from_str::<Value>(&text.to_string()) else { return };
+            match v.get("kind").and_then(Value::as_str) {
+                Some("console") => {
+                    if let Ok(m) = serde_json::from_value::<ConsoleMessage>(v) {
+                        self.ivars().console.borrow_mut().push(m);
+                    }
+                }
+                Some("resource") => self.ivars().merge_resource_timing(&v),
+                _ => {}
+            }
+        }
+    }
+
+    unsafe impl WKUIDelegate for Handler {
+        #[unsafe(method(webView:runJavaScriptAlertPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn alert(&self, _wv: &WKWebView, message: &NSString, _f: &WKFrameInfo, done: &DynBlock<dyn Fn()>) {
+            let d = Dialog { kind: DialogKind::Alert, message: message.to_string(), default_text: None };
+            self.park(d, Reply::Alert(done.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptConfirmPanelWithMessage:initiatedByFrame:completionHandler:))]
+        fn confirm(&self, _wv: &WKWebView, message: &NSString, _f: &WKFrameInfo, done: &DynBlock<dyn Fn(Bool)>) {
+            let d = Dialog { kind: DialogKind::Confirm, message: message.to_string(), default_text: None };
+            self.park(d, Reply::Confirm(done.copy()));
+        }
+
+        #[unsafe(method(webView:runJavaScriptTextInputPanelWithPrompt:defaultText:initiatedByFrame:completionHandler:))]
+        fn prompt(
+            &self,
+            _wv: &WKWebView,
+            prompt: &NSString,
+            default_text: Option<&NSString>,
+            _f: &WKFrameInfo,
+            done: &DynBlock<dyn Fn(*mut NSString)>,
+        ) {
+            let d = Dialog {
+                kind: DialogKind::Prompt,
+                message: prompt.to_string(),
+                default_text: default_text.map(|s| s.to_string()),
+            };
+            self.park(d, Reply::Prompt(done.copy()));
+        }
+    }
+
+    // `_WKResourceLoadDelegate` (WebKit SPI): every request the page makes,
+    // the document included.
+    impl Handler {
+        #[unsafe(method(webView:resourceLoad:didSendRequest:))]
+        fn net_send(&self, _wv: &AnyObject, load: &AnyObject, request: &NSURLRequest) {
+            let id: u64 = unsafe { msg_send![load, resourceLoadID] };
+            let kind: isize = unsafe { msg_send![load, resourceType] };
+            let cached: Bool = unsafe { msg_send![load, loadedFromCache] };
+            let url = unsafe { request.URL() }.and_then(|u| ns(unsafe { u.absoluteString() })).unwrap_or_default();
+            let method = ns(unsafe { request.HTTPMethod() }).unwrap_or_else(|| "GET".into());
+            self.ivars().network.borrow_mut().push(NetworkRequest {
+                id,
+                method,
+                url,
+                resource_type: resource_type(kind).into(),
+                from_cache: cached.as_bool(),
+                ..Default::default()
+            });
+        }
+
+        #[unsafe(method(webView:resourceLoad:didReceiveResponse:))]
+        fn net_response(&self, _wv: &AnyObject, load: &AnyObject, response: &NSURLResponse) {
+            let id: u64 = unsafe { msg_send![load, resourceLoadID] };
+            let (status, mime) = response_info(response);
+            self.ivars().with_request(id, |r| {
+                r.status = status;
+                r.mime_type = mime;
+            });
+        }
+
+        #[unsafe(method(webView:resourceLoad:didCompleteWithError:response:))]
+        fn net_complete(&self, _wv: &AnyObject, load: &AnyObject, error: Option<&NSError>, response: Option<&NSURLResponse>) {
+            let id: u64 = unsafe { msg_send![load, resourceLoadID] };
+            let info = response.map(response_info);
+            let err = error.map(|e| e.localizedDescription().to_string());
+            self.ivars().with_request(id, |r| {
+                if let Some((status, mime)) = info {
+                    r.status = r.status.or(status);
+                    r.mime_type = r.mime_type.take().or(mime);
+                }
+                r.error = err;
+                r.finished = true;
+            });
+        }
+    }
+);
+
+fn response_info(response: &NSURLResponse) -> (Option<i64>, Option<String>) {
+    let mime = ns(unsafe { response.MIMEType() });
+    let status = response
+        .downcast_ref::<NSHTTPURLResponse>()
+        .map(|h| unsafe { h.statusCode() } as i64);
+    (status, mime)
+}
+
+impl Handler {
+    fn new(mtm: MainThreadMarker, shared: Rc<Shared>) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(shared);
+        unsafe { msg_send![super(this), init] }
+    }
+
+    fn park(&self, dialog: Dialog, reply: Reply) {
+        // A dialog nobody answered yet is dismissed before the next replaces it.
+        if let Some((_, old)) = self.ivars().dialog.borrow_mut().replace((dialog, reply)) {
+            answer(old, false, None);
+        }
+    }
+}
+
+fn answer(reply: Reply, accept: bool, text: Option<&str>) {
+    match reply {
+        Reply::Alert(b) => b.call(()),
+        Reply::Confirm(b) => b.call((Bool::new(accept),)),
+        Reply::Prompt(b) => {
+            if accept {
+                let s = NSString::from_str(text.unwrap_or(""));
+                b.call((Retained::as_ptr(&s) as *mut NSString,));
+            } else {
+                b.call((std::ptr::null_mut(),));
+            }
+        }
+    }
+}
+
+/// How native input reaches the page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InputRoute {
+    /// Straight to the web view's responder methods.
+    View,
+    /// Through `-[NSWindow sendEvent:]`, hit-tested like a real click.
+    Window,
+}
+
+pub struct WebView {
+    view: Retained<WKWebView>,
+    handler: Retained<Handler>,
+    shared: Rc<Shared>,
+    mtm: MainThreadMarker,
+    pub input_route: InputRoute,
+    /// Whether `_setResourceLoadDelegate:` exists on this WebKit.
+    pub network_supported: bool,
+}
+
+impl WebView {
+    /// Creates the web view as a subview of `parent`.
+    ///
+    /// # Safety
+    /// `parent` must be a live `NSView*`, and this must run on the main thread.
+    pub unsafe fn new(parent: NonNull<c_void>, frame: Rect) -> Result<Self> {
+        let mtm = MainThreadMarker::new().ok_or_else(|| Error("WebView must be created on the main thread".into()))?;
+        let parent: &NSView = unsafe { parent.cast::<NSView>().as_ref() };
+        let shared = Rc::new(Shared::default());
+        let handler = Handler::new(mtm, shared.clone());
+        let config = unsafe { WKWebViewConfiguration::new(mtm) };
+        let ucc = unsafe { config.userContentController() };
+        let script = unsafe {
+            WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
+                WKUserScript::alloc(mtm),
+                &NSString::from_str(INJECT_JS),
+                WKUserScriptInjectionTime::AtDocumentStart,
+                false,
+            )
+        };
+        unsafe {
+            ucc.addUserScript(&script);
+            ucc.addScriptMessageHandler_name(ProtocolObject::from_ref(&*handler), ns_string!("cb"));
+        }
+        let view = unsafe {
+            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), to_ns_rect(parent, frame), &config)
+        };
+        unsafe {
+            view.setUIDelegate(Some(ProtocolObject::from_ref(&*handler)));
+            view.setInspectable(true);
+        }
+        let network_supported = view.respondsToSelector(sel!(_setResourceLoadDelegate:));
+        if network_supported {
+            let _: () = unsafe { msg_send![&*view, _setResourceLoadDelegate: &*handler] };
+        }
+        parent.addSubview(&view);
+        Ok(Self { view, handler, shared, mtm, input_route: InputRoute::View, network_supported })
+    }
+
+    pub fn set_frame(&self, frame: Rect) {
+        if let Some(parent) = unsafe { self.view.superview() } {
+            self.view.setFrame(to_ns_rect(&parent, frame));
+        }
+    }
+
+    pub fn set_visible(&self, visible: bool) {
+        self.view.setHidden(!visible);
+    }
+
+    pub fn navigate(&self, url: &str) -> Result<()> {
+        let u = NSURL::URLWithString(&NSString::from_str(url)).ok_or_else(|| Error(format!("bad url: {url}")))?;
+        let req = NSURLRequest::requestWithURL(&u);
+        unsafe { self.view.loadRequest(&req) };
+        Ok(())
+    }
+
+    pub fn url(&self) -> Option<String> {
+        unsafe { self.view.URL() }.and_then(|u| ns(u.absoluteString()))
+    }
+
+    pub fn title(&self) -> Option<String> {
+        ns(unsafe { self.view.title() })
+    }
+
+    pub fn is_loading(&self) -> bool {
+        unsafe { self.view.isLoading() }
+    }
+
+    pub fn go_back(&self) {
+        unsafe { self.view.goBack() };
+    }
+
+    pub fn reload(&self) {
+        unsafe { self.view.reload() };
+    }
+
+    /// Runs `body` as the body of an async function in the page and returns
+    /// what it returns, through JSON.
+    pub fn evaluate(&self, body: &str) -> impl Future<Output = Result<Value>> + 'static {
+        let (tx, rx) = oneshot::channel::<Result<Value>>();
+        let tx = RefCell::new(Some(tx));
+        let js = format!("return JSON.stringify((await (async () => {{\n{body}\n}})()) ?? null);");
+        let block = RcBlock::new(move |res: *mut AnyObject, err: *mut NSError| {
+            let out = if let Some(err) = unsafe { err.as_ref() } {
+                Err(Error(js_error(err)))
+            } else if let Some(obj) = unsafe { res.as_ref() } {
+                match obj.downcast_ref::<NSString>() {
+                    Some(s) => serde_json::from_str(&s.to_string()).map_err(|e| Error(e.to_string())),
+                    None => Ok(Value::Null),
+                }
+            } else {
+                Ok(Value::Null)
+            };
+            if let Some(tx) = tx.borrow_mut().take() {
+                let _ = tx.send(out);
+            }
+        });
+        unsafe {
+            self.view.callAsyncJavaScript_arguments_inFrame_inContentWorld_completionHandler(
+                &NSString::from_str(&js),
+                None,
+                None,
+                &WKContentWorld::pageWorld(self.mtm),
+                Some(&block),
+            );
+        }
+        async move { rx.await.unwrap_or_else(|_| Err(Error("evaluation dropped".into()))) }
+    }
+
+    /// The page as an ARIA tree, each actionable node tagged `[ref=eN]`.
+    pub fn snapshot(&self) -> impl Future<Output = Result<String>> + 'static {
+        let f = self.evaluate("return window.__cb.snapshot();");
+        async move { Ok(f.await?.as_str().unwrap_or_default().to_owned()) }
+    }
+
+    /// Clicks the element behind `r` with a native mouse down/up pair.
+    pub async fn click(&self, r: &str) -> Result<()> {
+        let p = self.evaluate(&format!("return window.__cb.point({});", Value::from(r))).await?;
+        let (x, y) = (p["x"].as_f64().unwrap_or(0.), p["y"].as_f64().unwrap_or(0.));
+        self.click_at(x, y)
+    }
+
+    /// Clicks at `(x, y)` in the page's viewport (CSS px = points at zoom 1).
+    pub fn click_at(&self, x: f64, y: f64) -> Result<()> {
+        let (down, up) = (self.mouse_event(NSEventType::LeftMouseDown, x, y)?, self.mouse_event(NSEventType::LeftMouseUp, x, y)?);
+        self.deliver(&down);
+        self.deliver(&up);
+        Ok(())
+    }
+
+    /// Types `text` into the focused element, one native key event per character.
+    pub fn type_text(&self, text: &str) -> Result<()> {
+        self.focus_view();
+        for ch in text.chars() {
+            let s = ch.to_string();
+            self.key(&s, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Presses a named key (see [`crate::KEYS`]) or a single character.
+    pub fn press_key(&self, name: &str) -> Result<()> {
+        self.focus_view();
+        let (chars, code): (&str, u16) = match name {
+            "Enter" => ("\r", 36),
+            "Tab" => ("\t", 48),
+            "Backspace" => ("\u{7f}", 51),
+            "Delete" => ("\u{f728}", 117),
+            "Escape" => ("\u{1b}", 53),
+            "ArrowLeft" => ("\u{f702}", 123),
+            "ArrowRight" => ("\u{f703}", 124),
+            "ArrowDown" => ("\u{f701}", 125),
+            "ArrowUp" => ("\u{f700}", 126),
+            "Home" => ("\u{f729}", 115),
+            "End" => ("\u{f72b}", 119),
+            "PageUp" => ("\u{f72c}", 116),
+            "PageDown" => ("\u{f72d}", 121),
+            "Space" => (" ", 49),
+            other if other.chars().count() == 1 => (other, 0),
+            other => return Err(Error(format!("unknown key: {other}"))),
+        };
+        self.key(chars, code)
+    }
+
+    pub fn console_messages(&self) -> Vec<ConsoleMessage> {
+        self.shared.console.borrow().clone()
+    }
+
+    pub fn network_requests(&self) -> Vec<NetworkRequest> {
+        self.shared.network.borrow().clone()
+    }
+
+    pub fn pending_dialog(&self) -> Option<Dialog> {
+        self.shared.dialog.borrow().as_ref().map(|(d, _)| d.clone())
+    }
+
+    /// Accepts or dismisses the open dialog; `text` answers a prompt.
+    pub fn handle_dialog(&self, accept: bool, text: Option<&str>) -> Result<Dialog> {
+        let (d, reply) = self.shared.dialog.borrow_mut().take().ok_or_else(|| Error("no dialog is open".into()))?;
+        answer(reply, accept, text);
+        Ok(d)
+    }
+
+    /// PNG of the visible page.
+    pub fn screenshot(&self) -> impl Future<Output = Result<Vec<u8>>> + 'static {
+        let (tx, rx) = oneshot::channel::<Result<Vec<u8>>>();
+        let tx = RefCell::new(Some(tx));
+        let block = RcBlock::new(move |img: *mut NSImage, err: *mut NSError| {
+            let out = match (unsafe { img.as_ref() }, unsafe { err.as_ref() }) {
+                (Some(img), _) => png_of(img),
+                (None, Some(e)) => Err(Error(e.localizedDescription().to_string())),
+                _ => Err(Error("no image".into())),
+            };
+            if let Some(tx) = tx.borrow_mut().take() {
+                let _ = tx.send(out);
+            }
+        });
+        unsafe { self.view.takeSnapshotWithConfiguration_completionHandler(None, &block) };
+        async move { rx.await.unwrap_or_else(|_| Err(Error("snapshot dropped".into()))) }
+    }
+
+    // ── Native input ───────────────────────────────────────────────────────
+
+    fn window_point(&self, x: f64, y: f64) -> CGPoint {
+        let local = if self.view.isFlipped() {
+            CGPoint::new(x, y)
+        } else {
+            CGPoint::new(x, self.view.bounds().size.height - y)
+        };
+        self.view.convertPoint_toView(local, None)
+    }
+
+    fn mouse_event(&self, kind: NSEventType, x: f64, y: f64) -> Result<Retained<NSEvent>> {
+        let window = self.view.window().ok_or_else(|| Error("web view is not in a window".into()))?;
+        let loc = self.window_point(x, y);
+        let pressure = if kind == NSEventType::LeftMouseDown { 1.0 } else { 0.0 };
+        unsafe {
+            NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                loc,
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                pressure,
+            )
+        }
+        .ok_or_else(|| Error("could not build mouse event".into()))
+    }
+
+    fn key(&self, chars: &str, code: u16) -> Result<()> {
+        let window = self.view.window().ok_or_else(|| Error("web view is not in a window".into()))?;
+        let s = NSString::from_str(chars);
+        for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
+            let ev = unsafe {
+                NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    kind,
+                    CGPoint::ZERO,
+                    NSEventModifierFlags::empty(),
+                    NSProcessInfo::processInfo().systemUptime(),
+                    window.windowNumber(),
+                    None,
+                    &s,
+                    &s,
+                    false,
+                    code,
+                )
+            }
+            .ok_or_else(|| Error("could not build key event".into()))?;
+            self.deliver(&ev);
+        }
+        Ok(())
+    }
+
+    fn focus_view(&self) {
+        if let Some(w) = self.view.window() {
+            w.makeFirstResponder(Some(&self.view));
+        }
+    }
+
+    fn deliver(&self, ev: &NSEvent) {
+        match self.input_route {
+            InputRoute::Window => {
+                if let Some(w) = self.view.window() {
+                    w.sendEvent(ev);
+                }
+            }
+            InputRoute::View => unsafe {
+                match ev.r#type() {
+                    NSEventType::LeftMouseDown => self.view.mouseDown(ev),
+                    NSEventType::LeftMouseUp => self.view.mouseUp(ev),
+                    NSEventType::KeyDown => self.view.keyDown(ev),
+                    NSEventType::KeyUp => self.view.keyUp(ev),
+                    _ => {}
+                }
+            },
+        }
+    }
+}
+
+impl Drop for WebView {
+    fn drop(&mut self) {
+        unsafe {
+            if let Some((_, reply)) = self.shared.dialog.borrow_mut().take() {
+                answer(reply, false, None);
+            }
+            self.view.configuration().userContentController().removeScriptMessageHandlerForName(ns_string!("cb"));
+            self.view.setUIDelegate(None);
+            if self.network_supported {
+                let nil: *const AnyObject = std::ptr::null();
+                let _: () = msg_send![&*self.view, _setResourceLoadDelegate: nil];
+            }
+            self.view.removeFromSuperview();
+        }
+        let _ = &self.handler;
+    }
+}
+
+fn to_ns_rect(parent: &NSView, r: Rect) -> CGRect {
+    let y = if parent.isFlipped() { r.y } else { parent.bounds().size.height - r.y - r.height };
+    CGRect::new(CGPoint::new(r.x, y), CGSize::new(r.width.max(0.), r.height.max(0.)))
+}
+
+/// WebKit reports script errors with a generic description; the message is
+/// in `userInfo["WKJavaScriptExceptionMessage"]`.
+fn js_error(err: &NSError) -> String {
+    let info = err.userInfo();
+    let msg = info
+        .objectForKey(ns_string!("WKJavaScriptExceptionMessage"))
+        .and_then(|v| v.downcast::<NSString>().ok())
+        .map(|s| s.to_string());
+    msg.unwrap_or_else(|| err.localizedDescription().to_string())
+}
+
+fn png_of(img: &NSImage) -> Result<Vec<u8>> {
+    let tiff = img.TIFFRepresentation().ok_or_else(|| Error("no TIFF data".into()))?;
+    let rep = NSBitmapImageRep::imageRepWithData(&tiff).ok_or_else(|| Error("no bitmap".into()))?;
+    let props = NSDictionary::new();
+    let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
+        .ok_or_else(|| Error("PNG encoding failed".into()))?;
+    Ok(png.to_vec())
+}
