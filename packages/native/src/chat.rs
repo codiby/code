@@ -306,3 +306,26 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>)
     }
     body
 }
+
+/// Hooks the perf harness (`perf.rs`) drives the thread through.
+#[cfg(feature = "snapshot")]
+impl CodibyApp {
+    pub(crate) fn chat_loaded(&mut self, _id: &str) {}
+    pub(crate) fn chat_prepended(&mut self, _id: &str, _n: usize) {}
+    pub(crate) fn perf_scroll_top(&mut self) {
+        self.chat_scroll.set_offset(point(px(0.), px(0.)));
+    }
+    pub(crate) fn perf_scroll_bottom(&mut self) {
+        self.chat_scroll.scroll_to_bottom();
+    }
+    pub(crate) fn perf_scroll_height(&self) -> f32 {
+        f32::from(self.chat_scroll.max_offset().y)
+    }
+    /// Scrolls down by `dy`; true once at the bottom.
+    pub(crate) fn perf_scroll_by(&mut self, dy: f32) -> bool {
+        let max = f32::from(self.chat_scroll.max_offset().y);
+        let y = (-f32::from(self.chat_scroll.offset().y) + dy).min(max);
+        self.chat_scroll.set_offset(point(px(0.), px(-y)));
+        y >= max - 0.5
+    }
+}

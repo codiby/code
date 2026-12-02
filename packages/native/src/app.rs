@@ -401,6 +401,8 @@ impl CodibyApp {
 
 impl Render for CodibyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(feature = "snapshot")]
+        let _timer = crate::perf::RenderTimer::start();
         #[cfg(target_os = "macos")]
         self.sync_browser_visibility();
         let palette = self.render_palette(cx);

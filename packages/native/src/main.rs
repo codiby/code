@@ -30,6 +30,8 @@ mod views;
 mod webview_spike;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod browser_selftest;
+#[cfg(feature = "snapshot")]
+mod perf;
 
 use std::borrow::Cow;
 
@@ -97,6 +99,12 @@ mod snapshot {
         #[cfg(target_os = "macos")]
         if std::env::var("CODIBY_BROWSER_SELFTEST").is_ok() {
             return crate::browser_selftest::run(view, Some(window), cx);
+        }
+        if let Ok(target) = std::env::var("CODIBY_PERF") {
+            if std::env::var("CODIBY_THEME").as_deref() == Ok("light") {
+                view.update(cx, |v, cx| v.apply_theme(true, cx));
+            }
+            return crate::perf::run(view, window, target, cx);
         }
         if std::env::var("CODIBY_BENCH_OPEN_ALL").is_ok() {
             return bench_open_all(view, cx);
