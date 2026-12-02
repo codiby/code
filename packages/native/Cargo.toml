@@ -9,7 +9,7 @@ name = "codiby"
 path = "src/main.rs"
 
 [dependencies]
-gpui-kit = "0.12"
+gpui-kit = { version = "0.12", features = ["syntect"] }
 anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
