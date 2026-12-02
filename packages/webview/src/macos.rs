@@ -336,6 +336,20 @@ impl WebView {
         Ok(Self { view, handler, shared, mtm, input_route: InputRoute::View, network_supported })
     }
 
+    /// [`WebView::new`] as a future, for parity with the Windows backend
+    /// (where startup is asynchronous). Ready at once here.
+    ///
+    /// # Safety
+    /// As for [`WebView::new`].
+    pub unsafe fn create_async(parent: NonNull<c_void>, frame: Rect) -> impl Future<Output = Result<Self>> + 'static {
+        std::future::ready(unsafe { Self::new(parent, frame) })
+    }
+
+    /// Resolves when the view can take calls: at once on macOS.
+    pub fn ready(&self) -> impl Future<Output = Result<()>> + 'static {
+        std::future::ready(Ok(()))
+    }
+
     pub fn set_frame(&self, frame: Rect) {
         if let Some(parent) = unsafe { self.view.superview() } {
             self.view.setFrame(to_ns_rect(&parent, frame));
