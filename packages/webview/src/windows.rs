@@ -43,6 +43,7 @@ use webview2_com::{
 };
 
 use crate::cdp::{self, Command, NetworkLog};
+use crate::{Modifiers, MouseButton};
 use crate::{ConsoleMessage, Dialog, DialogKind, Error, INJECT_JS, NetworkRequest, Rect, Result};
 
 /// CDP events this backend listens to.
@@ -275,6 +276,16 @@ impl WebView {
     /// thread, which must pump messages. COM is initialised on this thread
     /// as single-threaded (STA) if it is not already; an MTA thread fails.
     pub unsafe fn new(parent: NonNull<c_void>, frame: Rect) -> Result<Self> {
+        unsafe { Self::with_jar(parent, frame, None) }
+    }
+
+    /// [`WebView::new`] with its own cookie jar: each named jar gets its own
+    /// user data folder (`<profile>\\jars\\<name>`), so cookies and storage
+    /// stay apart, as `WKWebsiteDataStore(forIdentifier:)` does on macOS.
+    ///
+    /// # Safety
+    /// As for [`WebView::new`].
+    pub unsafe fn with_jar(parent: NonNull<c_void>, frame: Rect, jar: Option<&str>) -> Result<Self> {
         let hr = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED) };
         if hr == RPC_E_CHANGED_MODE {
             return Err(Error("WebView2 needs an STA thread; this one is multithreaded".into()));
@@ -303,7 +314,12 @@ impl WebView {
             }
             Ok(())
         }));
-        let data_dir = data_dir().map(HSTRING::from);
+        let data_dir = data_dir()
+            .map(|base| match jar.filter(|j| !j.is_empty()) {
+                Some(j) => format!("{base}\\jars\\{}", sanitize_jar(j)),
+                None => base,
+            })
+            .map(HSTRING::from);
         let data_ptr = data_dir.as_ref().map_or(PCWSTR::null(), |s| PCWSTR(s.as_ptr()));
         unsafe {
             CreateCoreWebView2EnvironmentWithOptions(
@@ -387,6 +403,26 @@ impl WebView {
         });
     }
 
+    pub fn go_forward(&self) {
+        self.shared.run(|core| {
+            if let Ok(core) = core {
+                let _ = unsafe { core.webview.GoForward() };
+            }
+        });
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        let Some(core) = self.shared.core() else { return false };
+        let mut b = ::windows::core::BOOL::default();
+        unsafe { core.webview.CanGoBack(&mut b) }.is_ok() && b.as_bool()
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        let Some(core) = self.shared.core() else { return false };
+        let mut b = ::windows::core::BOOL::default();
+        unsafe { core.webview.CanGoForward(&mut b) }.is_ok() && b.as_bool()
+    }
+
     pub fn reload(&self) {
         self.shared.run(|core| {
             if let Ok(core) = core {
@@ -439,9 +475,36 @@ impl WebView {
 
     /// Clicks the element behind `r` with a trusted CDP mouse press/release.
     pub async fn click(&self, r: &str) -> Result<()> {
+        self.click_with(r, MouseButton::Left, false).await
+    }
+
+    /// Clicks with any button; `double` adds a second press with click count 2.
+    pub async fn click_with(&self, r: &str, button: MouseButton, double: bool) -> Result<()> {
+        let (x, y) = self.point_of(r).await?;
+        self.input(cdp::click_commands_with(x, y, button, double), false).await
+    }
+
+    /// Moves the pointer over the element behind `r`.
+    pub async fn hover(&self, r: &str) -> Result<()> {
+        let (x, y) = self.point_of(r).await?;
+        self.input(vec![cdp::move_command(x, y)], false).await
+    }
+
+    /// Focuses the element behind `r` without clicking it.
+    pub async fn focus(&self, r: &str) -> Result<()> {
+        self.input(Vec::new(), true).await?;
+        self.evaluate(&format!("window.__cb.el({}).focus(); return true;", Value::from(r))).await.map(|_| ())
+    }
+
+    async fn point_of(&self, r: &str) -> Result<(f64, f64)> {
         let p = self.evaluate(&format!("return window.__cb.point({});", Value::from(r))).await?;
-        let (x, y) = (p["x"].as_f64().unwrap_or(0.), p["y"].as_f64().unwrap_or(0.));
-        self.input(cdp::click_commands(x, y), false).await
+        Ok((p["x"].as_f64().unwrap_or(0.), p["y"].as_f64().unwrap_or(0.)))
+    }
+
+    /// [`WebView::click_at`] with any button, optionally a double click.
+    pub fn click_at_with(&self, x: f64, y: f64, button: MouseButton, double: bool) -> Result<()> {
+        drop(self.input(cdp::click_commands_with(x, y, button, double), false));
+        Ok(())
     }
 
     /// Clicks at `(x, y)` in the page's viewport (CSS px). The events are
@@ -461,7 +524,12 @@ impl WebView {
 
     /// Presses a named key (see [`crate::KEYS`]) or a single character.
     pub fn press_key(&self, name: &str) -> Result<()> {
-        let cmds = cdp::key_commands(name)?;
+        self.press_key_with(name, Modifiers::default())
+    }
+
+    /// Presses a key with modifiers held, e.g. from [`crate::parse_key_combo`].
+    pub fn press_key_with(&self, name: &str, mods: Modifiers) -> Result<()> {
+        let cmds = cdp::key_commands_with(name, mods)?;
         drop(self.input(cmds, true));
         Ok(())
     }
@@ -543,6 +611,11 @@ impl Drop for WebView {
             let _ = unsafe { core.controller.Close() };
         }
     }
+}
+
+/// A jar name made safe as one path component.
+fn sanitize_jar(name: &str) -> String {
+    name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect()
 }
 
 fn data_dir() -> Option<String> {

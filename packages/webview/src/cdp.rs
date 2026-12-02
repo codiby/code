@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::{ConsoleMessage, Error, NetworkRequest, Result};
+use crate::{ConsoleMessage, Error, Modifiers, MouseButton, NetworkRequest, Result, now_ms};
 
 /// A CDP command: method name and its params object.
 pub(crate) type Command = (&'static str, Value);
@@ -89,7 +89,7 @@ pub(crate) fn console_message(method: &str, params: &Value) -> Option<ConsoleMes
             };
             let args = params.get("args").and_then(Value::as_array).map(Vec::as_slice).unwrap_or(&[]);
             let text = args.iter().map(remote_object_text).collect::<Vec<_>>().join(" ");
-            Some(ConsoleMessage { level: level.into(), text })
+            Some(ConsoleMessage { level: level.into(), text, url: None, line: None, ts: now_ms() })
         }
         "Runtime.exceptionThrown" => {
             let ex = params.get("exceptionDetails")?;
@@ -97,12 +97,11 @@ pub(crate) fn console_message(method: &str, params: &Value) -> Option<ConsoleMes
             if ex.get("text").and_then(Value::as_str).is_some_and(|t| t.contains("(in promise)")) {
                 text = format!("Unhandled rejection: {text}");
             }
-            if let Some(url) = ex.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) {
-                // CDP lines are 0-based; `ErrorEvent.lineno` is 1-based.
-                let line = ex.get("lineNumber").and_then(Value::as_i64).unwrap_or(0) + 1;
-                text = format!("{text} ({url}:{line})");
-            }
-            Some(ConsoleMessage { level: "error".into(), text })
+            let url = ex.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()).map(str::to_owned);
+            // CDP lines are 0-based; `ErrorEvent.lineno` is 1-based.
+            let line = url.as_ref().map(|_| ex.get("lineNumber").and_then(Value::as_u64).unwrap_or(0) as u32 + 1);
+            // `exception`, as the injected script on macOS reports page errors.
+            Some(ConsoleMessage { level: "exception".into(), text, url, line, ts: now_ms() })
         }
         _ => None,
     }
@@ -175,6 +174,7 @@ impl NetworkLog {
                         r.status = redirect.get("status").and_then(Value::as_i64);
                         r.mime_type = mime(redirect);
                         r.finished = true;
+                        r.end_ts = Some(now_ms());
                     });
                 }
                 self.next_id += 1;
@@ -189,6 +189,7 @@ impl NetworkLog {
                     method: s("method").unwrap_or_else(|| "GET".into()),
                     url,
                     resource_type: resource_type(p.get("type").and_then(Value::as_str).unwrap_or("Other")).into(),
+                    ts: now_ms(),
                     ..Default::default()
                 });
                 self.by_id.insert(rid.to_owned(), self.rows.len() - 1);
@@ -209,7 +210,10 @@ impl NetworkLog {
                     }
                 });
             }
-            "Network.loadingFinished" => self.with(rid, |r| r.finished = true),
+            "Network.loadingFinished" => self.with(rid, |r| {
+                r.finished = true;
+                r.end_ts = Some(now_ms());
+            }),
             "Network.loadingFailed" => {
                 let canceled = p.get("canceled").and_then(Value::as_bool) == Some(true);
                 let text = p.get("errorText").and_then(Value::as_str).unwrap_or("failed");
@@ -217,6 +221,7 @@ impl NetworkLog {
                 self.with(rid, |r| {
                     r.error = Some(err);
                     r.finished = true;
+                    r.end_ts = Some(now_ms());
                 });
             }
             _ => {}
@@ -249,14 +254,35 @@ pub(crate) fn resource_type(t: &str) -> &str {
 
 /// Move, press and release the left button at viewport CSS px `(x, y)`.
 pub(crate) fn click_commands(x: f64, y: f64) -> Vec<Command> {
-    let ev = |kind: &str, buttons: u8| {
-        json!({ "type": kind, "x": x, "y": y, "button": "left", "buttons": buttons, "clickCount": 1 })
+    click_commands_with(x, y, MouseButton::Left, false)
+}
+
+/// Any button; `double` adds a second press/release with `clickCount: 2`.
+pub(crate) fn click_commands_with(x: f64, y: f64, button: MouseButton, double: bool) -> Vec<Command> {
+    let (name, mask) = match button {
+        MouseButton::Left => ("left", 1),
+        MouseButton::Right => ("right", 2),
+        MouseButton::Middle => ("middle", 4),
     };
-    vec![
-        ("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y })),
-        ("Input.dispatchMouseEvent", ev("mousePressed", 1)),
-        ("Input.dispatchMouseEvent", ev("mouseReleased", 0)),
-    ]
+    let ev = |kind: &str, buttons: u8, count: u8| {
+        json!({ "type": kind, "x": x, "y": y, "button": name, "buttons": buttons, "clickCount": count })
+    };
+    let mut cmds = vec![move_command(x, y)];
+    for count in 1..=if double { 2 } else { 1 } {
+        cmds.push(("Input.dispatchMouseEvent", ev("mousePressed", mask, count)));
+        cmds.push(("Input.dispatchMouseEvent", ev("mouseReleased", 0, count)));
+    }
+    cmds
+}
+
+/// The pointer moving to `(x, y)`: hover.
+pub(crate) fn move_command(x: f64, y: f64) -> Command {
+    ("Input.dispatchMouseEvent", json!({ "type": "mouseMoved", "x": x, "y": y }))
+}
+
+/// CDP `modifiers` bit field.
+pub(crate) fn modifier_bits(m: Modifiers) -> u32 {
+    (m.alt as u32) | (m.control as u32) << 1 | (m.meta as u32) << 2 | (m.shift as u32) << 3
 }
 
 struct Key {
@@ -330,6 +356,36 @@ pub(crate) fn char_commands(ch: char) -> Vec<Command> {
         c if c.is_ascii_graphic() => key_pair(&s, "", 0, Some(&s), 0),
         _ => vec![("Input.insertText", json!({ "text": s }))],
     }
+}
+
+/// `press_key` with modifiers held. With Control, Alt or Meta down the key
+/// produces no text, as on a real keyboard, so `Control+a` selects instead of
+/// typing an `a`.
+pub(crate) fn key_commands_with(name: &str, mods: Modifiers) -> Result<Vec<Command>> {
+    let mut cmds = key_commands(name)?;
+    let bits = modifier_bits(mods);
+    if bits == 0 {
+        return Ok(cmds);
+    }
+    let chord = mods.control || mods.alt || mods.meta;
+    for (method, p) in &mut cmds {
+        if *method != "Input.dispatchKeyEvent" {
+            continue;
+        }
+        p["modifiers"] = (p["modifiers"].as_u64().unwrap_or(0) as u32 | bits).into();
+        if chord {
+            if let Some(o) = p.as_object_mut() {
+                o.remove("text");
+                o.remove("unmodifiedText");
+            }
+            if p["type"] == "keyDown" {
+                p["type"] = "rawKeyDown".into();
+            }
+        }
+    }
+    // `insertText` (non-ASCII) cannot carry modifiers; a chord on it is a no-op key.
+    cmds.retain(|(m, _)| !(chord && *m == "Input.insertText"));
+    Ok(cmds)
 }
 
 /// The events for `press_key`: a name from [`crate::KEYS`] or one character.
@@ -451,8 +507,9 @@ mod tests {
         let p = json!({ "exceptionDetails": { "text": "Uncaught", "url": "https://x.test/a.js", "lineNumber": 4,
             "exception": { "type": "object", "subtype": "error", "description": "TypeError: bad\n    at a.js:5" } } });
         let m = console_message("Runtime.exceptionThrown", &p).unwrap();
-        assert_eq!(m.level, "error");
-        assert_eq!(m.text, "TypeError: bad (https://x.test/a.js:5)");
+        assert_eq!(m.level, "exception");
+        assert_eq!(m.text, "TypeError: bad");
+        assert_eq!((m.url.as_deref(), m.line), (Some("https://x.test/a.js"), Some(5)));
         let p = json!({ "exceptionDetails": { "text": "Uncaught (in promise)",
             "exception": { "type": "string", "value": "nope" } } });
         assert_eq!(console_message("Runtime.exceptionThrown", &p).unwrap().text, "Unhandled rejection: nope");
@@ -515,6 +572,24 @@ mod tests {
         assert_eq!(resource_type("XHR"), "XMLHTTPRequest");
         assert_eq!(resource_type("Fetch"), "Fetch");
         assert_eq!(resource_type("Manifest"), "ApplicationManifest");
+    }
+
+    #[test]
+    fn double_right_click() {
+        let c = click_commands_with(1.0, 2.0, MouseButton::Right, true);
+        assert_eq!(c.len(), 5);
+        assert_eq!((c[3].1["button"].as_str(), c[3].1["clickCount"].as_i64(), c[3].1["buttons"].as_i64()), (Some("right"), Some(2), Some(2)));
+    }
+
+    #[test]
+    fn chords_drop_text() {
+        let (m, k) = crate::parse_key_combo("Control+a");
+        let c = key_commands_with(&k, m).unwrap();
+        assert_eq!(c[0].1["type"], "rawKeyDown");
+        assert_eq!(c[0].1["modifiers"], 2);
+        assert!(c[0].1.get("text").is_none());
+        let (m, k) = crate::parse_key_combo("Shift+Tab");
+        assert_eq!(key_commands_with(&k, m).unwrap()[0].1["modifiers"], 8);
     }
 
     #[test]
