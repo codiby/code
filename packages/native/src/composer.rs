@@ -90,7 +90,7 @@ impl CodibyApp {
                                 .text_size(px(12.))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme::zinc_400())
-                                .child(div().size(px(10.)).rounded(px(3.)).bg(rgb(0xd97757)))
+                                .child(div().size(px(10.)).rounded(px(3.)).bg(theme::rgb(0xd97757)))
                                 .child(capitalize(session.map(|s| s.provider.as_str()).unwrap_or("claude")))
                                 .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
                         )
@@ -109,7 +109,7 @@ impl CodibyApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(if send_active { rgb(0x6d4ee0) } else { theme::surface_light() })
+                            .bg(if send_active { theme::rgb(0x6d4ee0) } else { theme::surface_light() })
                             .cursor_pointer()
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 if streaming {

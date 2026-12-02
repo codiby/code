@@ -120,14 +120,14 @@ impl CodibyApp {
                 .into_any_element(),
             (Some(ed), None) => div()
                 .size_full()
-                .bg(rgb(0x1e1e1e))
+                .bg(theme::rgb(0x1e1e1e))
                 .font_family(theme::FONT_MONO)
                 .text_size(px(13.))
                 .child(Editor::new(ed).readonly(true).bordered(false).h_full())
                 .into_any_element(),
             (None, None) => div()
                 .size_full()
-                .bg(rgb(0x1e1e1e))
+                .bg(theme::rgb(0x1e1e1e))
                 .flex()
                 .items_center()
                 .justify_center()

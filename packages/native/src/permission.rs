@@ -11,12 +11,12 @@ use serde_json::{Value, json};
 use crate::app::CodibyApp;
 use crate::theme;
 
-// Tailwind v4 palette, as the web build renders it.
-fn green_400() -> Rgba { rgb(0x05df72) }
-fn red_400() -> Rgba { rgb(0xff6467) }
-fn amber_400() -> Rgba { rgb(0xffb900) }
-fn violet_400() -> Rgba { rgb(0xa684ff) }
-fn violet_300() -> Rgba { rgb(0xc4b4ff) }
+// Tailwind v4 accents; the light theme shifts them like global.css does.
+fn green_400() -> Rgba { theme::green_400() }
+fn red_400() -> Rgba { theme::red_400() }
+fn amber_400() -> Rgba { theme::amber_400() }
+fn violet_400() -> Rgba { theme::rgb(0xa684ff) }
+fn violet_300() -> Rgba { theme::rgb(0xc4b4ff) }
 
 /// A pending `PermissionRequest` plus the answers picked so far.
 #[derive(Clone, Debug)]
@@ -137,7 +137,7 @@ impl CodibyApp {
                 .rounded(px(4.))
                 .border_1()
                 .border_color(theme::border())
-                .bg(rgb(0x0d0d0d))
+                .bg(theme::rgb(0x0d0d0d))
                 .px(px(12.))
                 .py(px(8.))
                 .font_family(theme::FONT_MONO)

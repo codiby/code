@@ -137,7 +137,10 @@ impl CodibyApp {
                     .child(icon_button("history", IconName::RotateCcwClock, false))
                     .child(icon_button("running", IconName::LoaderCircle, false))
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
-                    .child(icon_button("theme", IconName::Sun, false))
+                    .child(
+                        icon_button("theme", if theme::is_light() { IconName::Moon } else { IconName::Sun }, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                    )
                     .child(icon_button("terminal", IconName::Terminal, false))
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
                     .child(icon_button("layout-tabs", IconName::PanelsTopLeft, true))

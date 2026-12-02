@@ -20,7 +20,7 @@ impl CodibyApp {
             .flex()
             .items_center()
             .justify_between()
-            .bg(rgb(0x131418))
+            .bg(theme::statusbar_bg())
             .border_t_1()
             .border_color(theme::border())
             .text_size(px(11.))

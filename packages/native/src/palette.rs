@@ -42,9 +42,9 @@ pub(crate) struct Palette {
 
 fn section_glyph(section: &str) -> (IconName, Rgba) {
     match section {
-        "Navigation" => (IconName::Compass, rgb(0x7c86ff)),
-        "Sessions" => (IconName::Layers, rgb(0xffb900)),
-        "Session" => (IconName::MessageSquare, rgb(0xffb900)),
+        "Navigation" => (IconName::Compass, theme::rgb(0x7c86ff)),
+        "Sessions" => (IconName::Layers, theme::rgb(0xffb900)),
+        "Session" => (IconName::MessageSquare, theme::rgb(0xffb900)),
         _ => (IconName::Command, theme::zinc_400()),
     }
 }
@@ -183,7 +183,7 @@ impl CodibyApp {
                     .text_color(if active { theme::zinc_100() } else { theme::zinc_300() })
                     .when(active, |d| {
                         d.bg(theme::surface_lighter()).child(
-                            div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.5)).rounded_full().bg(rgb(0x7c86ff)),
+                            div().absolute().left_0().top(px(6.)).bottom(px(6.)).w(px(2.5)).rounded_full().bg(theme::rgb(0x7c86ff)),
                         )
                     })
                     .hover(|s| s.bg(theme::surface_lighter()))
@@ -194,7 +194,7 @@ impl CodibyApp {
                             .size(px(24.))
                             .flex_none()
                             .rounded(px(6.))
-                            .bg(rgb(0x202023))
+                            .bg(theme::rgb(0x202023))
                             .border_1()
                             .border_color(theme::border())
                             .flex()
@@ -227,7 +227,7 @@ impl CodibyApp {
             .w(px(540.))
             .rounded(px(12.))
             .overflow_hidden()
-            .bg(rgb(0x1c1c1e))
+            .bg(theme::rgb(0x1c1c1e))
             .border_1()
             .border_color(theme::border_light())
             .shadow(vec![BoxShadow {
@@ -274,7 +274,7 @@ impl CodibyApp {
                     .gap(px(12.))
                     .border_t_1()
                     .border_color(theme::border())
-                    .bg(rgb(0x202023))
+                    .bg(theme::rgb(0x202023))
                     .text_size(px(10.5))
                     .text_color(theme::zinc_500())
                     .child(div().flex().items_center().gap(px(4.)).child(keycap("↑")).child(keycap("↓")).child("navigate"))

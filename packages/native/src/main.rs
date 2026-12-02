@@ -87,6 +87,10 @@ mod snapshot {
         if std::env::var("CODIBY_BENCH_OPEN_ALL").is_ok() {
             return bench_open_all(view, cx);
         }
+        // `CODIBY_THEME=light` renders the light theme.
+        if std::env::var("CODIBY_THEME").as_deref() == Ok("light") {
+            view.update(cx, |v, cx| v.apply_theme(true, cx));
+        }
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
         let session = std::env::var("CODIBY_SNAPSHOT_SESSION").ok();
         // `CODIBY_SNAPSHOT_NAV=<view>` opens a nav view before the shot.

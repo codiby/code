@@ -289,7 +289,7 @@ pub(crate) fn usage_meter(frac: f32) -> impl IntoElement {
                 .h(px(3.))
                 .rounded_full()
                 .bg(theme::surface_lighter())
-                .child(div().h_full().w(px(26. * frac)).rounded_full().bg(rgb(0x7c5cff))),
+                .child(div().h_full().w(px(26. * frac)).rounded_full().bg(theme::rgb(0x7c5cff))),
         )
         .child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child(format!("{}%", (frac * 100.) as i32)))
 }

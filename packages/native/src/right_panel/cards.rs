@@ -47,7 +47,7 @@ impl CodibyApp {
                     .px(px(4.))
                     .py(px(12.))
                     .border_b_1()
-                    .border_color(rgb(0x24252b))
+                    .border_color(theme::rgb(0x24252b))
                     .text_size(px(10.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme::zinc_400())
@@ -73,7 +73,7 @@ impl CodibyApp {
                     .items_center()
                     .justify_between()
                     .border_t_1()
-                    .border_color(rgb(0x22232a))
+                    .border_color(theme::rgb(0x22232a))
                     .p(px(12.))
                     .text_size(px(10.))
                     .text_color(theme::zinc_500())
@@ -84,11 +84,11 @@ impl CodibyApp {
                             .rounded(px(6.))
                             .px(px(10.))
                             .py(px(4.))
-                            .bg(rgba(0x8e51ff26))
-                            .text_color(rgb(0xc4b4ff))
+                            .bg(theme::rgba(0x8e51ff26))
+                            .text_color(theme::rgb(0xc4b4ff))
                             .when(!dirty, |d| d.opacity(0.4))
                             .when(dirty, |d| {
-                                d.cursor_pointer().hover(|s| s.bg(rgba(0x8e51ff40))).on_click(cx.listener(|this, _, _, cx| this.save_notes(cx)))
+                                d.cursor_pointer().hover(|s| s.bg(theme::rgba(0x8e51ff40))).on_click(cx.listener(|this, _, _, cx| this.save_notes(cx)))
                             })
                             .child("Save"),
                     ),
@@ -109,7 +109,7 @@ impl CodibyApp {
                         .font_family(theme::FONT_MONO)
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0x6b6e76))
+                        .text_color(theme::rgb(0x6b6e76))
                         .child(self.right.mcp.len().to_string()),
                 )
             });
@@ -128,7 +128,7 @@ impl CodibyApp {
                     .gap(px(9.))
                     .px(px(11.))
                     .py(px(5.))
-                    .hover(|s| s.bg(rgb(0x1f2025)))
+                    .hover(|s| s.bg(theme::rgb(0x1f2025)))
                     .child(
                         div().size(px(7.)).flex_none().rounded_full().bg(rgb(dot)).shadow(vec![BoxShadow {
                             color: Hsla::from(rgb(dot)),
@@ -149,7 +149,7 @@ impl CodibyApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(6.))
-                                    .child(div().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(rgb(0xc4c6cc)).child(s.name.clone()))
+                                    .child(div().truncate().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::rgb(0xc4c6cc)).child(s.name.clone()))
                                     .when(s.source == "project", |d| {
                                         d.child(div().text_size(px(9.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(MUTED_DIM)).child("· project"))
                                     }),
@@ -170,9 +170,9 @@ impl CodibyApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .map(|d| {
                                 if builtin {
-                                    d.text_color(rgb(0x2dd4bf)).border_color(rgba(0x2dd4bf33)).bg(rgba(0x2dd4bf12))
+                                    d.text_color(theme::rgb(0x2dd4bf)).border_color(theme::rgba(0x2dd4bf33)).bg(theme::rgba(0x2dd4bf12))
                                 } else {
-                                    d.text_color(rgb(0x9aa0a8)).border_color(rgb(0x1e1f24)).bg(rgb(0x191a1f))
+                                    d.text_color(theme::rgb(0x9aa0a8)).border_color(theme::rgb(0x1e1f24)).bg(theme::rgb(0x191a1f))
                                 }
                             })
                             .child(if builtin { "BUILT-IN".to_string() } else { s.kind.to_uppercase() }),

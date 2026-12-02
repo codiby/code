@@ -186,6 +186,10 @@ impl CodibyApp {
                     .unwrap_or_default();
                 self.default_permission_mode = p.get("defaultPermissionMode").and_then(Value::as_str).map(str::to_owned);
                 self.board.on_prefs(&p);
+                // `CODIBY_THEME` pins the theme (snapshots); otherwise follow the preference.
+                if let Some(t) = p.get("theme").and_then(Value::as_str).filter(|_| std::env::var_os("CODIBY_THEME").is_none()) {
+                    self.apply_theme(t == "light", cx);
+                }
                 self.prefs = Some(Prefs::parse(&p));
                 self.views_on_prefs(&p);
                 self.rebuild_sections();
@@ -286,6 +290,29 @@ impl CodibyApp {
         self.refresh_git_branch(cx);
         self.nav = NavView::Sessions;
         cx.notify();
+    }
+
+    /// Light or dark everywhere: our tokens and gpui-component's inputs.
+    pub(crate) fn apply_theme(&mut self, light: bool, cx: &mut Context<Self>) {
+        if light == theme::is_light() {
+            return;
+        }
+        theme::set_light(light);
+        let mode = if light { gpui_kit::component::ThemeMode::Light } else { gpui_kit::component::ThemeMode::Dark };
+        gpui_kit::component::Theme::change(mode, None, cx);
+        cx.refresh_windows();
+    }
+
+    /// The titlebar's sun/moon: flips the theme and saves it as the web does
+    /// (`prefs.theme`), so both apps follow.
+    pub(crate) fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let light = !theme::is_light();
+        self.apply_theme(light, cx);
+        let port = api::server_port();
+        let body = serde_json::json!({"theme": if light { "light" } else { "dark" }});
+        std::thread::spawn(move || {
+            let _ = api::send_json(port, "PUT", "/preferences", &body);
+        });
     }
 
     /// Looks up the active session's branch once per folder.

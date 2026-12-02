@@ -55,8 +55,8 @@ pub(crate) enum Row {
 
 /// `CardDivider`: a hairline that fades out at both ends.
 pub(crate) fn card_divider() -> Div {
-    let c = rgb(0x26272d);
-    let clear = rgba(0x26272d00);
+    let c = theme::rgb(0x26272d);
+    let clear = theme::rgba(0x26272d00);
     div()
         .h(px(1.))
         .mx(px(11.))
@@ -109,7 +109,7 @@ pub(crate) fn resize_grip() -> Div {
         .flex()
         .items_center()
         .justify_center()
-        .child(div().w(px(28.)).h(px(3.)).rounded_full().bg(rgb(0x26272d)))
+        .child(div().w(px(28.)).h(px(3.)).rounded_full().bg(theme::rgb(0x26272d)))
 }
 
 impl CodibyApp {
@@ -200,7 +200,7 @@ impl CodibyApp {
                     if active {
                         d.bg(theme::explorer_tab_active_bg()).px(px(9.))
                     } else {
-                        d.w(px(32.)).opacity(0.6).hover(|s| s.opacity(1.).bg(rgb(0x191a1f)))
+                        d.w(px(32.)).opacity(0.6).hover(|s| s.opacity(1.).bg(theme::rgb(0x191a1f)))
                     }
                 })
                 .cursor_pointer()
@@ -243,7 +243,7 @@ impl CodibyApp {
                             .font_family(theme::FONT_MONO)
                             .text_size(px(8.5))
                             .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0b0c0e))
+                            .text_color(theme::rgb(0x0b0c0e))
                             .child(badge.to_string()),
                     )
                 })
@@ -260,9 +260,9 @@ impl CodibyApp {
             .gap(px(6.))
             .map(|d| {
                 if search_on {
-                    d.bg(rgba(0x7c5cff24)).px(px(9.))
+                    d.bg(theme::rgba(0x7c5cff24)).px(px(9.))
                 } else {
-                    d.w(px(32.)).hover(|s| s.bg(rgb(0x191a1f)))
+                    d.w(px(32.)).hover(|s| s.bg(theme::rgb(0x191a1f)))
                 }
             })
             .cursor_pointer()
@@ -275,13 +275,13 @@ impl CodibyApp {
                 }
                 cx.notify();
             }))
-            .child(icon(IconName::Search, 15., if search_on { rgb(0xe6e7ea) } else { rgb(0x6b6e76) }))
+            .child(icon(IconName::Search, 15., if search_on { theme::rgb(0xe6e7ea) } else { theme::rgb(0x6b6e76) }))
             .when(search_on, |d| {
                 d.child(
                     div()
                         .text_size(px(11.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xe6e7ea))
+                        .text_color(theme::rgb(0xe6e7ea))
                         .child("Search"),
                 )
             });
@@ -425,7 +425,7 @@ impl CodibyApp {
                     .gap(px(4.))
                     .map(|d| {
                         if active {
-                            d.bg(rgba(0x7c5cff24)).hover(|s| s.bg(rgba(0x7c5cff33)))
+                            d.bg(theme::rgba(0x7c5cff24)).hover(|s| s.bg(theme::rgba(0x7c5cff33)))
                         } else {
                             d.hover(|s| s.bg(theme::surface_light()))
                         }
@@ -433,7 +433,7 @@ impl CodibyApp {
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx)))
                     .when(active, |d| {
-                        d.child(div().absolute().left_0().top(px(2.)).bottom(px(2.)).w(px(2.5)).rounded_r(px(2.)).bg(rgb(0x7c5cff)))
+                        d.child(div().absolute().left_0().top(px(2.)).bottom(px(2.)).w(px(2.5)).rounded_r(px(2.)).bg(theme::rgb(0x7c5cff)))
                     })
                     .child(div().w(px(12.)).flex_none().flex().justify_center().child(icon(IconName::File, 11., rgb(icon_color))))
                     .child(div().min_w_0().truncate().text_size(px(12.)).text_color(name_color).child(entry.name.clone()))

@@ -63,7 +63,7 @@ impl CodibyApp {
                             .justify_center()
                             .opacity(0.)
                             .group_hover("changes-hd", |s| s.opacity(1.))
-                            .hover(|s| s.bg(rgb(0x191a1f)))
+                            .hover(|s| s.bg(theme::rgb(0x191a1f)))
                             .on_click(cx.listener(|this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.refresh_git(cx);
@@ -77,7 +77,7 @@ impl CodibyApp {
             .mt(px(9.))
             .mb(px(5.))
             .flex()
-            .bg(rgb(0x101116))
+            .bg(theme::rgb(0x101116))
             .border_1()
             .border_color(rgb(LINE))
             .rounded(px(9.))
@@ -94,7 +94,7 @@ impl CodibyApp {
                     .text_size(px(11.))
                     .line_height(px(13.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .map(|d| if active { d.bg(rgb(LINE)).text_color(rgb(0xe6e7ea)) } else { d.text_color(rgb(0x6b6e76)) })
+                    .map(|d| if active { d.bg(rgb(LINE)).text_color(theme::rgb(0xe6e7ea)) } else { d.text_color(theme::rgb(0x6b6e76)) })
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if this.right.compare != m {
@@ -148,7 +148,7 @@ impl CodibyApp {
                         .flex()
                         .flex_col()
                         .gap(px(1.))
-                        .child(div().truncate().text_size(px(12.5)).line_height(px(15.6)).text_color(rgb(0xe6e7ea)).child(name))
+                        .child(div().truncate().text_size(px(12.5)).line_height(px(15.6)).text_color(theme::rgb(0xe6e7ea)).child(name))
                         .when(!dir.is_empty(), |d| {
                             d.child(
                                 div()
@@ -184,7 +184,7 @@ impl CodibyApp {
                 .pb(px(4.))
                 .child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(rgb(color)).child(label.to_uppercase()))
                 .child(div().text_size(px(10.)).text_color(rgb(HEADER_DIM)).child(n.to_string()))
-                .child(div().ml_auto().text_size(px(10.5)).text_color(rgb(0x6b6e76)).child(action))
+                .child(div().ml_auto().text_size(px(10.5)).text_color(theme::rgb(0x6b6e76)).child(action))
         };
         let mut list = div().id("changes-list").h(px(280.)).flex_none().pb(px(4.)).overflow_y_scroll().flex().flex_col();
         if vs_main {
@@ -222,7 +222,7 @@ impl CodibyApp {
                     .gap(px(8.))
                     .font_family(theme::FONT_MONO)
                     .text_size(px(11.))
-                    .child(div().text_color(rgb(0x6b6e76)).child(format!("{total} file{}", if total == 1 { "" } else { "s" })))
+                    .child(div().text_color(theme::rgb(0x6b6e76)).child(format!("{total} file{}", if total == 1 { "" } else { "s" })))
                     .when(add > 0, |d| d.child(div().text_color(rgb(ADD)).child(format!("+{add}"))))
                     .when(del > 0, |d| d.child(div().ml(px(-2.)).text_color(rgb(DEL)).child(format!("−{del}")))),
             )
@@ -232,7 +232,7 @@ impl CodibyApp {
                     .px(px(11.))
                     .py(px(5.))
                     .rounded(px(7.))
-                    .bg(rgb(0x7c5cff))
+                    .bg(theme::rgb(0x7c5cff))
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(gpui_kit::white())

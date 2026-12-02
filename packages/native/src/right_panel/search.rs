@@ -89,7 +89,7 @@ impl CodibyApp {
             .justify_center()
             .text_size(px(10.))
             .font_weight(FontWeight::SEMIBOLD)
-            .map(|d| if case_on { d.bg(rgba(0x7f22fe4d)).text_color(rgb(0xc4b4ff)) } else { d.text_color(theme::zinc_500()) })
+            .map(|d| if case_on { d.bg(theme::rgba(0x7f22fe4d)).text_color(theme::rgb(0xc4b4ff)) } else { d.text_color(theme::zinc_500()) })
             .cursor_pointer()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.right.case_sensitive = !this.right.case_sensitive;
@@ -187,8 +187,8 @@ impl CodibyApp {
             .flex_col()
             .rounded(px(11.))
             .border_1()
-            .border_color(rgb(0x1e1f24))
-            .bg(rgb(0x141519))
+            .border_color(theme::rgb(0x1e1f24))
+            .bg(theme::rgb(0x141519))
             .overflow_hidden()
             .child(
                 div()
@@ -198,7 +198,7 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .gap(px(9.))
-                    .child(div().size(px(15.)).flex().items_center().justify_center().child(icon(IconName::Search, 13., rgb(0x7c5cff))))
+                    .child(div().size(px(15.)).flex().items_center().justify_center().child(icon(IconName::Search, 13., theme::rgb(0x7c5cff))))
                     .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::explorer_header()).child("SEARCH"))
                     .child(
                         div()
@@ -209,7 +209,7 @@ impl CodibyApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(rgb(0x191a1f)))
+                            .hover(|s| s.bg(theme::rgb(0x191a1f)))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.right.search_active = false;
