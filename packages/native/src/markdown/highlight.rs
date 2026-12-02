@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::{LazyLock, Mutex};
+use std::sync::LazyLock;
 
 use gpui_kit::{FontStyle, FontWeight, HighlightStyle, Hsla, rgb, rgba};
 use syntect::parsing::{ParseState, ScopeStack, SyntaxReference, SyntaxSet};
@@ -133,24 +133,12 @@ fn find_syntax(key: &str) -> Option<&'static SyntaxReference> {
 
 type Spans = Vec<(Range<usize>, Token)>;
 
-static CACHE: LazyLock<Mutex<HashMap<(String, String), Spans>>> = LazyLock::new(Default::default);
-
 /// Token spans for `code` in grammar `key` (byte ranges, ordered).
 pub fn tokens(key: &str, code: &str) -> Spans {
     if key.is_empty() {
         return Vec::new();
     }
-    let cache_key = (key.to_owned(), code.to_owned());
-    if let Some(hit) = CACHE.lock().unwrap().get(&cache_key) {
-        return hit.clone();
-    }
-    let spans = find_syntax(key).map(|s| parse(s, code)).unwrap_or_default();
-    let mut cache = CACHE.lock().unwrap();
-    if cache.len() > 512 {
-        cache.clear();
-    }
-    cache.insert(cache_key, spans.clone());
-    spans
+    (*super::memo::memo_key("tokens", super::memo::hash(&[key, code]), || find_syntax(key).map(|s| parse(s, code)).unwrap_or_default())).clone()
 }
 
 fn parse(syntax: &SyntaxReference, text: &str) -> Spans {
@@ -197,6 +185,14 @@ fn parse(syntax: &SyntaxReference, text: &str) -> Spans {
 
 /// Highlights for `code` with `palette`, plus the diff line tints.
 pub fn highlights(key: &str, code: &str, palette: Palette) -> Vec<(Range<usize>, HighlightStyle)> {
+    if key.is_empty() {
+        return Vec::new();
+    }
+    let tag = if palette == Palette::Dark { "dark" } else { "light" };
+    (*super::memo::memo_key("highlights", super::memo::hash(&[key, code, tag]), || styled(key, code, palette))).clone()
+}
+
+fn styled(key: &str, code: &str, palette: Palette) -> Vec<(Range<usize>, HighlightStyle)> {
     tokens(key, code)
         .into_iter()
         .map(|(r, t)| {

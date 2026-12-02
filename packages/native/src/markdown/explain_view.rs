@@ -244,11 +244,17 @@ fn button(id: ElementId, label: &str, disabled: bool) -> Stateful<Div> {
 }
 
 pub fn render(source: &str, block_id: &str, ctx: &MdCtx, ids: &Ids) -> AnyElement {
-    let base = parse_explain(source);
-    let block: ExplainBlock = match ctx.explain.continuations.get(block_id) {
-        Some(parts) if base.error.is_none() && !parts.is_empty() => merge_explain(&base, &parts.iter().map(|p| parse_explain(p)).collect::<Vec<_>>()),
-        _ => base,
-    };
+    let parts = ctx.explain.continuations.get(block_id);
+    let mut key: Vec<&str> = vec![source];
+    key.extend(parts.into_iter().flatten().map(String::as_str));
+    let block = super::memo::memo_key("explain", super::memo::hash(&key), || {
+        let base = parse_explain(source);
+        match parts {
+            Some(parts) if base.error.is_none() && !parts.is_empty() => merge_explain(&base, &parts.iter().map(|p| parse_explain(p)).collect::<Vec<_>>()),
+            _ => base,
+        }
+    });
+    let block: &ExplainBlock = &block;
     let empty = Default::default();
     let answers = ctx.explain.answers.get(block_id).unwrap_or(&empty);
     let steps = &block.steps;

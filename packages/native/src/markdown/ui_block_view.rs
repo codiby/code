@@ -373,7 +373,7 @@ fn choice(key: &str, lbl: &str, choices: &[super::ui_block::Choice], ctx: &MdCtx
 }
 
 pub fn render(source: &str, block_id: &str, ctx: &MdCtx, ids: &Ids, window: &mut Window, cx: &mut App) -> AnyElement {
-    let nodes = parse_ui_block(source);
+    let nodes = super::memo::memo("ui", source, parse_ui_block);
     if nodes.is_empty() {
         return div().text_size(px(11.)).text_color(theme::zinc_500()).child(source.to_owned()).into_any_element();
     }

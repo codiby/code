@@ -145,8 +145,17 @@ struct Item {
     text: String,
 }
 
+thread_local! {
+    static TAG_RES: std::cell::RefCell<std::collections::HashMap<String, Regex>> = Default::default();
+}
+
+/// Compiles the regex `make` builds for `key` once per thread.
+fn cached_re(key: String, make: impl FnOnce() -> String) -> Regex {
+    TAG_RES.with(|m| m.borrow_mut().entry(key).or_insert_with(|| Regex::new(&make()).unwrap()).clone())
+}
+
 fn items(inner: &str, tag: &str) -> Vec<Item> {
-    let re = Regex::new(&format!(r#"(?i)<{tag}\b((?:[^>"']|"[^"]*"|'[^']*')*?)(/>|>([\s\S]*?)</{tag}\s*>)"#)).unwrap();
+    let re = cached_re(format!("item:{tag}"), || format!(r#"(?i)<{tag}\b((?:[^>"']|"[^"]*"|'[^']*')*?)(/>|>([\s\S]*?)</{tag}\s*>)"#));
     re.captures_iter(inner)
         .map(|m| Item { attrs: parse_attrs(&m[1]), text: plain(m.get(3).map(|x| x.as_str()).unwrap_or("")) })
         .collect()
@@ -282,7 +291,7 @@ pub fn parse_ui_block(source: &str) -> Vec<UiNode> {
     while let Some(m) = OPEN_RE.captures_at(source, search) {
         let whole = m.get(0).unwrap();
         let name = m[1].to_lowercase();
-        let close = Regex::new(&format!(r"(?i)</cx-{name}\s*>")).unwrap();
+        let close = cached_re(format!("close:{name}"), || format!(r"(?i)</cx-{name}\s*>"));
         let body_start = whole.end();
         let rest = &source[body_start..];
         // An unclosed component swallows the rest of the block, the way an

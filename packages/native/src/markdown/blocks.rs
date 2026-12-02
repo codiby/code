@@ -36,17 +36,17 @@ thread_local! {
 
 /// Parses once per distinct text; the thread re-renders far more often than
 /// a message changes.
-fn parse(text: &str) -> Rc<Node> {
+fn parse(text: &str, cache: bool) -> Rc<Node> {
+    if !cache {
+        return Rc::new(parse_uncached(text));
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     text.hash(&mut h);
     let key = h.finish();
     if let Some(hit) = PARSED.with(|p| p.borrow().get(&key).cloned()) {
         return hit;
     }
-    let node = Rc::new(
-        markdown::to_mdast(text, &parse_options())
-            .unwrap_or_else(|_| Node::Root(mdast::Root { children: vec![Node::Text(mdast::Text { value: text.into(), position: None })], position: None })),
-    );
+    let node = Rc::new(parse_uncached(text));
     PARSED.with(|p| {
         let mut p = p.borrow_mut();
         if p.len() > 4000 {
@@ -55,6 +55,11 @@ fn parse(text: &str) -> Rc<Node> {
         p.insert(key, node.clone());
     });
     node
+}
+
+fn parse_uncached(text: &str) -> Node {
+    markdown::to_mdast(text, &parse_options())
+        .unwrap_or_else(|_| Node::Root(mdast::Root { children: vec![Node::Text(mdast::Text { value: text.into(), position: None })], position: None }))
 }
 
 /// A rendered block with the vertical margins of its web class.
@@ -111,7 +116,7 @@ fn collect_defs(node: &Node, out: &mut HashMap<String, String>) {
 }
 
 pub fn render_doc(text: &str, ctx: &MdCtx, ids: &Ids, _window: &mut Window, _cx: &mut App) -> AnyElement {
-    let root = parse(text);
+    let root = parse(text, !ctx.transient);
     let mut defs = HashMap::new();
     collect_defs(&root, &mut defs);
     let cx = Cx { ctx, ids, defs, on_link: link_handler(ctx) };

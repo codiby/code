@@ -215,7 +215,7 @@ fn caption_button(id: ElementId, label: &'static str) -> Stateful<Div> {
 }
 
 pub fn render(source: &str, ctx: &MdCtx, ids: &Ids) -> AnyElement {
-    let block = parse_diff_doc(source);
+    let block = super::memo::memo("diffdoc", source, parse_diff_doc);
     let t = tints();
     if block.error.is_some() {
         // A broken figure would lose the agent's content; show it as a diff.
