@@ -10,6 +10,10 @@
 //   pty.resize(140, 40);
 //   pty.kill();
 
+import { randomUUID } from 'crypto';
+import { readFileSync, unlinkSync } from 'fs';
+import { tmpdir } from 'os';
+import { join } from 'path';
 import { log } from '../lib/logger';
 import { windowsShellCommand } from './shells';
 
@@ -118,6 +122,14 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
   // `script -q /dev/null …` re-allocates a pty, runs setsid + TIOCSCTTY
   // for us, and discards the typescript log. macOS BSD syntax differs from
   // util-linux — handle both.
+  // `script` copies the outer size into its own PTY once, at start, and never
+  // again: the outer PTY isn't its controlling terminal, so it gets no
+  // SIGWINCH, and the BSD `script` on macOS wouldn't forward one anyway. The
+  // shell only ever sees the inner PTY, so resizes are applied there: the
+  // wrapper writes the inner tty's path to `ttyFile` before exec'ing the
+  // shell, and `resize` sets the window size on it with `stty`, which makes
+  // the kernel signal SIGWINCH to the inner foreground process group.
+  const ttyFile = isWin ? null : join(tmpdir(), `codiby-pty-${randomUUID()}`);
   let cmd: string[];
   if (isWin) {
     cmd = opts.shell ? shellArgs : windowsShellCommand();
@@ -125,7 +137,7 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
     const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
     // `script` copies the raw outer PTY settings to its controlling PTY.
     // Restore normal line discipline there before the interactive shell starts.
-    const shellCommand = `stty sane; exec ${shellArgs.map(quote).join(' ')}`;
+    const shellCommand = `stty sane; tty > ${quote(ttyFile!)}; exec ${shellArgs.map(quote).join(' ')}`;
     if (process.platform === 'darwin') {
       cmd = ['/usr/bin/script', '-q', '/dev/null', '/bin/sh', '-c', shellCommand];
     } else {
@@ -148,6 +160,8 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
     return null;
   }
 
+  const innerResize = ttyFile ? innerPtyResizer(ttyFile) : null;
+
   // Subprocess exit (distinct from PTY EOF). Fire exit listeners with the real
   // child exit code; if PTY EOF arrived first, this is a no-op.
   proc.exited.then((code) => {
@@ -156,6 +170,7 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
     exitCode = typeof code === 'number' ? code : 0;
     for (const cb of exitListeners) cb(exitCode);
     try { terminal.close(); } catch {}
+    innerResize?.dispose();
   }).catch(() => {});
 
   return {
@@ -169,8 +184,10 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
     resize(cols, rows) {
       if (terminal.closed) return;
       try { terminal.resize(cols, rows); } catch {}
+      innerResize?.resize(cols, rows);
     },
     kill(signal) {
+      innerResize?.dispose();
       try { proc.kill(signal as number | undefined); } catch {}
       try { terminal.close(); } catch {}
     },
@@ -178,6 +195,77 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
     onExit(cb) {
       if (exited) { try { cb(exitCode); } catch {} return; }
       exitListeners.push(cb);
+    },
+  };
+}
+
+/**
+ * Applies window sizes to the PTY `script(1)` allocated for the shell. The
+ * path comes from `ttyFile` (written by the wrapper before the shell starts);
+ * until it shows up the latest size waits. `stty` runs one at a time and only
+ * the newest pending size is applied, so a drag-resize doesn't pile up
+ * processes.
+ */
+function innerPtyResizer(ttyFile: string) {
+  let tty: string | null = null;
+  let pending: [number, number] | null = null;
+  let running = false;
+  let disposed = false;
+  let waits = 0;
+  const sizeFlag = process.platform === 'darwin' ? '-f' : '-F';
+
+  const readTty = () => {
+    if (tty) return tty;
+    try {
+      const path = readFileSync(ttyFile, 'utf8').trim();
+      if (path.startsWith('/dev/')) {
+        tty = path;
+        try { unlinkSync(ttyFile); } catch {}
+      }
+    } catch {}
+    return tty;
+  };
+
+  const pump = () => {
+    if (disposed || running || !pending) return;
+    const path = readTty();
+    if (!path) {
+      // The wrapper hasn't run yet; the shell starts at the outer size anyway.
+      if (waits++ < 100) setTimeout(pump, 50);
+      return;
+    }
+    const [cols, rows] = pending;
+    pending = null;
+    running = true;
+    let child: ReturnType<typeof Bun.spawn>;
+    try {
+      child = Bun.spawn({
+        cmd: ['stty', sizeFlag, path, 'cols', String(cols), 'rows', String(rows)],
+        stdin: 'ignore',
+        stdout: 'ignore',
+        stderr: 'ignore',
+      });
+    } catch (err) {
+      running = false;
+      log(`[pty] stty resize failed: ${(err as Error)?.message || err}`);
+      return;
+    }
+    child.exited.finally(() => {
+      running = false;
+      pump();
+    });
+  };
+
+  return {
+    resize(cols: number, rows: number) {
+      if (disposed) return;
+      pending = [cols, rows];
+      waits = 0;
+      pump();
+    },
+    dispose() {
+      disposed = true;
+      try { unlinkSync(ttyFile); } catch {}
     },
   };
 }
