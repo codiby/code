@@ -1,0 +1,54 @@
+# Codiby Code — native shell (Rust + GPUI)
+
+A native rewrite of the desktop UI with [GPUI](https://gpui.rs) via
+[GPUI Kit](https://gpui-kit.com). It is a client of the same bridge server
+the Electron app runs (`server.js`, port 3111): one WebSocket to `/ws`
+carries sessions, preferences, history and live turns. Loopback needs no token.
+
+The goal is visual parity with `packages/ui`: colours, sizes and fonts are the
+values Tailwind computes in the running web UI (see `src/theme.rs`), and the
+embedded Geist fonts are static instances of `packages/ui/public/fonts`.
+
+## Run
+
+The bridge must be running (the installed app or `./scripts/install.sh`).
+
+```sh
+cd packages/native
+cargo run
+```
+
+`rust-toolchain.toml` pins Rust 1.100.1 (GPUI needs `str::trim_prefix`).
+`CODIBY_PORT` overrides the port read from `~/.codiby/server.port`.
+
+## Snapshot (visual comparison)
+
+Renders the window offscreen to a PNG and exits — no screen-recording
+permission needed:
+
+```sh
+CODIBY_SNAPSHOT=/tmp/native.png cargo run --features snapshot
+# open a session first:
+CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --features snapshot
+```
+
+## Layout
+
+| File | What |
+| --- | --- |
+| `src/api.rs` | WebSocket thread, frame parsing, REST helpers |
+| `src/tree.rs` | Sidebar tree, ported from `lib/project-scope.ts` + `lib/group-tree.ts` |
+| `src/app.rs` | Main window: titlebar, sidebar, workspace (new-session stage, chat), statusbar |
+| `src/ui.rs` | Shared pieces: icons, nav chips, badges |
+| `src/theme.rs` | Design tokens |
+
+## Status
+
+Ported: titlebar, sidebar (projects → folders → sessions, pins, ages,
+expand/collapse), new-session stage, chat thread (Markdown, user bubbles,
+thinking, tool calls), composer (send / interrupt), statusbar.
+
+Not yet: embedded browser (out of scope for now), right panel (Explorer,
+Resources, Agents), Overview / Inbox / Board / Automations / Agent views,
+pickers (model, effort, mode, host, folder), creating sessions, command
+palette, terminals, permission prompts, light theme, remotes.

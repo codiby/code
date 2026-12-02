@@ -1,0 +1,275 @@
+//! Bridge-server client. One WebSocket to `ws://localhost:<port>/ws` carries
+//! the session list, preferences, history and live turn updates; requests from
+//! a loopback client need no token (see `packages/core/network/local-trust.ts`).
+//!
+//! The socket lives on its own thread so the blocking `tungstenite` reads never
+//! touch GPUI's executors. Frames go out on a channel the UI drains.
+
+use std::net::TcpStream;
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
+use serde::Deserialize;
+use serde_json::{Value, json};
+use tungstenite::stream::MaybeTlsStream;
+use tungstenite::{Message, WebSocket};
+
+/// Port the bridge listens on. The desktop app writes it to
+/// `~/.codiby/server.port`; 3111 is the default.
+pub fn server_port() -> u16 {
+    std::env::var("CODIBY_PORT")
+        .ok()
+        .or_else(|| {
+            let home = std::env::var("HOME").ok()?;
+            std::fs::read_to_string(format!("{home}/.codiby/server.port")).ok()
+        })
+        .and_then(|s| s.trim().parse().ok())
+        .unwrap_or(3111)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ModelChoice {
+    pub id: String,
+    pub label: String,
+}
+
+/// `GET /providers/<provider>/info` → the model list the composer labels from.
+pub fn fetch_models(port: u16, provider: &str) -> anyhow::Result<Vec<ModelChoice>> {
+    #[derive(Deserialize)]
+    struct Info {
+        models: Vec<ModelChoice>,
+    }
+    let info: Info = ureq::get(format!("http://localhost:{port}/providers/{provider}/info"))
+        .call()?
+        .body_mut()
+        .read_json()?;
+    Ok(info.models)
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SessionInfo {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub cwd: String,
+    #[serde(default)]
+    pub updated_at: f64,
+    #[serde(default)]
+    pub last_sent_at: f64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub runtime_status: String,
+    #[serde(default)]
+    pub model: Option<String>,
+    #[serde(default)]
+    pub provider_default_model: Option<String>,
+    #[serde(default)]
+    pub permission_mode: String,
+    #[serde(default)]
+    pub effort: Option<String>,
+    #[serde(default)]
+    pub provider: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct ChatMessage {
+    pub id: String,
+    pub role: String,
+    #[serde(default)]
+    pub content: Value,
+    #[serde(default)]
+    pub timestamp: f64,
+    #[serde(default, rename = "toolName")]
+    pub tool_name: Option<String>,
+    #[serde(default, rename = "toolInput")]
+    pub tool_input: Option<Value>,
+    #[serde(default, rename = "isToolResult")]
+    pub is_tool_result: bool,
+    #[serde(default, rename = "isThinking")]
+    pub is_thinking: bool,
+    #[serde(default, rename = "isError")]
+    pub is_error: bool,
+    #[serde(default, rename = "parentToolUseId")]
+    pub parent_tool_use_id: Option<String>,
+}
+
+impl ChatMessage {
+    pub fn text(&self) -> String {
+        match &self.content {
+            Value::String(s) => s.clone(),
+            Value::Null => String::new(),
+            other => other.to_string(),
+        }
+    }
+}
+
+/// Frames the UI cares about. Everything else is dropped in the reader.
+#[derive(Debug)]
+pub enum Event {
+    Connected,
+    Disconnected,
+    Sessions(Vec<SessionInfo>),
+    Preferences(Value),
+    SessionState { session_id: String, messages: Vec<ChatMessage>, partial_text: String, streaming: bool },
+    Message { session_id: String, message: ChatMessage },
+    PartialText { session_id: String, text: String },
+    PartialThinking { session_id: String, text: String },
+    Status { session_id: String, status: String },
+    SessionName { session_id: String, name: String },
+}
+
+#[derive(Clone)]
+pub struct Client {
+    out: mpsc::Sender<Value>,
+}
+
+impl Client {
+    pub fn send(&self, frame: Value) {
+        let _ = self.out.send(frame);
+    }
+
+    pub fn subscribe(&self, session_id: &str) {
+        self.send(json!({"type": "subscribe", "sessionId": session_id}));
+        self.send(json!({"type": "active_tab_change", "sessionId": session_id}));
+    }
+
+    pub fn unsubscribe(&self, session_id: &str) {
+        self.send(json!({"type": "unsubscribe", "sessionId": session_id}));
+    }
+
+    pub fn send_message(&self, session_id: &str, text: &str) {
+        self.send(json!({
+            "type": "send_message",
+            "sessionId": session_id,
+            "text": text,
+            "client": {"kind": "native", "device": std::env::consts::OS},
+        }));
+    }
+
+    pub fn interrupt(&self, session_id: &str) {
+        self.send(json!({"type": "interrupt", "sessionId": session_id}));
+    }
+}
+
+/// Starts the socket thread. It reconnects with the same backoff as
+/// `packages/ui/src/lib/conn.ts` (2 s doubling, capped at 15 s) and replays
+/// the subscriptions it has seen go out.
+pub fn connect(port: u16) -> (Client, async_channel::Receiver<Event>) {
+    let (out_tx, out_rx) = mpsc::channel::<Value>();
+    let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
+    thread::Builder::new()
+        .name("codiby-ws".into())
+        .spawn(move || run(port, out_rx, ev_tx))
+        .expect("spawn ws thread");
+    (Client { out: out_tx }, ev_rx)
+}
+
+fn run(port: u16, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Event>) {
+    let mut backoff = Duration::from_secs(2);
+    let mut subscribed: Vec<String> = Vec::new();
+    loop {
+        match open(port) {
+            Ok(mut ws) => {
+                backoff = Duration::from_secs(2);
+                let _ = ev_tx.send_blocking(Event::Connected);
+                let _ = write(&mut ws, &json!({"type": "client_capabilities", "browserCdp": false, "remoteForward": false}));
+                for id in &subscribed {
+                    let _ = write(&mut ws, &json!({"type": "subscribe", "sessionId": id}));
+                }
+                if pump(&mut ws, &out_rx, &ev_tx, &mut subscribed).is_err() && ev_tx.is_closed() {
+                    return;
+                }
+                let _ = ev_tx.send_blocking(Event::Disconnected);
+            }
+            Err(err) => eprintln!("codiby: ws connect failed: {err}"),
+        }
+        if ev_tx.is_closed() {
+            return;
+        }
+        thread::sleep(backoff);
+        backoff = (backoff * 2).min(Duration::from_secs(15));
+    }
+}
+
+fn open(port: u16) -> anyhow::Result<WebSocket<MaybeTlsStream<TcpStream>>> {
+    let stream = TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_nodelay(true)?;
+    let (ws, _) = tungstenite::client(format!("ws://localhost:{port}/ws"), MaybeTlsStream::Plain(stream))
+        .map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
+    if let MaybeTlsStream::Plain(s) = ws.get_ref() {
+        s.set_read_timeout(Some(Duration::from_millis(30)))?;
+    }
+    Ok(ws)
+}
+
+fn write(ws: &mut WebSocket<MaybeTlsStream<TcpStream>>, v: &Value) -> tungstenite::Result<()> {
+    ws.send(Message::text(v.to_string()))
+}
+
+fn pump(
+    ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
+    out_rx: &mpsc::Receiver<Value>,
+    ev_tx: &async_channel::Sender<Event>,
+    subscribed: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    loop {
+        while let Ok(frame) = out_rx.try_recv() {
+            track_subscription(&frame, subscribed);
+            write(ws, &frame)?;
+        }
+        match ws.read() {
+            Ok(Message::Text(t)) => {
+                if let Some(ev) = parse(&t) {
+                    ev_tx.send_blocking(ev).map_err(|_| anyhow::anyhow!("ui gone"))?;
+                }
+            }
+            Ok(Message::Close(_)) => return Ok(()),
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(e))
+                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+fn track_subscription(frame: &Value, subscribed: &mut Vec<String>) {
+    let id = frame.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+    match (frame.get("type").and_then(Value::as_str), id) {
+        (Some("subscribe"), Some(id)) if !subscribed.contains(&id) => subscribed.push(id),
+        (Some("unsubscribe"), Some(id)) => subscribed.retain(|s| *s != id),
+        _ => {}
+    }
+}
+
+fn parse(text: &str) -> Option<Event> {
+    let v: Value = serde_json::from_str(text).ok()?;
+    let sid = || v.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_owned();
+    let s = |k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+    Some(match v.get("type")?.as_str()? {
+        "sessions" => Event::Sessions(serde_json::from_value(v.get("sessions")?.clone()).ok()?),
+        "preferences" => Event::Preferences(v.get("preferences")?.clone()),
+        "session_state" => {
+            let st = v.get("state")?;
+            Event::SessionState {
+                session_id: sid(),
+                messages: st
+                    .get("messages")
+                    .and_then(|m| serde_json::from_value(m.clone()).ok())
+                    .unwrap_or_default(),
+                partial_text: st.get("partialText").and_then(Value::as_str).unwrap_or_default().to_owned(),
+                streaming: st.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
+            }
+        }
+        "message" => Event::Message {
+            session_id: sid(),
+            message: serde_json::from_value(v.get("message")?.clone()).ok()?,
+        },
+        "partial_text" => Event::PartialText { session_id: sid(), text: s("text") },
+        "partial_thinking" => Event::PartialThinking { session_id: sid(), text: s("text") },
+        "status" => Event::Status { session_id: sid(), status: s("status") },
+        "session_name" => Event::SessionName { session_id: sid(), name: s("name") },
+        _ => return None,
+    })
+}
