@@ -44,6 +44,7 @@ pub struct CodibyApp {
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
     pub(crate) board: crate::views::board::BoardState,
+    pub(crate) automations: crate::views::automations::AutomationsState,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -107,6 +108,7 @@ impl CodibyApp {
             default_models: HashMap::new(),
             keep_subscriptions: false,
             board: crate::views::board::BoardState::new(window, cx),
+            automations: Default::default(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub],
         }
