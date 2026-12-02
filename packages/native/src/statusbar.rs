@@ -3,7 +3,6 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use crate::format::{home_relative, short_cwd};
 use crate::ui::icon;
 
 use crate::app::CodibyApp;
@@ -12,6 +11,7 @@ use crate::theme;
 impl CodibyApp {
     pub(crate) fn render_statusbar(&self) -> impl IntoElement {
         let session = self.active_session();
+        let branch = session.and_then(|s| self.git_branches.get(&s.cwd).cloned().flatten());
         div()
             .h(px(22.))
             .w_full()
@@ -20,7 +20,7 @@ impl CodibyApp {
             .flex()
             .items_center()
             .justify_between()
-            .bg(theme::base())
+            .bg(rgb(0x131418))
             .border_t_1()
             .border_color(theme::border())
             .text_size(px(11.))
@@ -29,17 +29,22 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .gap(px(12.))
-                    .when_some(session, |d, s| {
+                    .when_some(branch, |d, b| {
                         d.child(
                             div()
                                 .flex()
                                 .items_center()
                                 .gap(px(4.))
-                                .text_color(theme::zinc_400())
-                                .child(icon(IconName::GitBranch, 11., theme::zinc_500()))
-                                .child(short_cwd(&s.cwd)),
+                                .text_color(theme::zinc_500())
+                                .child(icon(IconName::GitBranch, 12., theme::zinc_500()))
+                                .child(b),
                         )
-                        .child(div().font_family(theme::FONT_MONO).text_color(theme::zinc_600()).child(home_relative(&s.cwd)))
+                    })
+                    .when_some(session.filter(|s| !s.cwd.is_empty()), |d, s| {
+                        // Last three segments, as the web status bar shows the explorer root.
+                        let parts: Vec<&str> = s.cwd.split('/').filter(|p| !p.is_empty()).collect();
+                        let tail = parts[parts.len().saturating_sub(3)..].join("/");
+                        d.child(div().max_w(px(300.)).truncate().font_family(theme::FONT_MONO).text_color(theme::zinc_600()).child(tail))
                     }),
             )
             .child(

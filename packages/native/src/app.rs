@@ -48,6 +48,8 @@ pub struct CodibyApp {
     pub(crate) open_menu: Option<crate::menus::Menu>,
     pub(crate) draft: crate::menus::Draft,
     pub(crate) palette: Option<crate::palette::Palette>,
+    /// cwd → git branch (`/git-info`), `None` outside a repository.
+    pub(crate) git_branches: HashMap<String, Option<String>>,
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
@@ -57,6 +59,15 @@ pub struct CodibyApp {
     pub(crate) browser_tick: Option<Task<()>>,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
+}
+
+fn urlencode(s: &str) -> String {
+    s.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
 }
 
 pub(crate) fn now_ms() -> f64 {
@@ -122,6 +133,7 @@ impl CodibyApp {
             open_menu: None,
             draft: Default::default(),
             palette: None,
+            git_branches: HashMap::new(),
             keep_subscriptions: false,
             #[cfg(target_os = "macos")]
             browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
@@ -244,8 +256,32 @@ impl CodibyApp {
         }
         self.client.subscribe(&id);
         self.active = Some(id);
+        self.refresh_git_branch(cx);
         self.nav = NavView::Sessions;
         cx.notify();
+    }
+
+    /// Looks up the active session's branch once per folder.
+    pub(crate) fn refresh_git_branch(&mut self, cx: &mut Context<Self>) {
+        let Some(cwd) = self.active_session().map(|s| s.cwd.clone()).filter(|c| !c.is_empty()) else { return };
+        if self.git_branches.contains_key(&cwd) {
+            return;
+        }
+        self.git_branches.insert(cwd.clone(), None);
+        let port = api::server_port();
+        cx.spawn(async move |this, cx| {
+            let path = cwd.clone();
+            let info = cx
+                .background_executor()
+                .spawn(async move { api::get_json(port, &format!("/git-info?path={}", urlencode(&path))) })
+                .await;
+            let branch = info.ok().filter(|v| v["is_git"] == true).and_then(|v| v["branch"].as_str().map(str::to_owned));
+            let _ = this.update(cx, |this, cx| {
+                this.git_branches.insert(cwd, branch);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
