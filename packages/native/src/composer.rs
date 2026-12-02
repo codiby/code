@@ -56,7 +56,7 @@ impl PastedImage {
         })
     }
 
-    fn from_path(path: &std::path::Path) -> Option<Self> {
+    pub(crate) fn from_path(path: &std::path::Path) -> Option<Self> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
         let format = match ext.as_str() {
             "png" => ImageFormat::Png,
@@ -150,11 +150,9 @@ impl CodibyApp {
         let model_label = match self.current_model() {
             Some(m) => self.model_label(&m),
             None => {
-                let provider = session.map(|s| s.provider.as_str()).filter(|p| !p.is_empty()).unwrap_or("claude");
+                let provider = self.composer_provider();
                 let id = self
-                    .default_models
-                    .get(provider)
-                    .cloned()
+                    .host_default_model(&provider)
                     .or_else(|| session.and_then(|s| s.provider_default_model.clone()));
                 match id {
                     Some(id) => format!("Default ({})", self.model_label(&id)),

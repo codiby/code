@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::api;
 use crate::app::CodibyApp;
@@ -25,6 +25,7 @@ pub(crate) enum Menu {
     Mode,
     Folder,
     Host,
+    Provider,
 }
 
 #[derive(Clone, Debug)]
@@ -34,6 +35,7 @@ pub(crate) enum Pick {
     Mode(String),
     Folder(String),
     Host(Option<String>),
+    Provider(String),
 }
 
 /// Choices for a session that does not exist yet.
@@ -47,6 +49,11 @@ pub(crate) struct Draft {
     pub host: Option<String>,
     /// The user chose a host; until then the chip reads "Host".
     pub host_picked: bool,
+    /// Provider picked here (`None`: the last one used).
+    pub provider: Option<String>,
+    /// Main repository when `cwd` is a worktree made or picked here: the
+    /// session files under it (`group_cwd`).
+    pub worktree_origin: Option<String>,
 }
 
 impl CodibyApp {
@@ -83,9 +90,10 @@ impl CodibyApp {
         self.host_default_mode().unwrap_or_else(|| "default".into())
     }
 
-    /// The new session's folder: the draft's, else the most recently used one.
+    /// The new session's folder. None until one is picked: sending without
+    /// one hands the request to a direct chat (the unpinned composer).
     pub(crate) fn draft_cwd(&self) -> Option<String> {
-        self.draft.cwd.clone().or_else(|| self.recent_folders().into_iter().next())
+        self.draft.cwd.clone()
     }
 
     /// Folders of open sessions, most recently used first, then project folders.
@@ -124,15 +132,23 @@ impl CodibyApp {
                 Pick::Model(m) => self.draft.model = Some(m).filter(|m| !m.is_empty()),
                 Pick::Effort(e) => self.draft.effort = Some(e).filter(|e| !e.is_empty()),
                 Pick::Mode(m) => self.draft.mode = Some(m),
-                Pick::Folder(f) => self.draft.cwd = Some(f),
-                Pick::Host(h) => {
-                    // The folder can't follow to another machine (`changeTarget`).
-                    if h != self.draft.host {
-                        self.draft.cwd = None;
-                    }
-                    self.draft.host = h;
-                    self.draft.host_picked = true;
+                Pick::Folder(f) => {
+                    self.draft.cwd = Some(f);
+                    self.draft.worktree_origin = None;
+                    self.launch.worktree = None;
                 }
+                Pick::Host(h) => {
+                    self.draft.host_picked = true;
+                    // The folder can't follow to another machine (`changeTarget`):
+                    // it falls back to the new host's most recent one.
+                    if h != self.draft.host {
+                        self.draft.host = h;
+                        self.draft.cwd = self.recent_folders().into_iter().next();
+                        self.draft.worktree_origin = None;
+                        self.launch.worktree = None;
+                    }
+                }
+                Pick::Provider(p) => self.pick_provider(p),
             }
             return;
         };
@@ -161,42 +177,8 @@ impl CodibyApp {
                     let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": m}));
                 });
             }
-            Pick::Folder(_) | Pick::Host(_) => {}
+            Pick::Folder(_) | Pick::Host(_) | Pick::Provider(_) => {}
         }
-    }
-
-    /// The first send from the new-session stage: create the session with
-    /// the draft's choices, open it, then send the text.
-    pub(crate) fn create_session_and_send(&mut self, text: String, images: Value, cx: &mut Context<Self>) {
-        let Some(cwd) = self.draft_cwd() else { return };
-        let body = json!({
-            "cwd": cwd,
-            "model": self.draft.model,
-            "effort": self.draft.effort,
-            "permissionMode": self.current_mode(),
-            "provider": "claude",
-            "defer_start": true,
-        });
-        // A remote session is created on the remote's own bridge, through its
-        // tunnel (`createSession`); port 0 (tunnel down) fails, never local.
-        let host = self.draft.host.clone();
-        let port = self.host_port(host.as_deref());
-        cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", "/sessions", &body) }).await;
-            let _ = this.update(cx, |this, cx| {
-                match res.ok().and_then(|v| v.get("id").and_then(Value::as_str).map(str::to_owned)) {
-                    Some(id) => {
-                        this.draft = Draft::default();
-                        this.note_session_host(&id, host.as_deref());
-                        this.select_session(id.clone(), cx);
-                        this.client_for(&id).send_message_with_images(&id, &text, images);
-                    }
-                    None => eprintln!("codiby: could not create a session in {cwd} on {}", host.as_deref().unwrap_or("this machine")),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// A select chip with its popover menu above it.
@@ -207,6 +189,7 @@ impl CodibyApp {
             Menu::Mode => "sel-mode",
             Menu::Folder => "sel-folder",
             Menu::Host => "sel-host",
+            Menu::Provider => "sel-provider",
         };
         let chip = div()
             .id(id)
@@ -242,7 +225,8 @@ impl CodibyApp {
         let items: Vec<(String, Option<String>, bool, Pick)> = match which {
             Menu::Model => {
                 let current = self.current_model().unwrap_or_default();
-                let default_id = self.host_default_model("claude");
+                let provider = self.composer_provider();
+                let default_id = self.host_default_model(&provider);
                 let mut v = vec![(
                     match &default_id {
                         Some(id) => format!("Default ({})", self.model_label(id)),
@@ -252,7 +236,7 @@ impl CodibyApp {
                     current.is_empty(),
                     Pick::Model(String::new()),
                 )];
-                v.extend(self.model_choices.iter().map(|m| (m.label.clone(), None, m.id == current, Pick::Model(m.id.clone()))));
+                v.extend(self.models_of(&provider).iter().map(|m| (m.label.clone(), None, m.id == current, Pick::Model(m.id.clone()))));
                 v
             }
             Menu::Effort => {
@@ -274,6 +258,14 @@ impl CodibyApp {
                         let sub = if rel.is_empty() { "~".to_owned() } else if rel.starts_with('/') { rel } else { format!("~/{rel}") };
                         (short_cwd(&f), Some(sub), f == current, Pick::Folder(f))
                     })
+                    .collect()
+            }
+            Menu::Provider => {
+                let current = self.draft_provider();
+                crate::new_session::PROVIDERS
+                    .iter()
+                    .filter(|(k, _)| *k != "opencode" || self.launch.opencode)
+                    .map(|(k, l)| (l.to_string(), None, *k == current, Pick::Provider(k.to_string())))
                     .collect()
             }
             Menu::Host => self

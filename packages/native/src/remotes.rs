@@ -422,7 +422,7 @@ impl CodibyApp {
     }
 
     /// `mergeSessionsByOwner`: one row per id, the owner's.
-    fn merge_sessions(&mut self) {
+    pub(crate) fn merge_sessions(&mut self) {
         let mut out = self.remotes.local_sessions.clone();
         let mut seen: HashSet<String> = out.iter().map(|s| s.id.clone()).collect();
         for r in &self.remotes.list {
@@ -432,6 +432,8 @@ impl CodibyApp {
                 }
             }
         }
+        // Rows the stage put up while their session is being created.
+        out.extend(self.launch.pending.iter().filter(|p| seen.insert(p.id.clone())).cloned());
         self.sessions = out;
     }
 

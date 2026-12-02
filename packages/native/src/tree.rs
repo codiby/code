@@ -249,6 +249,16 @@ pub fn sections(prefs: &Prefs, sessions: &[SessionInfo]) -> Vec<Section> {
     if !nodes.is_empty() {
         out.push(Section { key: "__none__".into(), name: "No project".into(), color: None, nodes, count });
     }
+    // Disposables (direct chats) sit apart from the tree, as the web's footer
+    // list does; "Keep session" unfiles one and it moves back.
+    let disposables: Vec<&SessionInfo> = sessions
+        .iter()
+        .filter(|s| s.status != "archived" && prefs.map.get(&s.id).map(String::as_str) == Some(DISPOSABLES_GROUP_ID))
+        .collect();
+    let (nodes, count) = build_tree(prefs, &disposables, &HashSet::new());
+    if !nodes.is_empty() {
+        out.push(Section { key: "__disposables__".into(), name: "Disposables".into(), color: None, nodes, count });
+    }
     out
 }
 

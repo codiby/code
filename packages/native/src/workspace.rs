@@ -53,7 +53,8 @@ impl CodibyApp {
             )
     }
 
-    pub(crate) fn render_new_session_stage(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_new_session_stage(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_stage_git(cx);
         div()
             .size_full()
             .flex()
@@ -79,39 +80,11 @@ impl CodibyApp {
                             .when(self.has_remotes(), |d| d.child(self.render_host_chip(cx)))
                             .child(self.render_folder_select(cx))
                             .child("with")
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::zinc_200())
-                                    .child(icon(IconName::Bot, 16., theme::zinc_400()))
-                                    .child("Claude")
-                                    .child(icon(IconName::ChevronDown, 14., theme::zinc_500())),
-                            ),
+                            .child(self.render_provider_select(cx)),
                     )
+                    .children(self.render_stage_status())
                     .child(self.render_composer(false, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_end()
-                            .pr(px(12.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .px(px(8.))
-                                    .py(px(4.))
-                                    .text_size(px(12.))
-                                    .text_color(theme::zinc_500())
-                                    .child(icon(IconName::GitFork, 12., theme::zinc_500()))
-                                    .child("Worktree")
-                                    .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
-                            ),
-                    ),
+                    .child(self.render_stage_footer(cx)),
             )
     }
 }

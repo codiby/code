@@ -45,6 +45,8 @@ pub struct CodibyApp {
     pub(crate) default_permission_mode: Option<String>,
     pub(crate) open_menu: Option<crate::menus::Menu>,
     pub(crate) draft: crate::menus::Draft,
+    /// The new-session stage's sends in flight, direct chats, placeholders.
+    pub(crate) launch: crate::new_session::Launch,
     pub(crate) pasted_images: Vec<crate::composer::PastedImage>,
     pub(crate) palette: Option<crate::palette::Palette>,
     pub(crate) image_viewer: Option<crate::images::Viewer>,
@@ -84,7 +86,7 @@ pub struct CodibyApp {
     pub(crate) _subs: Vec<Subscription>,
 }
 
-fn urlencode(s: &str) -> String {
+pub(crate) fn urlencode(s: &str) -> String {
     s.bytes()
         .map(|b| match b {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' | b'/' => (b as char).to_string(),
@@ -108,7 +110,7 @@ pub(crate) fn new_message_id() -> String {
     format!("{}-{}-{}-{}-{}", &hex[0..8], &hex[8..12], &hex[12..16], &hex[16..20], &hex[20..32])
 }
 
-fn local_user_message(id: &str, text: &str, images: Vec<api::WireImage>) -> ChatMessage {
+pub(crate) fn local_user_message(id: &str, text: &str, images: Vec<api::WireImage>) -> ChatMessage {
     let mut m: ChatMessage = serde_json::from_value(serde_json::json!({"id": id, "role": "user", "content": text, "timestamp": now_ms()}))
         .expect("user message");
     m.images = images;
@@ -187,6 +189,7 @@ impl CodibyApp {
             open_menu: None,
             pasted_images: Vec::new(),
             draft: Default::default(),
+            launch: Default::default(),
             palette: None,
             image_viewer: None,
             git_branches: HashMap::new(),
@@ -230,11 +233,13 @@ impl CodibyApp {
                 self.views_on_connected(cx);
                 self.overlays_on_connected(cx);
                 self.remotes_on_local_connected(cx);
+                self.load_provider_info(cx);
             }
             Event::Disconnected => self.connected = false,
             Event::Sessions(s) => {
                 self.set_local_sessions(s);
                 self.rebuild_sections();
+                self.expand_to_created();
             }
             Event::Preferences(p) => {
                 self.default_models = p
@@ -252,6 +257,7 @@ impl CodibyApp {
                 self.views_on_prefs(&p);
                 self.overlays_on_prefs(&p);
                 self.rebuild_sections();
+                self.expand_to_created();
             }
             Event::SessionState { session_id, messages, partial_text, partial_thinking, streaming, perm_request, interrupted, queued } => {
                 self.activity_snapshot(&session_id, perm_request.is_some(), interrupted);
@@ -266,6 +272,7 @@ impl CodibyApp {
             }
             Event::Message { session_id, message } => {
                 self.chats.entry(session_id).or_default().apply_message(message);
+                self.check_direct_routes(cx);
             }
             Event::PartialText { session_id, text } => {
                 self.chats.entry(session_id).or_default().apply_partial_text(text);
@@ -276,6 +283,7 @@ impl CodibyApp {
             Event::Status { session_id, status, has_queued } => {
                 self.activity_status(&session_id, &status, cx);
                 self.chats.entry(session_id).or_default().apply_status(&status, has_queued);
+                self.check_direct_routes(cx);
             }
             Event::Queue { session_id, queue } => {
                 self.chats.entry(session_id).or_default().apply_queue(queue);
@@ -333,7 +341,9 @@ impl CodibyApp {
                 self.activity_left(&prev);
             }
         }
-        self.client_for(&id).subscribe(&id);
+        if !crate::new_session::is_pending(&id) {
+            self.client_for(&id).subscribe(&id);
+        }
         self.active = Some(id);
         self.refresh_git_branch(cx);
         self.nav = NavView::Sessions;
@@ -397,6 +407,17 @@ impl CodibyApp {
         self.history = None;
         let mut text = self.composer.read(cx).value().trim().to_string();
         let target = self.composer_target();
+        // The new-session stage: the session is created first (`new_session.rs`).
+        if target.is_none() {
+            if !text.is_empty() || !self.pasted_images.is_empty() {
+                self.submit_new(text, window, cx);
+            }
+            return;
+        }
+        // A placeholder has nothing behind it on any bridge yet.
+        if target.as_deref().is_some_and(crate::new_session::is_pending) {
+            return;
+        }
         let replies = target.as_deref().map(|id| self.pending_replies(id, cx)).unwrap_or_default();
         // Quotes with notes are a message on their own, even with an empty composer.
         let has_notes = replies.iter().any(|r| r.note.is_some());
@@ -413,9 +434,8 @@ impl CodibyApp {
         let pasted = std::mem::take(&mut self.pasted_images);
         let images = if pasted.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&pasted) };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
-        match self.composer_target() {
-            Some(id) => self.send_to_session(&id, text, images, &pasted, queue),
-            None => self.create_session_and_send(text, images, cx),
+        if let Some(id) = target {
+            self.send_to_session(&id, text, images, &pasted, queue);
         }
         cx.notify();
     }
@@ -433,6 +453,18 @@ impl CodibyApp {
             .iter()
             .map(|p| api::WireImage { media_type: p.media_type.to_owned(), data: p.data.clone() })
             .collect();
+        self.send_to_session_wire_as(id, &msg_id, text, images, wire_images, queue);
+    }
+
+    /// `send_to_session` with pictures that are already on the wire (a
+    /// direct chat's handoff).
+    pub(crate) fn send_to_session_wire(&mut self, id: &str, text: String, images: Value, wire_images: Vec<api::WireImage>, queue: bool) {
+        let msg_id = new_message_id();
+        self.send_to_session_wire_as(id, &msg_id, text, images, wire_images, queue);
+    }
+
+    fn send_to_session_wire_as(&mut self, id: &str, msg_id: &str, text: String, images: Value, wire_images: Vec<api::WireImage>, queue: bool) {
+        let msg_id = msg_id.to_owned();
         let interrupt_on_send = !queue && self.overlays.prefs.get("interruptOnSend").and_then(Value::as_bool) != Some(false);
         let chat = self.chats.entry(id.to_owned()).or_default();
         let interrupt = if chat.streaming && !interrupt_on_send {

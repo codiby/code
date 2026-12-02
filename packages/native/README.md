@@ -53,6 +53,11 @@ CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png carg
 CODIBY_SNAPSHOT_THREAD=selection|selection-reply|selection-comment|selection-across|selection-word CODIBY_SNAPSHOT=… cargo run --features snapshot
 # press every shortcut on the fixture thread and print the action each one reached:
 CODIBY_LOG_ACTIONS=1 CODIBY_SNAPSHOT_THREAD=keys CODIBY_SNAPSHOT=… cargo run --features snapshot
+# send from the new-session stage (empty folder: a direct chat) and draw the moment
+# after Enter (<stem>-0/-1/-2.png); creates a real session and deletes it afterwards:
+CODIBY_SNAPSHOT_NEWSEND='/tmp|Reply with the single word: ok|/path/pic.png' CODIBY_SNAPSHOT=/tmp/newsend.png cargo run --features snapshot
+# the stage with a folder picked and its provider menu open:
+CODIBY_SNAPSHOT_STAGE_CWD=/some/repo CODIBY_SNAPSHOT_MENU=provider CODIBY_SNAPSHOT=… cargo run --features snapshot
 ```
 
 ## Layout

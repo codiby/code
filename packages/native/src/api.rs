@@ -58,6 +58,88 @@ pub fn send_json(port: u16, method: &str, path: &str, body: &Value) -> anyhow::R
     Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text)? })
 }
 
+fn lenient_agent(timeout: Option<Duration>) -> ureq::Agent {
+    ureq::Agent::config_builder().http_status_as_error(false).timeout_global(timeout).build().into()
+}
+
+/// The server's own `{error}` (or the status) for a refused request.
+fn refusal(status: u16, body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v.get("error").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| format!("HTTP {status}{}", if body.trim().is_empty() { String::new() } else { format!(" — {}", body.chars().take(300).collect::<String>()) }))
+}
+
+/// `GET <path>` → JSON, giving up after `ms`. Blocking.
+pub fn get_json_within(port: u16, path: &str, ms: u64) -> anyhow::Result<Value> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let mut res = lenient_agent(Some(Duration::from_millis(ms))).get(url(port, path)).call()?;
+    if !res.status().is_success() {
+        anyhow::bail!("HTTP {}", res.status().as_u16());
+    }
+    Ok(res.body_mut().read_json()?)
+}
+
+/// `POST /sessions` (`createSession`): the new session, or the bridge's
+/// reason for refusing it. Blocking.
+pub fn create_session(port: u16, body: &Value) -> Result<Value, String> {
+    if port == 0 {
+        return Err("That host is unreachable — its tunnel could not be opened".into());
+    }
+    let mut res = lenient_agent(Some(Duration::from_secs(60))).post(url(port, "/sessions")).send_json(body).map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(refusal(status, &text));
+    }
+    let v: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    if v.get("id").and_then(Value::as_str).is_none() {
+        return Err(format!("Failed to create session: {status}"));
+    }
+    Ok(v)
+}
+
+/// `POST /worktree` (`createWorktree`): follows the server's event stream,
+/// handing each `log` line to `on_log`, and returns the new worktree's path.
+pub fn create_worktree(port: u16, body: &Value, mut on_log: impl FnMut(String)) -> Result<String, String> {
+    use std::io::BufRead as _;
+    if port == 0 {
+        return Err("That host is unreachable — its tunnel could not be opened".into());
+    }
+    let mut res = lenient_agent(None).post(url(port, "/worktree")).send_json(body).map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    if !(200..300).contains(&status) {
+        let text = res.body_mut().read_to_string().unwrap_or_default();
+        return Err(format!("HTTP {status}{}", if text.is_empty() { String::new() } else { format!(" — {}", text.chars().take(300).collect::<String>()) }));
+    }
+    let reader = std::io::BufReader::new(res.body_mut().as_reader());
+    let mut event: Option<String> = None;
+    for line in reader.lines() {
+        let line = line.map_err(|e| e.to_string())?;
+        if let Some(e) = line.strip_prefix("event: ") {
+            event = Some(e.trim().to_owned());
+            continue;
+        }
+        let Some(data) = line.strip_prefix("data: ") else {
+            if line.is_empty() {
+                event = None;
+            }
+            continue;
+        };
+        match event.as_deref() {
+            Some("done") => {
+                let v: Value = serde_json::from_str(data).map_err(|e| e.to_string())?;
+                return v.get("path").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| "no path in the reply".to_owned());
+            }
+            Some("error") => return Err(data.to_owned()),
+            _ => on_log(data.to_owned()),
+        }
+    }
+    Err("The worktree stream ended without a result".into())
+}
+
 /// `GET /providers/<provider>/info` → the model list the composer labels from.
 pub fn fetch_models(port: u16, provider: &str) -> anyhow::Result<Vec<ModelChoice>> {
     #[derive(Deserialize)]
@@ -107,6 +189,9 @@ pub struct SessionInfo {
     pub remote_color: Option<String>,
     #[serde(default, rename = "remoteName")]
     pub remote_name: Option<String>,
+    /// Set on a disposable (a direct chat): archived after this long idle.
+    #[serde(default)]
+    pub disposable_ttl_ms: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -188,8 +273,11 @@ where
 }
 
 impl ChatMessage {
+    /// What the message says. A direct chat's routing inventory and route
+    /// block are left out (`directMessageText`, as `MessageBubble` shows it).
     pub fn text(&self) -> String {
         match &self.content {
+            Value::String(s) if self.tool_name.is_none() => crate::direct::direct_message_text(s).to_owned(),
             Value::String(s) => s.clone(),
             Value::Null => String::new(),
             other => other.to_string(),

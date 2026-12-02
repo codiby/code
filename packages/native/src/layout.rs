@@ -205,6 +205,19 @@ impl Layout {
         });
     }
 
+    /// A small value kept with the layout (the web keeps it in localStorage).
+    pub(crate) fn stored(&self, key: &str) -> Option<String> {
+        self.raw.get(key).and_then(Value::as_str).map(str::to_owned)
+    }
+
+    pub(crate) fn store(&mut self, key: &str, value: &str) {
+        if self.stored(key).as_deref() == Some(value) {
+            return;
+        }
+        self.raw.insert(key.to_owned(), Value::from(value));
+        self.save();
+    }
+
     /// Chat | side flex ratios for a session.
     pub(crate) fn split(&self, session_id: &str) -> [f32; 2] {
         self.splits.get(session_id).copied().unwrap_or(SPLIT_DEFAULT)

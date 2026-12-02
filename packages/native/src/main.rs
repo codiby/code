@@ -9,6 +9,7 @@ mod browser;
 mod browser_window;
 mod chat;
 mod chat_state;
+mod direct;
 mod images;
 #[cfg(feature = "snapshot")]
 mod thread_fixture;
@@ -22,6 +23,7 @@ mod terminal;
 mod titlebar;
 mod workspace;
 mod menus;
+mod new_session;
 mod model;
 mod overlays;
 mod palette;
@@ -131,6 +133,9 @@ mod snapshot {
             view.update(cx, |v, cx| v.apply_theme(true, cx));
         }
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
+        if let Ok(spec) = std::env::var("CODIBY_SNAPSHOT_NEWSEND") {
+            return crate::new_session::snapshot::run(view, window, path, spec, cx);
+        }
         if let Ok(pages) = std::env::var("CODIBY_SNAPSHOT_MD") {
             return markdown_pages(view, window, path, pages.parse().unwrap_or(6), cx);
         }
@@ -182,6 +187,11 @@ mod snapshot {
                     cx.background_executor().timer(Duration::from_millis(400)).await;
                 }
             }
+            // `CODIBY_SNAPSHOT_STAGE_CWD=<folder>` picks the new-session stage's folder.
+            if let Ok(cwd) = std::env::var("CODIBY_SNAPSHOT_STAGE_CWD") {
+                let _ = cx.update(|cx| view.update(cx, |v, cx| { v.draft.cwd = Some(cwd); v.ensure_stage_git(cx); cx.notify(); }));
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+            }
             let created_terminal = crate::terminal::snapshot::run(view.clone(), window, cx).await;
             // `CODIBY_SNAPSHOT_PALETTE=<query>` opens the command palette.
             if let Ok(q) = std::env::var("CODIBY_SNAPSHOT_PALETTE") {
@@ -208,7 +218,7 @@ mod snapshot {
             // `CODIBY_SNAPSHOT_MENU=model|effort|mode|folder` opens that select.
             if let Ok(m) = std::env::var("CODIBY_SNAPSHOT_MENU") {
                 use crate::menus::Menu;
-                let menu = match m.as_str() { "effort" => Menu::Effort, "mode" => Menu::Mode, "folder" => Menu::Folder, "host" => Menu::Host, _ => Menu::Model };
+                let menu = match m.as_str() { "effort" => Menu::Effort, "mode" => Menu::Mode, "folder" => Menu::Folder, "host" => Menu::Host, "provider" => Menu::Provider, _ => Menu::Model };
                 let _ = cx.update(|cx| view.update(cx, |v, cx| { v.open_menu = Some(menu); cx.notify(); }));
             }
             if let Some(nav) = nav {

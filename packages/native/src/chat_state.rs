@@ -62,7 +62,7 @@ impl Chat {
         }
         // The echo of what this client put up itself.
         if msg.role == "user" {
-            if let Some(i) = self.messages.iter().position(|m| m.local && m.role == "user" && (m.id == msg.id || m.content == msg.content)) {
+            if let Some(i) = self.messages.iter().position(|m| m.local && m.role == "user" && (m.id == msg.id || m.content == msg.content || m.text() == msg.text())) {
                 self.messages.remove(i);
             }
         }
@@ -283,6 +283,18 @@ mod tests {
         c.push_local(msg(json!({"id": "local", "role": "user", "content": "hi"})));
         c.apply_message(msg(json!({"id": "server", "role": "user", "content": "hi", "seq": 3})));
         assert_eq!(ids(&c), ["server"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_direct_chat_echo_replaces_the_text_the_user_saw() {
+        let ctx = crate::direct::DirectContext::default();
+        let prompt = crate::direct::direct_prompt("hello", &ctx, "");
+        let mut c = Chat::default();
+        c.push_local(msg(json!({"id": "local", "role": "user", "content": "hello"})));
+        c.apply_message(msg(json!({"id": "server", "role": "user", "content": prompt, "seq": 1})));
+        assert_eq!(ids(&c), ["server"]);
+        assert_eq!(c.messages[0].text(), "hello");
+        assert!(c.streaming);
     }
 
     #[::core::prelude::v1::test]
