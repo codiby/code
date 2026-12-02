@@ -1417,8 +1417,9 @@ impl CodibyApp {
                             .child(format!("Show {} older messages ({hidden} hidden)", hidden.min(200))),
                     );
                 }
+                let env = crate::markdown::ThreadEnv::new(&c.messages, Some(self.markdown_actions(&sid, cx)));
                 for m in &msgs[hidden..] {
-                    if let Some(el) = render_message(m, &c.messages, window, cx) {
+                    if let Some(el) = render_message(m, &c.messages, &env, window, cx) {
                         thread = thread.child(el);
                     }
                 }
@@ -1426,7 +1427,7 @@ impl CodibyApp {
                     thread = thread.child(thought_row(&c.partial_thinking));
                 }
                 if !c.partial_text.is_empty() {
-                    thread = thread.child(assistant_text("ib-partial", &c.partial_text));
+                    thread = thread.child(assistant_text(&c.partial_text, env.ctx("ib-partial"), window, cx));
                 }
             }
             _ => {

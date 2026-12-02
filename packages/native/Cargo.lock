@@ -1103,11 +1103,14 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "markdown",
  "raw-window-handle",
  "regex",
  "serde",
  "serde_json",
+ "syntect",
  "tungstenite",
+ "two-face",
  "ureq",
 ]
 

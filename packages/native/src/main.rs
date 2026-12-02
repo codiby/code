@@ -8,6 +8,7 @@ mod browser;
 mod chat;
 mod composer;
 mod format;
+mod markdown;
 mod sidebar;
 mod statusbar;
 mod terminal;
