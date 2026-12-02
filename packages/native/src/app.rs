@@ -406,6 +406,10 @@ impl Render for CodibyApp {
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
         let drag_capture = self.render_drag_capture(cx);
+        // Native `cx-html` views sit above the window's content: keep them
+        // out of the way of anything drawn over the chat.
+        #[cfg(target_os = "macos")]
+        crate::markdown::begin_frame(palette.is_some() || self.open_menu.is_some() || !overlays.is_empty());
         self.sync_right_panel(window, cx);
         div()
             .size_full()

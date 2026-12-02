@@ -9,6 +9,7 @@ mod chat;
 mod composer;
 mod format;
 mod layout;
+mod markdown;
 mod sidebar;
 mod statusbar;
 mod terminal;
@@ -105,6 +106,9 @@ mod snapshot {
             view.update(cx, |v, cx| v.apply_theme(true, cx));
         }
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
+        if let Ok(pages) = std::env::var("CODIBY_SNAPSHOT_MD") {
+            return markdown_pages(view, window, path, pages.parse().unwrap_or(6), cx);
+        }
         let session = std::env::var("CODIBY_SNAPSHOT_SESSION").ok();
         // `CODIBY_SNAPSHOT_NAV=<view>` opens a nav view before the shot.
         let nav = std::env::var("CODIBY_SNAPSHOT_NAV").ok();
@@ -196,6 +200,66 @@ mod snapshot {
             }
             if let Some((sid, pid)) = created_terminal {
                 crate::terminal::snapshot::kill(&sid, &pid);
+            }
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+    }
+
+    /// `CODIBY_SNAPSHOT_MD=<pages>`: shows the markdown fixture thread and
+    /// writes one shot per viewport, scrolling down, as `<stem>-<n>.png`.
+    fn markdown_pages(view: Entity<crate::app::CodibyApp>, window: AnyWindowHandle, path: String, pages: usize, cx: &mut App) {
+        use crate::markdown::fixture;
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            let _ = cx.update(|cx| {
+                fixture::prime();
+                view.update(cx, |app, cx| {
+                    app.chats.insert(
+                        fixture::SESSION.into(),
+                        crate::app::Chat { messages: fixture::messages(), loaded: true, ..Default::default() },
+                    );
+                    app.active = Some(fixture::SESSION.into());
+                    app.nav = crate::model::NavView::Sessions;
+                    cx.notify();
+                })
+            });
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+            let stem = path.trim_end_matches(".png").to_owned();
+            let mut y = 0.;
+            for page in 0..pages {
+                let _ = cx.update(|cx| view.update(cx, |app, cx| {
+                    app.chat_scroll.set_offset(point(px(0.), px(-y)));
+                    cx.notify();
+                }));
+                let _ = cx.update_window(window, |_, window, _| window.refresh());
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+                let res = cx.update_window(window, |_, window, cx| {
+                    let img = crate::snapshot_frame(window, cx);
+                    (img, window.scale_factor(), window.viewport_size())
+                });
+                let Ok((Ok(mut img), scale, viewport)) = res else {
+                    eprintln!("snapshot: render failed");
+                    break;
+                };
+                #[cfg(target_os = "macos")]
+                for (b, wv) in cx.update(|_| crate::markdown::visible_html_frames()) {
+                    if let Ok(png) = wv.screenshot().await {
+                        if let Ok(shot) = image::load_from_memory(&png) {
+                            let w = (f32::from(b.size.width) * scale) as u32;
+                            let h = (f32::from(b.size.height) * scale) as u32;
+                            let shot = image::imageops::resize(&shot.to_rgba8(), w, h, image::imageops::FilterType::Triangle);
+                            image::imageops::overlay(&mut img, &shot, (f32::from(b.origin.x) * scale) as i64, (f32::from(b.origin.y) * scale) as i64);
+                        }
+                    }
+                }
+                let out = format!("{stem}-{page}.png");
+                match img.save(&out) {
+                    Ok(()) => eprintln!("snapshot: wrote {out}"),
+                    Err(e) => eprintln!("snapshot: save failed: {e}"),
+                }
+                // A viewport minus some overlap, so no row falls between shots.
+                y += f32::from(viewport.height) * 0.6;
             }
             let _ = cx.update(|cx| cx.quit());
         })

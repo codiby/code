@@ -3,9 +3,10 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::component::text::{TextView, TextViewStyle};
+use gpui_kit::component::text::TextViewStyle;
 use serde_json::Value;
 use crate::api::ChatMessage;
+use crate::markdown::{self, Actions, MdCtx, ThreadEnv};
 use crate::ui::icon;
 
 use crate::app::CodibyApp;
@@ -17,8 +18,9 @@ impl CodibyApp {
         let mut thread = div().w_full().max_w(px(864.)).mx_auto().px(px(16.)).py(px(16.)).flex().flex_col().gap(px(4.));
         match chat {
             Some(c) if c.loaded => {
+                let env = ThreadEnv::new(&c.messages, Some(self.markdown_actions(id, cx)));
                 for m in c.messages.iter().filter(|m| m.parent_tool_use_id.is_none()) {
-                    if let Some(el) = render_message(m, &c.messages, window, cx) {
+                    if let Some(el) = render_message(m, &c.messages, &env, window, cx) {
                         thread = thread.child(el);
                     }
                 }
@@ -29,7 +31,7 @@ impl CodibyApp {
                     thread = thread.child(thought_row(&c.partial_thinking));
                 }
                 if !c.partial_text.is_empty() {
-                    thread = thread.child(assistant_text("partial", &c.partial_text));
+                    thread = thread.child(assistant_text(&c.partial_text, env.ctx("partial"), window, cx));
                 } else if c.streaming && c.perm_request.is_none() {
                     thread = thread.child(
                         div().py(px(6.)).text_size(px(12.)).text_color(theme::zinc_500()).child("Working…"),
@@ -79,9 +81,39 @@ impl CodibyApp {
     }
 }
 
+impl CodibyApp {
+    /// What the figures in `session_id`'s messages can do: send the reader's
+    /// pick as the next message, open a file or another session.
+    pub(crate) fn markdown_actions(&self, session_id: &str, cx: &mut Context<Self>) -> std::rc::Rc<Actions> {
+        let weak = cx.entity().downgrade();
+        let sid = session_id.to_owned();
+        let cwd = self.sessions.iter().find(|s| s.id == sid).map(|s| s.cwd.clone()).unwrap_or_default();
+        let names: std::collections::HashMap<String, String> = self.sessions.iter().map(|s| (s.id.clone(), s.name.clone())).collect();
+        std::rc::Rc::new(Actions {
+            send: Box::new({
+                let (weak, sid) = (weak.clone(), sid.clone());
+                move |text, _, cx| {
+                    let _ = weak.update(cx, |this, _| this.client_for(&sid).send_message(&sid, &text));
+                }
+            }),
+            open_file: Box::new({
+                let weak = weak.clone();
+                move |path, _line, _, cx| {
+                    let path = if path.starts_with('/') || cwd.is_empty() { path } else { format!("{}/{path}", cwd.trim_end_matches('/')) };
+                    let _ = weak.update(cx, |this, cx| this.open_file(path, cx));
+                }
+            }),
+            open_session: Box::new(move |id, _, cx| {
+                let _ = weak.update(cx, |this, cx| this.open_session(id, cx));
+            }),
+            session_name: Box::new(move |id| names.get(id).cloned()),
+        })
+    }
+}
+
 /// One thread entry. `all` is the whole thread, so a tool call can find its result.
-pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-    if m.is_tool_result {
+pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadEnv, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    if m.is_tool_result || env.hidden.contains(&m.id) {
         return None;
     }
     if m.is_terminal {
@@ -122,12 +154,12 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], window: &mut 
             let result = all.iter().rev().find(|r| r.is_tool_result && r.tool_use_id.as_deref() == Some(m.id.as_str()));
             tool_row(m, result, window, cx).into_any_element()
         }
-        _ => assistant_text(m.id.clone(), &text).into_any_element(),
+        _ => assistant_text(&text, env.ctx(m.id.clone()), window, cx).into_any_element(),
     })
 }
 
-pub(crate) fn assistant_text(id: impl Into<SharedString>, text: &str) -> impl IntoElement {
-    let id: SharedString = id.into();
+/// `text-[13px] text-zinc-300 leading-relaxed` around the message markdown.
+pub(crate) fn assistant_text(text: &str, ctx: MdCtx, window: &mut Window, cx: &mut App) -> impl IntoElement {
     div()
         .w_full()
         .py(px(4.))
@@ -135,11 +167,7 @@ pub(crate) fn assistant_text(id: impl Into<SharedString>, text: &str) -> impl In
         .text_size(px(13.))
         .line_height(relative(1.625))
         .text_color(theme::zinc_300())
-        .child(
-            TextView::markdown(ElementId::Name(format!("md-{id}").into()), text.to_owned())
-                .style(markdown_style())
-                .selectable(true),
-        )
+        .child(markdown::render(text, &ctx, window, cx))
 }
 
 pub(crate) fn markdown_style() -> TextViewStyle {
