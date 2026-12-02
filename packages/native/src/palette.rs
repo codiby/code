@@ -14,9 +14,6 @@ use crate::ui::icon;
 
 actions!(codiby, [TogglePalette, ToggleSidebar]);
 
-pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-k", TogglePalette, None), KeyBinding::new("cmd-b", ToggleSidebar, None)]);
-}
 
 #[derive(Clone, Debug)]
 pub(crate) enum Run {

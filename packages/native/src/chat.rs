@@ -199,7 +199,9 @@ impl CodibyApp {
         let el = match row {
             Row::Top => return col.h(px(12.)).into_any_element(),
             Row::Bottom => return col.h(px(16.)).into_any_element(),
-            Row::Msg(i) => c.messages.get(i).and_then(|m| render_message(m, &c.messages, &env, window, cx)),
+            Row::Msg(i) => c.messages.get(i).and_then(|m| {
+                crate::selection::with_owner(m.id.clone().into(), crate::selection::order_base(i), || render_message(m, &c.messages, &env, window, cx))
+            }),
             Row::Perm => c.perm_request.as_ref().map(|req| self.render_permission(&sid, req, cx)),
             Row::Thinking => Some(thought_row(&c.partial_thinking).into_any_element()),
             Row::Partial => Some(assistant_text(&c.partial_text, env.streaming_ctx("partial"), window, cx).into_any_element()),
@@ -212,7 +214,9 @@ impl CodibyApp {
                         let _ = weak.update(cx, |this, cx| this.cancel_queued(&sid2, &qid, cx));
                     })
                 };
-                user_bubble(&q.id, q.content.clone(), &q.images, open_image(&env), Some(cancel))
+                let (text, replies) = crate::reply::read_replies(&q.content);
+                let body = user_body(&q.id, &text, &env, window, cx);
+                user_bubble(&q.id, body, &replies, &q.images, open_image(&env), Some(cancel))
             }),
             Row::Loading => Some(loading().into_any_element()),
         };
@@ -247,11 +251,29 @@ impl CodibyApp {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(div().id("chat-scroll").flex_1().min_w_0().h_full().child(thread))
+                    .child(
+                        div()
+                            .id("chat-scroll")
+                            .track_focus(&self.thread_focus)
+                            .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
+                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.thread_focus.focus(window, cx)))
+                            .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(thread),
+                    )
                     .children(self.render_drawer(cx)),
             )
             .child(div().flex_none().w_full().max_w(px(896.)).mx_auto().px(px(0.)).pb(px(12.)).child(self.render_composer(true, cx)))
             .children(self.render_terminals_bar(id, cx))
+    }
+
+    /// The list row that shows message `id` of the active thread.
+    pub(crate) fn thread_row_of(&self, id: &str) -> Option<usize> {
+        let t = self.thread.borrow();
+        let c = self.chats.get(&t.session)?;
+        t.rows.iter().position(|r| matches!(r, Row::Msg(i) if c.messages.get(*i).is_some_and(|m| m.id == id)))
     }
 
     /// Follows the end of the thread again, as after opening it.
@@ -311,7 +333,11 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadE
     }
     let text = m.text();
     Some(match m.role.as_str() {
-        "user" => user_bubble(&m.id, text, &m.images, open_image(env), None),
+        "user" => {
+            let (body, replies) = crate::reply::read_replies(&text);
+            let body = user_body(&m.id, &body, env, window, cx);
+            user_bubble(&m.id, body, &replies, &m.images, open_image(env), None)
+        }
         "system" if !m.images.is_empty() => {
             // A picture posted into the chat (`post_image_to_session`).
             let open = open_image(env);
@@ -354,7 +380,8 @@ fn open_image(env: &ThreadEnv) -> Option<Rc<dyn Fn(String, &mut Window, &mut App
 /// `cancel` it is a queued one: dimmed, dashed, a `Queued` line and an `×`.
 pub(crate) fn user_bubble(
     id: &str,
-    text: String,
+    body: Option<AnyElement>,
+    replies: &[crate::reply::MessageReply],
     images: &[crate::api::WireImage],
     open: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
     cancel: Option<Rc<dyn Fn(&mut Window, &mut App)>>,
@@ -371,12 +398,17 @@ pub(crate) fn user_bubble(
         .line_height(relative(1.625))
         .text_color(theme::zinc_300())
         .when(pending, |d| d.opacity(0.5).border_1().border_dashed().border_color(theme::rgba(0xfb718566)))
+        .when(!replies.is_empty(), |d| {
+            d.child(div().mb(px(8.)).flex().flex_col().gap(px(6.)).children(
+                replies.iter().enumerate().map(|(i, r)| crate::quote_ui::reply_card(r, (replies.len() > 1).then_some(i), None)),
+            ))
+        })
         .when(!images.is_empty(), |d| {
-            d.child(div().flex().flex_wrap().gap(px(6.)).when(!text.is_empty() || pending, |d| d.mb(px(6.))).children(
+            d.child(div().flex().flex_wrap().gap(px(6.)).when(body.is_some() || pending, |d| d.mb(px(6.))).children(
                 images.iter().enumerate().map(|(i, im)| crate::images::thumb(&crate::images::key(id, i), im, 560., 160., true, open.clone())),
             ))
         })
-        .when(!text.is_empty(), |d| d.child(text))
+        .children(body)
         .when(pending, |d| {
             d.child(
                 div()
@@ -419,6 +451,15 @@ pub(crate) fn user_bubble(
         );
     }
     div().w_full().flex().justify_end().py(px(6.)).child(wrap).into_any_element()
+}
+
+/// A user message's own text: Markdown in `text-zinc-200`, as the web
+/// renders it, so it can be selected and quoted like a reply.
+fn user_body(id: &str, text: &str, env: &ThreadEnv, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+    if text.is_empty() {
+        return None;
+    }
+    Some(div().text_color(theme::zinc_200()).child(markdown::render(text, &env.ctx(id.to_owned()), window, cx)).into_any_element())
 }
 
 /// `text-[13px] text-zinc-300 leading-relaxed` around the message markdown.

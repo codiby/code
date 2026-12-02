@@ -110,12 +110,17 @@ pub struct RichText {
     runs: Runs,
     on_link: Option<LinkHandler>,
     order: u64,
+    /// The message this run belongs to and its reading-order base
+    /// (`selection::with_owner`), when it is part of a thread.
+    owner: Option<(SharedString, u64)>,
     styled: Option<StyledText>,
 }
 
 impl RichText {
     pub fn new(id: impl Into<ElementId>, runs: Runs) -> Self {
-        Self { id: id.into(), runs, on_link: None, order: 0, styled: None }
+        let owner = crate::selection::current_owner();
+        let order = owner.as_ref().map_or(0, |o| o.1);
+        Self { id: id.into(), runs, on_link: None, order, owner, styled: None }
     }
 
     pub fn on_link(mut self, f: Option<LinkHandler>) -> Self {
@@ -125,7 +130,7 @@ impl RichText {
 
     /// Reading order among the runs of one message.
     pub fn order(mut self, n: u64) -> Self {
-        self.order = n;
+        self.order = self.owner.as_ref().map_or(0, |o| o.1) + n;
         self
     }
 }
@@ -198,6 +203,9 @@ impl Element for RichText {
     ) -> Hitbox {
         let styled = self.styled.as_mut().unwrap();
         styled.prepaint(global_id, inspector_id, bounds, &mut (), window, cx);
+        if let Some((owner, _)) = &self.owner {
+            crate::selection::prepaint_run(owner, self.order, &self.runs.text);
+        }
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         let reg = TextSelectionRegistration::new(hitbox.clone(), bounds)
             .with_document_order(self.order)
@@ -238,6 +246,11 @@ impl Element for RichText {
         let projection = state
             .handle
             .update_runs(&[TextSelectionRun::new(text, layout.clone(), bounds).with_document_order(self.order)], cx);
+        let selected = projection.ranges().iter().flatten().cloned().next();
+        if let Some((owner, _)) = &self.owner {
+            let marks = crate::selection::paint_run(state.handle.entity_id(), owner, self.order, &self.runs.text, &layout, selected.clone());
+            paint_marks(&layout, &self.runs.text, &marks, font_size, window, cx);
+        }
         let color = gpui_kit::base::Theme::global(cx).tokens.colors.selection;
         for range in projection.ranges().iter().flatten().cloned() {
             paint_selection(&layout, range, color, window);
@@ -320,6 +333,43 @@ fn line_spans(layout: &TextLayout, text: &str, range: Range<usize>, font_size: P
         }
     }
     out
+}
+
+/// Pending quotes over the text (`::highlight(codiby-reply)` in
+/// global.css): a violet wash and underline, brighter for the hot one, and
+/// a numbered badge at the end of each when several are pending.
+fn paint_marks(layout: &TextLayout, text: &str, marks: &[crate::selection::RunMark], font_size: Pixels, window: &mut Window, cx: &mut App) {
+    let line_h = layout.line_height();
+    let violet = crate::theme::rgb(0xa78bfa);
+    for m in marks {
+        let (wash, line) = if m.hot { (0.38, 1.) } else { (0.18, 0.9) };
+        let spans = line_spans(layout, text, m.range.clone(), font_size);
+        for (x0, x1, y) in &spans {
+            window.paint_quad(gpui_kit::fill(Bounds::from_corners(point(*x0, *y), point(*x1, *y + line_h)), crate::theme::alpha(violet, wash)));
+            let base = *y + (line_h + font_size) / 2. + px(1.);
+            window.paint_quad(gpui_kit::fill(Bounds::from_corners(point(*x0, base), point(*x1, base + px(1.5))), crate::theme::alpha(violet, line)));
+        }
+        let (Some(n), Some((_, x1, y))) = (m.badge, spans.last()) else { continue };
+        let label: SharedString = n.to_string().into();
+        let run = TextRun {
+            len: label.len(),
+            font: Font { weight: FontWeight::BOLD, ..font(crate::theme::FONT_SANS) },
+            color: gpui_kit::white(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let shaped = window.text_system().shape_line(label, px(9.5), &[run], None);
+        let w = (shaped.width + px(8.)).max(px(15.));
+        let b = Bounds::new(point(*x1 + px(2.), *y - px(7.) + (line_h - font_size) / 2.), size(w, px(15.)));
+        let fill = if m.hot { crate::theme::rgb(0x8b5cf6) } else { crate::theme::rgb(0x7c3aed) };
+        if m.hot {
+            window.paint_quad(quad(b.dilate(px(2.)), px(10.), crate::theme::alpha(crate::theme::rgb(0xc4b5fd), 0.6), px(0.), transparent_black(), BorderStyle::Solid));
+        }
+        window.paint_quad(quad(b, px(7.5), fill, px(0.), transparent_black(), BorderStyle::Solid));
+        let origin = point(b.left() + (w - shaped.width) / 2., b.top());
+        let _ = shaped.paint(origin, px(15.), TextAlign::Left, None, window, cx);
+    }
 }
 
 fn paint_selection(layout: &TextLayout, range: Range<usize>, color: Hsla, window: &mut Window) {
