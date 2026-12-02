@@ -745,6 +745,16 @@ async fn handle(view: &WebView, action: &str, args: &Value, executor: &Backgroun
 }
 
 /// Lets the window's first frame hand over its `NSView`.
+/// A press on GPUI's own content takes keyboard input back from a web view
+/// (or from the window, after a focused view left it), so the field GPUI
+/// focuses gets the keys again.
+pub(crate) fn reclaim_keyboard(window: &Window) {
+    if let Some(v) = content_view(window) {
+        // SAFETY: the window's live GPUI view, on the main thread.
+        unsafe { codiby_webview::focus_host(v) };
+    }
+}
+
 pub(crate) fn content_view(window: &Window) -> Option<NonNull<c_void>> {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {

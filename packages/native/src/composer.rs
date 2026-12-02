@@ -187,8 +187,13 @@ impl CodibyApp {
             .children(target.as_deref().and_then(|id| self.render_reply_tray(id, cx)))
             .child(
                 self.composer_handlers(div(), cx)
+                    .relative()
                     .pt(px(14.))
                     .px(px(16.))
+                    .child({
+                        let at = self.composer_bounds.clone();
+                        canvas(move |b, _, _| at.set(Some(b)), |_, _, _, _| {}).absolute().top_0().left_0().size_full()
+                    })
                     .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Paste, _, cx| {
                         if this.paste_images(cx) {
                             cx.stop_propagation();

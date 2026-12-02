@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "macos")]
-pub use macos::{InputRoute, WebView};
+pub use macos::{InputRoute, WebView, focus_host};
 
 mod cdp;
 #[cfg(target_os = "windows")]

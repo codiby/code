@@ -40,6 +40,8 @@ mod views;
 mod webview_spike;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod browser_selftest;
+#[cfg(all(feature = "snapshot", target_os = "macos"))]
+mod typing_selftest;
 #[cfg(feature = "snapshot")]
 mod perf;
 
@@ -110,6 +112,10 @@ mod snapshot {
         #[cfg(target_os = "macos")]
         if std::env::var("CODIBY_BROWSER_SELFTEST").is_ok() {
             return crate::browser_selftest::run(view, Some(window), cx);
+        }
+        #[cfg(target_os = "macos")]
+        if std::env::var("CODIBY_SELFTEST_TYPING").is_ok() {
+            return crate::typing_selftest::run(view, window, cx);
         }
         if let Ok(target) = std::env::var("CODIBY_PERF") {
             if std::env::var("CODIBY_THEME").as_deref() == Ok("light") {

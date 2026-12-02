@@ -1,7 +1,7 @@
 //! macOS backend: a `WKWebView` added as a subview of the host's `NSView`.
 #![allow(unused_unsafe)]
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::future::Future;
 use std::ptr::NonNull;
@@ -13,7 +13,8 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
+    NSApplication, NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSResponder,
+    NSView,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
@@ -26,6 +27,109 @@ use objc2_web_kit::{
 use serde_json::Value;
 
 use crate::{ConsoleMessage, Dialog, DialogKind, Error, INJECT_JS, Modifiers, MouseButton, NetworkRequest, Rect, Result, now_ms};
+
+/// Who may make the web view first responder, and whom to give keyboard
+/// input back to after this side drove it.
+#[derive(Default)]
+struct FocusState {
+    /// Set while this side makes the view first responder on purpose.
+    allow: Cell<bool>,
+    /// The responder synthetic input took the keys from, given them back
+    /// shortly after (WebKit still has the keys in flight when the call
+    /// returns). Cleared by a person pressing in the page.
+    restore_to: RefCell<Option<Retained<NSResponder>>>,
+}
+
+define_class!(
+    /// A `WKWebView` that takes keyboard input only when asked: a press on
+    /// it, or this side driving it. A page focusing one of its own fields
+    /// (`autofocus`, `el.focus()`) would otherwise make WebKit take first
+    /// responder from the host, and the host's keys would land in the page.
+    #[unsafe(super(WKWebView, NSView, NSResponder, NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "CodibyWKWebView"]
+    #[ivars = FocusState]
+    struct GuardedWebView;
+
+    impl GuardedWebView {
+        #[unsafe(method(becomeFirstResponder))]
+        fn become_first_responder(&self) -> Bool {
+            let pressed = self.pressed_now();
+            if !self.ivars().allow.get() && !pressed {
+                // AppKit has already taken first responder from the host and
+                // leaves it with the window: the host gets it back next turn.
+                unsafe {
+                    let _: () = msg_send![self, performSelector: sel!(codibyRestoreHost), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.0f64];
+                }
+                return Bool::NO;
+            }
+            if pressed {
+                // A person chose the page: it keeps the keys.
+                self.ivars().restore_to.borrow_mut().take();
+            }
+            unsafe { msg_send![super(self), becomeFirstResponder] }
+        }
+
+        #[unsafe(method(codibyRestoreHost))]
+        fn restore_host(&self) {
+            let (Some(w), Some(parent)) = (self.window(), unsafe { self.superview() }) else { return };
+            let window_has_it = w.firstResponder().is_none_or(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<c_void>(), Retained::as_ptr(&w).cast()));
+            if window_has_it {
+                w.makeFirstResponder(Some(&parent));
+            }
+        }
+
+        #[unsafe(method(codibyRestoreFocus))]
+        fn restore_focus(&self) {
+            let Some(prev) = self.ivars().restore_to.borrow_mut().take() else { return };
+            let Some(w) = self.window() else { return };
+            if view_has_focus(self) {
+                w.makeFirstResponder(Some(&prev));
+            }
+        }
+    }
+);
+
+impl GuardedWebView {
+    fn new(mtm: MainThreadMarker, frame: CGRect, config: &WKWebViewConfiguration) -> Retained<Self> {
+        let this = Self::alloc(mtm).set_ivars(FocusState::default());
+        unsafe { msg_send![super(this), initWithFrame: frame, configuration: config] }
+    }
+
+    /// Whether the event being handled is a mouse press on this view.
+    fn pressed_now(&self) -> bool {
+        let Some(ev) = NSApplication::sharedApplication(self.mtm()).currentEvent() else { return false };
+        if !matches!(ev.r#type(), NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown) {
+            return false;
+        }
+        let Some(w) = self.window() else { return false };
+        if ev.windowNumber() != w.windowNumber() {
+            return false;
+        }
+        let p = self.convertPoint_fromView(ev.locationInWindow(), None);
+        let b = self.bounds();
+        p.x >= b.origin.x && p.y >= b.origin.y && p.x < b.origin.x + b.size.width && p.y < b.origin.y + b.size.height
+    }
+
+    /// Gives the keys back to `restore_to` once WebKit is done with the
+    /// synthetic ones (re-armed by every call).
+    fn restore_focus_soon(&self) {
+        unsafe {
+            let _: () = msg_send![objc2::class!(NSObject), cancelPreviousPerformRequestsWithTarget: self, selector: sel!(codibyRestoreFocus), object: std::ptr::null::<AnyObject>()];
+            let _: () = msg_send![self, performSelector: sel!(codibyRestoreFocus), withObject: std::ptr::null::<AnyObject>(), afterDelay: 0.3f64];
+        }
+    }
+}
+
+/// Whether `view` (or something inside it) is its window's first responder.
+fn view_has_focus(view: &NSView) -> bool {
+    let Some(w) = view.window() else { return false };
+    let Some(r) = w.firstResponder() else { return false };
+    match r.downcast_ref::<NSView>() {
+        Some(v) => unsafe { v.isDescendantOf(view) },
+        None => false,
+    }
+}
 
 enum Reply {
     Alert(RcBlock<dyn Fn()>),
@@ -272,7 +376,7 @@ pub enum InputRoute {
 }
 
 pub struct WebView {
-    view: Retained<WKWebView>,
+    view: Retained<GuardedWebView>,
     handler: Retained<Handler>,
     shared: Rc<Shared>,
     mtm: MainThreadMarker,
@@ -321,9 +425,7 @@ impl WebView {
             ucc.addUserScript(&script);
             ucc.addScriptMessageHandler_name(ProtocolObject::from_ref(&*handler), ns_string!("cb"));
         }
-        let view = unsafe {
-            WKWebView::initWithFrame_configuration(WKWebView::alloc(mtm), to_ns_rect(parent, frame), &config)
-        };
+        let view = GuardedWebView::new(mtm, to_ns_rect(parent, frame), &config);
         unsafe {
             view.setUIDelegate(Some(ProtocolObject::from_ref(&*handler)));
             view.setInspectable(true);
@@ -361,7 +463,7 @@ impl WebView {
     /// throughout (this side holds the only strong reference while it is
     /// detached), so the page, its history, cookies, the console / network
     /// buffers and a dialog left open all carry over; nothing reloads.
-    /// Keyboard focus follows when the view had it.
+    /// Keyboard focus follows when the view had it and is shown.
     ///
     /// # Safety
     /// `parent` must be a live `NSView*`, and this must run on the main thread.
@@ -373,11 +475,13 @@ impl WebView {
             return Ok(());
         }
         let had_focus = self.has_focus();
+        // The window it leaves gives keyboard input back to the host view.
+        self.give_back_focus();
         self.view.removeFromSuperview();
         self.view.setFrame(to_ns_rect(parent, frame));
         parent.addSubview(&self.view);
-        if had_focus {
-            self.focus_view();
+        if had_focus && !self.view.isHidden() {
+            self.take_focus();
         }
         Ok(())
     }
@@ -390,12 +494,7 @@ impl WebView {
 
     /// Whether the view (or something inside it) is its window's first responder.
     fn has_focus(&self) -> bool {
-        let Some(w) = self.view.window() else { return false };
-        let Some(r) = w.firstResponder() else { return false };
-        match r.downcast_ref::<NSView>() {
-            Some(v) => unsafe { v.isDescendantOf(&self.view) },
-            None => false,
-        }
+        view_has_focus(&self.view)
     }
 
     /// Stops the view painting its own white canvas, so a page with a
@@ -406,7 +505,23 @@ impl WebView {
     }
 
     pub fn set_visible(&self, visible: bool) {
+        if !visible {
+            // A hidden view can't be typed into: the host gets the keys back.
+            self.give_back_focus();
+        }
         self.view.setHidden(!visible);
+    }
+
+    /// If the view has keyboard input, hands it to the view it sits in (the
+    /// host's own view).
+    fn give_back_focus(&self) {
+        self.view.ivars().restore_to.borrow_mut().take();
+        if !self.has_focus() {
+            return;
+        }
+        if let (Some(w), Some(parent)) = (self.view.window(), unsafe { self.view.superview() }) {
+            w.makeFirstResponder(Some(&parent));
+        }
     }
 
     pub fn is_visible(&self) -> bool {
@@ -512,7 +627,6 @@ impl WebView {
 
     /// Focuses the element behind `r` without clicking it.
     pub async fn focus(&self, r: &str) -> Result<()> {
-        self.focus_view();
         self.evaluate(&format!("window.__cb.el({}).focus(); return true;", Value::from(r))).await.map(|_| ())
     }
 
@@ -534,23 +648,26 @@ impl WebView {
         };
         let moved = self.mouse_event(NSEventType::MouseMoved, x, y, 0)?;
         self.deliver(&moved);
-        for count in if double { 1..=2 } else { 1..=1 } {
-            let d = self.mouse_event(down, x, y, count)?;
-            self.deliver(&d);
-            let u = self.mouse_event(up, x, y, count)?;
-            self.deliver(&u);
-        }
-        Ok(())
+        self.driven(|| {
+            for count in if double { 1..=2 } else { 1..=1 } {
+                let d = self.mouse_event(down, x, y, count)?;
+                self.deliver(&d);
+                let u = self.mouse_event(up, x, y, count)?;
+                self.deliver(&u);
+            }
+            Ok(())
+        })
     }
 
     /// Types `text` into the focused element, one native key event per character.
     pub fn type_text(&self, text: &str) -> Result<()> {
-        self.focus_view();
-        for ch in text.chars() {
-            let s = ch.to_string();
-            self.key(&s, 0)?;
-        }
-        Ok(())
+        self.driven(|| {
+            for ch in text.chars() {
+                let s = ch.to_string();
+                self.key(&s, 0)?;
+            }
+            Ok(())
+        })
     }
 
     /// Presses a named key (see [`crate::KEYS`]) or a single character.
@@ -560,7 +677,6 @@ impl WebView {
 
     /// Presses a key with modifiers held, e.g. from [`crate::parse_key_combo`].
     pub fn press_key_with(&self, name: &str, mods: Modifiers) -> Result<()> {
-        self.focus_view();
         let (chars, code): (&str, u16) = match name {
             "Enter" => ("\r", 36),
             "Tab" => ("\t", 48),
@@ -584,7 +700,7 @@ impl WebView {
         if mods.alt { flags |= NSEventModifierFlags::Option; }
         if mods.shift { flags |= NSEventModifierFlags::Shift; }
         if mods.meta { flags |= NSEventModifierFlags::Command; }
-        self.key_with(chars, code, flags)
+        self.driven(|| self.key_with(chars, code, flags))
     }
 
     pub fn console_messages(&self) -> Vec<ConsoleMessage> {
@@ -625,6 +741,18 @@ impl WebView {
     }
 
     // ── Native input ───────────────────────────────────────────────────────
+
+    /// The content `NSView` of the window the view is in.
+    pub fn window_view(&self) -> Option<NonNull<c_void>> {
+        let cv = self.view.window()?.contentView()?;
+        NonNull::new(Retained::as_ptr(&cv) as *mut c_void)
+    }
+
+    /// `(x, y)` of the page (CSS px) in the window's coordinates, bottom-left origin.
+    pub fn window_point_of(&self, x: f64, y: f64) -> (f64, f64) {
+        let p = self.window_point(x, y);
+        (p.x, p.y)
+    }
 
     fn window_point(&self, x: f64, y: f64) -> CGPoint {
         let local = if self.view.isFlipped() {
@@ -699,10 +827,36 @@ impl WebView {
         Ok(())
     }
 
-    fn focus_view(&self) {
+    /// Makes the view first responder (it accepts while this runs).
+    fn take_focus(&self) {
         if let Some(w) = self.view.window() {
+            self.view.ivars().allow.set(true);
             w.makeFirstResponder(Some(&self.view));
+            self.view.ivars().allow.set(false);
         }
+    }
+
+    /// Runs synthetic input with the view holding keyboard input, then gives
+    /// it back to whoever had it, unless that was this view already (a person
+    /// who clicked into the page keeps typing there).
+    fn driven<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        let state = self.view.ivars();
+        if !self.has_focus() {
+            if let Some(w) = self.view.window() {
+                let previous = w.firstResponder();
+                self.take_focus();
+                if self.has_focus() {
+                    *state.restore_to.borrow_mut() = previous;
+                }
+            }
+        }
+        state.allow.set(true);
+        let out = f();
+        state.allow.set(false);
+        if state.restore_to.borrow().is_some() {
+            self.view.restore_focus_soon();
+        }
+        out
     }
 
     fn deliver(&self, ev: &NSEvent) {
@@ -742,6 +896,7 @@ impl Drop for WebView {
                 let nil: *const AnyObject = std::ptr::null();
                 let _: () = msg_send![&*self.view, _setResourceLoadDelegate: nil];
             }
+            self.give_back_focus();
             self.view.removeFromSuperview();
         }
         let _ = &self.handler;
@@ -786,4 +941,20 @@ fn png_of(img: &NSImage) -> Result<Vec<u8>> {
     let png = unsafe { rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &props) }
         .ok_or_else(|| Error("PNG encoding failed".into()))?;
     Ok(png.to_vec())
+}
+
+/// Gives keyboard input to `host` (a window's own content view) if a web
+/// view, or the window itself, has it. Hosts call this on a press in their
+/// own content: AppKit doesn't move first responder for a view that doesn't
+/// accept it on click, so a web view clicked earlier would keep the keys.
+///
+/// # Safety
+/// `host` must be a live `NSView*`, and this must run on the main thread.
+pub unsafe fn focus_host(host: NonNull<c_void>) {
+    let host: &NSView = unsafe { host.cast::<NSView>().as_ref() };
+    let Some(w) = host.window() else { return };
+    let is_host = w.firstResponder().is_some_and(|r| std::ptr::eq(Retained::as_ptr(&r).cast::<c_void>(), (host as *const NSView).cast()));
+    if !is_host {
+        w.makeFirstResponder(Some(host));
+    }
 }

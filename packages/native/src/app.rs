@@ -69,6 +69,8 @@ pub struct CodibyApp {
     pub(crate) remotes: crate::remotes::Remotes,
     /// Pane sizes and the drag resizing one (`layout.rs`).
     pub(crate) layout: crate::layout::Layout,
+    /// Where the composer's text field was last laid out (self-tests click it).
+    pub(crate) composer_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
     pub(crate) quotes: crate::quote_ui::Quotes,
     /// Focused by a press in the thread, so keys reach the thread (the
@@ -121,7 +123,9 @@ impl CodibyApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (client, events) = api::connect(api::server_port());
         let composer = cx.new(|cx| {
-            TextareaState::new(window, cx).placeholder("Send a message…").auto_grow(1, 10)
+            // Enter sends and Shift+Enter breaks the line, as in the web composer;
+            // a plain Enter must not leave a newline behind in an empty draft.
+            TextareaState::new(window, cx).placeholder("Send a message…").auto_grow(1, 10).submit_on_enter(true)
         });
         let sub = cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
@@ -202,6 +206,7 @@ impl CodibyApp {
             overlays: Default::default(),
             remotes: Default::default(),
             layout: crate::layout::Layout::load(),
+            composer_bounds: Default::default(),
             quotes: Default::default(),
             thread_focus: cx.focus_handle(),
             esc_armed: None,
@@ -529,6 +534,10 @@ impl Render for CodibyApp {
             // A press anywhere but the bar takes it away; the end of one
             // places it again over whatever is selected then.
             .on_any_mouse_down(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
+            .capture_any_mouse_down(|_, _window, _| {
+                #[cfg(target_os = "macos")]
+                crate::browser::reclaim_keyboard(_window);
+            })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
             .flex()
             .flex_col()

@@ -114,6 +114,14 @@ snapshot` drives all actions against the fixture page docked, popped out and
 docked again, checking page state across each move (`CODIBY_SNAPSHOT=<stem>.png`
 also saves `<stem>-detached.png` and `<stem>-placeholder.png`).
 
+Web views take keyboard input only from a press on them or from the agent's
+synthetic input (which hands it back afterwards); a page focusing its own
+field can't take it, and a press on GPUI content takes it back.
+`CODIBY_SELFTEST_TYPING=1 cargo run --features snapshot` clicks the composer
+and types with real AppKit events next to a docked, clicked, agent-driven and
+popped-out browser, a cx-html frame, the palette and the new-session stage,
+logging the first responder; it exits 1 on any failure.
+
 Terminals: the session's PTYs in a tabbed pane beside the chat (live output
 through a VT emulator: colours, cursor, alternate screen, scrollback; keys,
 paste and resize go to the PTY), the collapsed "Terminals" bar under the

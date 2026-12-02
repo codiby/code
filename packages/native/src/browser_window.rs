@@ -71,6 +71,7 @@ impl Render for BrowserWindow {
         }
         div()
             .size_full()
+            .capture_any_mouse_down(|_, window, _| crate::browser::reclaim_keyboard(window))
             .on_action(cx.listener(|this, _: &crate::shortcuts::CloseTab, window, cx| {
                 let sid = this.session_id.clone();
                 if let Some(app) = this.app.upgrade() {

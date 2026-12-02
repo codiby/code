@@ -467,7 +467,7 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         let windows = d.windows();
         let out = d.detached_window(SID);
         d.check(w.is_some() && out.is_none() && windows == base && wv.parent() == main_parent, "Dock closes the window, view back", format!("{windows} windows"));
-        let palette = d.read(|a, _| a.palette_actions().iter().map(|a| a.label.clone()).filter(|l| l.contains("rowser")).collect::<Vec<_>>()).unwrap_or_default();
+        let palette = d.read(|a, _| a.palette_actions().iter().filter(|a| a.section == "Browser").map(|a| a.label.clone()).collect::<Vec<_>>()).unwrap_or_default();
         d.check(palette == ["Pop out browser"], "palette offers Pop out when docked", format!("{palette:?}"));
 
         // Two sessions out at once.
@@ -485,7 +485,7 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         }
         let windows = d.windows();
         d.check(w1.is_some() && w2.is_some() && w1 != w2 && windows == base + 2, "two sessions popped out at once", format!("{windows} windows"));
-        let palette = d.read(|a, _| a.palette_actions().iter().map(|a| a.label.clone()).filter(|l| l.contains("rowser")).collect::<Vec<_>>()).unwrap_or_default();
+        let palette = d.read(|a, _| a.palette_actions().iter().filter(|a| a.section == "Browser").map(|a| a.label.clone()).collect::<Vec<_>>()).unwrap_or_default();
         d.check(palette == ["Show browser window", "Dock browser"], "palette offers Show / Dock when out", format!("{palette:?}"));
         let a = d.call_on(SID, "evaluate", json!({"function": "() => location.href"})).await;
         let b = d.call_on(SID2, "snapshot", json!({})).await;
