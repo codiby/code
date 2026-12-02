@@ -14,8 +14,8 @@
 //!
 //! `CODIBY_PERF_HISTORY=<n>` also pages up to `n` older messages of a real
 //! session in from `GET /sessions/:id/messages` and prepends them, the way
-//! scrolling up past the first page would. `CODIBY_PERF_OUT=<file>` writes
-//! the results as JSON.
+//! scrolling up past the first page would. `CODIBY_PERF_STEP=<px>` sets the
+//! scroll step. `CODIBY_PERF_OUT=<file>` writes the results as JSON.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
@@ -111,10 +111,12 @@ impl Phase {
     }
 }
 
-/// One hand-drawn frame: (draw ms, of which `CodibyApp::render` ms).
-fn draw(window: AnyWindowHandle, cx: &mut AsyncApp) -> (f64, f64) {
+/// One hand-drawn frame after a `cx.notify()` of the app, which is what an
+/// event, a hover or a scroll step costs: (draw ms, of which
+/// `CodibyApp::render` ms).
+fn draw(view: &Entity<CodibyApp>, window: AnyWindowHandle, cx: &mut AsyncApp) -> (f64, f64) {
     cx.update_window(window, |_, window, cx| {
-        window.refresh();
+        view.update(cx, |_, cx| cx.notify());
         let r0 = render_ns();
         let t = Instant::now();
         window.draw(cx).clear(cx);
@@ -189,7 +191,7 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
             }
             data_ms = t0.elapsed().as_secs_f64() * 1000.;
         }
-        let (first_ms, first_render) = draw(window, cx);
+        let (first_ms, first_render) = draw(&view, window, cx);
         let first_total = t0.elapsed().as_secs_f64() * 1000.;
         let (msgs, name) = cx.update(|cx| {
             let app = view.read(cx);
@@ -220,7 +222,7 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
                     cx.notify();
                 })
             });
-            let (ms, _) = draw(window, cx);
+            let (ms, _) = draw(&view, window, cx);
             let total = cx.update(|cx| view.read(cx).chats.get(&session).map(|c| c.messages.len()).unwrap_or(0));
             eprintln!("perf: prepended {n} older messages ({total} total), frame {ms:.1} ms");
             report["messages"] = json!(total);
@@ -229,7 +231,7 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
 
         // Warm caches the way a few seconds of looking at the thread would.
         for _ in 0..3 {
-            draw(window, cx);
+            draw(&view, window, cx);
         }
 
         // ── Idle ────────────────────────────────────────────────────────
@@ -244,8 +246,10 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
         idle.extra.push(("self_renders", json!(idle_renders)));
         let forced = phase(|| async {
             let mut p = Phase::default();
-            for _ in 0..60 {
-                let (ms, r) = draw(window, cx);
+            // `CODIBY_PERF_IDLE_FRAMES` stretches this out to profile it.
+            let n = std::env::var("CODIBY_PERF_IDLE_FRAMES").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+            for _ in 0..n {
+                let (ms, r) = draw(&view, window, cx);
                 p.frames.push(ms);
                 p.render.push(r);
                 timer(30).await;
@@ -261,17 +265,20 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
 
         // ── Scroll ──────────────────────────────────────────────────────
         let _ = cx.update(|cx| view.update(cx, |app, _| app.perf_scroll_top()));
-        draw(window, cx);
-        draw(window, cx);
+        draw(&view, window, cx);
+        draw(&view, window, cx);
         let scroll = phase(|| async {
             let mut p = Phase::default();
             // At most 400 frames from top to bottom, at least 40 px a step.
             let height = cx.update(|cx| view.read(cx).perf_scroll_height());
-            let step = (height / 400.).max(40.);
+            // `CODIBY_PERF_STEP` pins the step, to compare runs whose
+            // total height is known differently (a virtualized list only
+            // knows the rows it has measured).
+            let step = std::env::var("CODIBY_PERF_STEP").ok().and_then(|v| v.parse().ok()).unwrap_or((height / 400.).max(40.));
             let start = Instant::now();
             for _ in 0..2000 {
                 let at_end = cx.update(|cx| view.update(cx, |app, _| app.perf_scroll_by(step)));
-                let (ms, r) = draw(window, cx);
+                let (ms, r) = draw(&view, window, cx);
                 p.frames.push(ms);
                 p.render.push(r);
                 if at_end || start.elapsed() > Duration::from_secs(120) {
@@ -293,7 +300,7 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
 
         // ── Stream ──────────────────────────────────────────────────────
         let _ = cx.update(|cx| view.update(cx, |app, _| app.perf_scroll_bottom()));
-        draw(window, cx);
+        draw(&view, window, cx);
         let tokens = stream_tokens();
         let sid = session.clone();
         let stream = phase(|| async {
@@ -310,7 +317,7 @@ pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx:
                 text.push_str(tok);
                 let ev = Event::PartialText { session_id: sid.clone(), text: text.clone() };
                 let _ = cx.update(|cx| view.update(cx, |app, cx| app.on_event(ev, cx)));
-                let (ms, r) = draw(window, cx);
+                let (ms, r) = draw(&view, window, cx);
                 p.frames.push(ms);
                 p.render.push(r);
                 let left = 33.3 - ms;
