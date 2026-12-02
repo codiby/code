@@ -57,7 +57,11 @@ CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNA
 
 Ported: titlebar, sidebar (projects → folders → sessions, pins, ages,
 expand/collapse), new-session stage, chat thread (Markdown, user bubbles,
-thinking, tool calls), composer (send / interrupt), statusbar, Inbox (rows from
+thinking, expandable tool calls with results), composer (send / interrupt,
+model / effort / permission-mode selects), creating sessions from the
+new-session stage (folder picker, `POST /sessions`), permission prompts and
+AskUserQuestion, command palette (⌘K), git branch in the status bar, light
+theme (follows `prefs.theme`), Board, Automations, Agent overview, Inbox (rows from
 `/inbox` + live session state, tabs, sections, read/done, session inline with its
 composer, Slack thread + reply, PR detail, hand-off to an agent), Overview (KPIs,
 sparklines, usage chart, sessions by status).
@@ -69,6 +73,12 @@ preview, Resources and Agents drawers. Not in it yet: file create / rename /
 delete / context menu, staging and the diff view, image preview, resource
 previews, the agent chat window, panel resizing, tab reordering.
 
-Not yet:
-pickers (model, effort, mode, host, folder), creating sessions, command
-palette, terminals, permission prompts, light theme, remotes.
+Embedded browser (macOS, `codiby-webview` over WKWebView): `open_browser` /
+`close_browser` / `focus_browser` and every `browser_request` action of the
+bridge's `browser_*` tools, a tab strip with URL bar and navigation, the web
+view following the panel layout. `CODIBY_BROWSER_SELFTEST=1 cargo run
+--features snapshot` drives all actions against the fixture page.
+
+Not yet: terminals, Memory / Skills / Settings, remote hosts, and the
+Windows shell (the WebView2 backend of `codiby-webview` compiles but the
+native app itself is macOS-only so far).
