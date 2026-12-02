@@ -73,7 +73,8 @@ CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png carg
 Ported: titlebar, sidebar (projects → folders → sessions, pins, ages,
 expand/collapse, drag to resize, collapse to the icon rail with the titlebar
 toggle or ⌘B), pane resizing (right panel width, chat | browser / terminal /
-file split, Explorer and Changes card grips), new-session stage, chat thread (Markdown, user bubbles,
+file split, Explorer and Changes card grips; `CODIBY_SNAPSHOT_DRAG` drives a
+drag in snapshot builds), new-session stage, chat thread (Markdown, user bubbles,
 thinking, expandable tool calls with results), composer (send / interrupt,
 model / effort / permission-mode selects), creating sessions from the
 new-session stage (folder picker, `POST /sessions`), permission prompts and

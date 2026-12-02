@@ -558,3 +558,195 @@ mod tests {
         assert!(l.sidebar_collapsed);
     }
 }
+
+/// Snapshot aid. `CODIBY_SNAPSHOT_DRAG=<handle>:<dx>,<dy>` (handle is
+/// `sidebar`, `panel`, `split`, `files` or `changes`) drags that handle through
+/// the window's own event dispatch: hover, press, ten moves, release.
+/// `CODIBY_SNAPSHOT_DRAG_MID=<png>` saves the frame halfway through, with the
+/// button still held. Every frame logs the handle's size.
+/// `CODIBY_SNAPSHOT_DRAG_NATIVE=1` (macOS) sends the press, drags and release
+/// as AppKit events through `NSWindow sendEvent:` instead, so the window's
+/// own routing decides who gets them, and logs which view is under each point
+/// (to show the pointer crossing the web view).
+/// `CODIBY_SNAPSHOT_BROWSER=<url>` first opens a browser beside the active
+/// chat, locally (nothing goes to the server), so the split has a web view.
+#[cfg(feature = "snapshot")]
+pub(crate) mod snapshot {
+    use std::time::Duration;
+
+    use gpui_kit::*;
+
+    use super::Handle;
+    use crate::app::CodibyApp;
+
+    fn parse(spec: &str) -> Option<(Handle, f32, f32)> {
+        let (name, delta) = spec.split_once(':')?;
+        let handle = match name {
+            "sidebar" => Handle::Sidebar,
+            "panel" => Handle::Panel,
+            "split" => Handle::Split,
+            "files" => Handle::FilesCard,
+            "changes" => Handle::ChangesCard,
+            _ => return None,
+        };
+        let (dx, dy) = delta.split_once(',').unwrap_or((delta, "0"));
+        Some((handle, dx.trim().parse().ok()?, dy.trim().parse().ok()?))
+    }
+
+    fn report(view: &Entity<CodibyApp>, label: &str, cx: &mut AsyncApp) {
+        cx.update(|cx| {
+            let l = &view.read(cx).layout;
+            let split = view.read(cx).active.as_deref().map(|s| l.split(s));
+            eprintln!(
+                "drag {label}: sidebar={} collapsed={} panel={} split={split:?} files={:?} changes={} dragging={}",
+                l.sidebar_w,
+                l.sidebar_collapsed,
+                l.panel_w,
+                l.files_h,
+                l.changes_h,
+                l.drag.is_some(),
+            );
+        });
+    }
+
+    async fn dispatch(window: AnyWindowHandle, event: PlatformInput, cx: &mut AsyncApp) {
+        let _ = cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(event, cx);
+        });
+        // Let the frame that follows paint, so the next event meets fresh listeners.
+        let _ = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx).map(|_| ()));
+        cx.background_executor().timer(Duration::from_millis(30)).await;
+    }
+
+    pub(crate) async fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, cx: &mut AsyncApp) {
+        #[cfg(target_os = "macos")]
+        if let Ok(url) = std::env::var("CODIBY_SNAPSHOT_BROWSER") {
+            cx.update(|cx| {
+                view.update(cx, |v, cx| {
+                    let Some(sid) = v.active.clone() else { return };
+                    let frame = serde_json::json!({"sessionId": sid, "name": "preview", "url": url});
+                    v.on_browser_frame("open_browser", &frame, cx);
+                    cx.notify();
+                })
+            });
+            cx.background_executor().timer(Duration::from_millis(1500)).await;
+        }
+        let Some((handle, dx, dy)) = std::env::var("CODIBY_SNAPSHOT_DRAG").ok().as_deref().and_then(parse) else { return };
+        if handle == Handle::ChangesCard {
+            cx.update(|cx| view.update(cx, |v, cx| {
+                v.right.tab = crate::right_panel::Card::Changes;
+                cx.notify();
+            }));
+        }
+        let _ = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx).map(|_| ()));
+        let Some(bounds) = cx.update(|cx| view.read(cx).layout.handles.borrow().get(&handle).copied()) else {
+            eprintln!("drag: no {handle:?} handle on screen");
+            return;
+        };
+        let start = bounds.center();
+        eprintln!("drag: {handle:?} handle at {bounds:?}");
+        report(&view, "before", cx);
+        #[cfg(target_os = "macos")]
+        if std::env::var("CODIBY_SNAPSHOT_DRAG_NATIVE").is_ok() {
+            let Ok(Some(ns_view)) = cx.update_window(window, |_, window, _| crate::browser::content_view(window)) else { return };
+            use objc2_app_kit::NSEventType;
+            let steps = 10;
+            let mut pos = start;
+            for i in 0..=steps + 1 {
+                let kind = match i {
+                    0 => NSEventType::LeftMouseDown,
+                    i if i > steps => NSEventType::LeftMouseUp,
+                    i => {
+                        let f = i as f32 / steps as f32;
+                        pos = point(start.x + px(dx * f), start.y + px(dy * f));
+                        NSEventType::LeftMouseDragged
+                    }
+                };
+                // SAFETY: the content view outlives this run, and no GPUI borrow
+                // is held while AppKit calls back into the window.
+                unsafe { appkit::send(ns_view, kind, pos) };
+                let _ = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx).map(|_| ()));
+                cx.background_executor().timer(Duration::from_millis(30)).await;
+                if i == steps / 2 {
+                    report(&view, "mid", cx);
+                }
+            }
+            report(&view, "after", cx);
+            cx.background_executor().timer(Duration::from_millis(300)).await;
+            return;
+        }
+        let modifiers = Modifiers::default();
+        dispatch(window, PlatformInput::MouseMove(MouseMoveEvent { position: start, pressed_button: None, modifiers }), cx).await;
+        dispatch(
+            window,
+            PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position: start, modifiers, click_count: 1, first_mouse: false }),
+            cx,
+        )
+        .await;
+        let steps = 10;
+        let mut pos = start;
+        for i in 1..=steps {
+            let f = i as f32 / steps as f32;
+            pos = point(start.x + px(dx * f), start.y + px(dy * f));
+            dispatch(window, PlatformInput::MouseMove(MouseMoveEvent { position: pos, pressed_button: Some(MouseButton::Left), modifiers }), cx).await;
+            if i == steps / 2 {
+                report(&view, "mid", cx);
+                if let Ok(path) = std::env::var("CODIBY_SNAPSHOT_DRAG_MID") {
+                    if let Ok(Ok(img)) = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx)) {
+                        let _ = img.save(&path);
+                        eprintln!("drag: wrote {path}");
+                    }
+                }
+            }
+        }
+        dispatch(window, PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position: pos, modifiers, click_count: 1 }), cx).await;
+        report(&view, "after", cx);
+        // The save runs on its own thread.
+        cx.background_executor().timer(Duration::from_millis(300)).await;
+    }
+
+    #[cfg(target_os = "macos")]
+    mod appkit {
+        use std::ffi::c_void;
+        use std::ptr::NonNull;
+
+        use gpui_kit::{Pixels, Point};
+        use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSView};
+        use objc2_core_foundation::CGPoint;
+        use objc2_foundation::NSProcessInfo;
+
+        /// GPUI's top-left window point → AppKit's window coordinates.
+        fn window_point(view: &NSView, p: Point<Pixels>) -> CGPoint {
+            let (x, y) = (f64::from(f32::from(p.x)), f64::from(f32::from(p.y)));
+            let local = if view.isFlipped() { CGPoint::new(x, y) } else { CGPoint::new(x, view.bounds().size.height - y) };
+            view.convertPoint_toView(local, None)
+        }
+
+        pub(super) unsafe fn send(ns_view: NonNull<c_void>, kind: NSEventType, p: Point<Pixels>) {
+            let view: &NSView = unsafe { ns_view.cast().as_ref() };
+            let Some(window) = view.window() else { return };
+            let loc = window_point(view, p);
+            let pressure = if kind == NSEventType::LeftMouseUp { 0. } else { 1. };
+            let ev = NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
+                kind,
+                loc,
+                NSEventModifierFlags::empty(),
+                NSProcessInfo::processInfo().systemUptime(),
+                window.windowNumber(),
+                None,
+                0,
+                1,
+                pressure,
+            );
+            // The deepest view under the point, as a click there would find it.
+            let under = unsafe { view.superview() }
+                .and_then(|sup| sup.hitTest(sup.convertPoint_fromView(loc, None)))
+                .map(|v| v.class().name().to_string_lossy().into_owned())
+                .unwrap_or_default();
+            eprintln!("drag native {kind:?} at {:?} over {under}", (f32::from(p.x), f32::from(p.y)));
+            if let Some(ev) = ev {
+                window.sendEvent(&ev);
+            }
+        }
+    }
+}

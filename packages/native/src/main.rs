@@ -183,6 +183,7 @@ mod snapshot {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
             }
+            crate::layout::snapshot::run(view.clone(), window, cx).await;
             let _ = cx.update_window(window, |_, window, _| window.refresh());
             cx.background_executor().timer(Duration::from_millis(300)).await;
             let res = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx));
