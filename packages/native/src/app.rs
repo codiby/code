@@ -21,6 +21,7 @@ pub(crate) struct Chat {
     pub(crate) partial_thinking: String,
     pub(crate) streaming: bool,
     pub(crate) loaded: bool,
+    pub(crate) perm_request: Option<crate::permission::PermRequest>,
 }
 
 pub struct CodibyApp {
@@ -141,12 +142,13 @@ impl CodibyApp {
                 self.prefs = Some(Prefs::parse(&p));
                 self.rebuild_sections();
             }
-            Event::SessionState { session_id, messages, partial_text, streaming } => {
+            Event::SessionState { session_id, messages, partial_text, streaming, perm_request } => {
                 let chat = self.chats.entry(session_id.clone()).or_default();
                 chat.messages = messages;
                 chat.partial_text = partial_text;
                 chat.streaming = streaming;
                 chat.loaded = true;
+                chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
                 if self.active.as_deref() == Some(session_id.as_str()) {
                     self.chat_scroll.scroll_to_bottom();
                 }
@@ -177,6 +179,7 @@ impl CodibyApp {
                     "streaming" => chat.streaming = true,
                     "turn_complete" | "interrupted" | "disconnected" => {
                         chat.streaming = false;
+                        chat.perm_request = None;
                         chat.partial_text.clear();
                         chat.partial_thinking.clear();
                     }
@@ -198,6 +201,9 @@ impl CodibyApp {
     pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if self.on_browser_frame(kind, frame, cx) {
+            return;
+        }
+        if self.on_permission_frame(kind, frame) {
             return;
         }
         let _ = (kind, frame, cx);

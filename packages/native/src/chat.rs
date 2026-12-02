@@ -21,12 +21,15 @@ impl CodibyApp {
                         thread = thread.child(el);
                     }
                 }
+                if let Some(req) = &c.perm_request {
+                    thread = thread.child(self.render_permission(id, req, cx));
+                }
                 if !c.partial_thinking.is_empty() {
                     thread = thread.child(thought_row(&c.partial_thinking));
                 }
                 if !c.partial_text.is_empty() {
                     thread = thread.child(assistant_text("partial", &c.partial_text));
-                } else if c.streaming {
+                } else if c.streaming && c.perm_request.is_none() {
                     thread = thread.child(
                         div().py(px(6.)).text_size(px(12.)).text_color(theme::zinc_500()).child("Working…"),
                     );

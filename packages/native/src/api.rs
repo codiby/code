@@ -135,7 +135,7 @@ pub enum Event {
     Disconnected,
     Sessions(Vec<SessionInfo>),
     Preferences(Value),
-    SessionState { session_id: String, messages: Vec<ChatMessage>, partial_text: String, streaming: bool },
+    SessionState { session_id: String, messages: Vec<ChatMessage>, partial_text: String, streaming: bool, perm_request: Option<Value> },
     Message { session_id: String, message: ChatMessage },
     PartialText { session_id: String, text: String },
     PartialThinking { session_id: String, text: String },
@@ -294,6 +294,7 @@ fn parse(text: &str) -> Option<Event> {
                     .unwrap_or_default(),
                 partial_text: st.get("partialText").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 streaming: st.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
+                perm_request: st.get("permRequest").filter(|p| !p.is_null()).cloned(),
             }
         }
         "message" => Event::Message {

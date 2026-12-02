@@ -13,6 +13,7 @@ mod statusbar;
 mod titlebar;
 mod workspace;
 mod model;
+mod permission;
 mod theme;
 mod tree;
 mod ui;
@@ -86,8 +87,18 @@ mod snapshot {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_millis(2500)).await;
             if let Some(id) = session {
-                let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id, cx)));
+                let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
+                // `CODIBY_SNAPSHOT_PERM=<json PermissionRequest>` shows a prompt.
+                if let Some(req) = std::env::var("CODIBY_SNAPSHOT_PERM").ok().and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok()) {
+                    let frame = serde_json::json!({"sessionId": id, "request": req});
+                    let _ = cx.update(|cx| view.update(cx, |v, cx| {
+                        v.on_permission_frame("permission_request", &frame);
+                        v.chat_scroll.scroll_to_bottom();
+                        cx.notify();
+                    }));
+                    cx.background_executor().timer(Duration::from_millis(400)).await;
+                }
             }
             let _ = cx.update_window(window, |_, window, _| window.refresh());
             cx.background_executor().timer(Duration::from_millis(300)).await;
