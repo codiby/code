@@ -37,6 +37,7 @@ pub struct CodibyApp {
     pub(crate) chats: HashMap<String, Chat>,
     pub(crate) composer: Entity<TextareaState>,
     pub(crate) chat_scroll: ScrollHandle,
+    pub(crate) right: crate::right_panel::RightPanel,
     /// Model id → label, from `/providers/claude/info`.
     pub(crate) model_labels: HashMap<String, String>,
     /// `prefs.defaultModels`: provider → model id new sessions default to.
@@ -134,6 +135,7 @@ impl CodibyApp {
             chats: HashMap::new(),
             composer,
             chat_scroll: ScrollHandle::new(),
+            right: Default::default(),
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
             model_choices: Vec::new(),
@@ -257,7 +259,7 @@ impl CodibyApp {
         }
         self.board_on_frame(kind, frame);
         self.views_raw_frame(kind, frame, cx);
-        let _ = (kind, frame, cx);
+        self.right_panel_frame(kind, frame, cx);
     }
 
     #[allow(dead_code)]
@@ -357,6 +359,7 @@ impl Render for CodibyApp {
         #[cfg(target_os = "macos")]
         self.sync_browser_visibility();
         let palette = self.render_palette(cx);
+        self.sync_right_panel(window, cx);
         div()
             .size_full()
             .relative()

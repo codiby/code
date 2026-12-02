@@ -23,21 +23,11 @@ impl CodibyApp {
             (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
             (Some(id), NavView::Sessions) => {
                 let id = id.clone();
-                let chat = self.render_chat(&id, window, cx).into_any_element();
                 #[cfg(target_os = "macos")]
-                if self.session_has_browser(&id) {
-                    let browser = self.render_browser_panel(&id, window, cx);
-                    return self.workspace_frame(
-                        div()
-                            .size_full()
-                            .flex()
-                            .child(div().flex_1().min_w_0().h_full().child(chat))
-                            .child(div().w(px(1.)).h_full().bg(theme::border()))
-                            .child(div().flex_1().min_w_0().h_full().child(browser))
-                            .into_any_element(),
-                    );
-                }
-                chat
+                let browser = self.session_has_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
+                #[cfg(not(target_os = "macos"))]
+                let browser = None;
+                self.render_session_area(&id, browser, window, cx).into_any_element()
             }
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
             (_, view) => placeholder_view(view).into_any_element(),

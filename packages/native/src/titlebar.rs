@@ -142,7 +142,10 @@ impl CodibyApp {
                     .child(div().w(px(1.)).h(px(16.)).mx(px(6.)).bg(theme::border()))
                     .child(icon_button("layout-tabs", IconName::PanelsTopLeft, true))
                     .child(icon_button("layout-grid", IconName::LayoutGrid, false))
-                    .child(icon_button("right-panel", IconName::PanelRight, false)),
+                    .child(
+                        icon_button("right-panel", IconName::PanelRight, !self.right.collapsed && self.nav == crate::model::NavView::Sessions)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
+                    ),
             )
     }
 }

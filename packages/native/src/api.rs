@@ -280,6 +280,9 @@ fn pump(
                 if let Some(ev) = parse(&t) {
                     ev_tx.send_blocking(ev).map_err(|_| anyhow::anyhow!("ui gone"))?;
                 }
+                if let Some(ev) = session_tasks(&t) {
+                    ev_tx.send_blocking(ev).map_err(|_| anyhow::anyhow!("ui gone"))?;
+                }
             }
             Ok(Message::Close(_)) => return Ok(()),
             Ok(_) => {}
@@ -301,6 +304,17 @@ fn track_subscription(frame: &Value, subscribed: &mut Vec<(String, bool)>) {
         (Some("unsubscribe"), Some(id)) => subscribed.retain(|(s, _)| *s != id),
         _ => {}
     }
+}
+
+/// `session_state` also carries the session's sub-agent tasks (the Agents
+/// panel); they go out as a raw `session_tasks` frame next to the typed state.
+fn session_tasks(text: &str) -> Option<Event> {
+    if !text.starts_with("{\"type\":\"session_state\"") {
+        return None;
+    }
+    let v: Value = serde_json::from_str(text).ok()?;
+    let tasks = v.get("state")?.get("tasks")?.clone();
+    Some(Event::Raw { kind: "session_tasks".into(), frame: json!({"sessionId": v.get("sessionId"), "tasks": tasks}) })
 }
 
 fn parse(text: &str) -> Option<Event> {

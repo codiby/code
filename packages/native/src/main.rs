@@ -16,6 +16,7 @@ mod menus;
 mod model;
 mod palette;
 mod permission;
+mod right_panel;
 mod theme;
 mod tree;
 mod ui;

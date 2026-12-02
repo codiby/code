@@ -33,6 +33,10 @@ CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --f
 # open a nav view (optionally selecting an Inbox row by id):
 CODIBY_SNAPSHOT=/tmp/inbox.png CODIBY_SNAPSHOT_NAV=inbox cargo run --features snapshot
 CODIBY_SNAPSHOT=/tmp/pr.png CODIBY_SNAPSHOT_NAV='inbox:pr:checks_failing:org/repo#1' cargo run --features snapshot
+# put the right panel in a given state (`;`-separated):
+#   tab=files|changes|notes|mcp  compare=uncommitted|branch  mcp_open
+#   drawer=resources|agents  expand=<dir>  open=<file>  search=<query>  collapsed
+CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
 ```
 
 ## Layout
@@ -47,6 +51,7 @@ CODIBY_SNAPSHOT=/tmp/pr.png CODIBY_SNAPSHOT_NAV='inbox:pr:checks_failing:org/rep
 | `src/views/activity.rs` | Per-session status, permissions, finished turns (lite subscriptions to every open session) |
 | `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
+| `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
 
@@ -57,7 +62,13 @@ thinking, tool calls), composer (send / interrupt), statusbar, Inbox (rows from
 composer, Slack thread + reply, PR detail, hand-off to an agent), Overview (KPIs,
 sparklines, usage chart, sessions by status).
 
-Not yet: embedded browser (out of scope for now), right panel (Explorer,
-Resources, Agents), Board / Automations / Agent views,
+Right panel: Explorer tree (lazy folders, git tints and badges, live
+`file_changes` refresh), Changes list (Uncommitted / Branch), search in
+files, session notes, MCP server list, read-only syntax-highlighted file
+preview, Resources and Agents drawers. Not in it yet: file create / rename /
+delete / context menu, staging and the diff view, image preview, resource
+previews, the agent chat window, panel resizing, tab reordering.
+
+Not yet:
 pickers (model, effort, mode, host, folder), creating sessions, command
 palette, terminals, permission prompts, light theme, remotes.
