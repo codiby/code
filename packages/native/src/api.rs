@@ -34,6 +34,29 @@ pub struct ModelChoice {
     pub label: String,
 }
 
+fn url(port: u16, path: &str) -> String {
+    format!("http://localhost:{port}{path}")
+}
+
+/// `GET <path>` → JSON. Blocking: call from a background executor.
+pub fn get_json(port: u16, path: &str) -> anyhow::Result<Value> {
+    Ok(ureq::get(url(port, path)).call()?.body_mut().read_json()?)
+}
+
+/// `<method> <path>` with a JSON body → JSON (or `null` for an empty body).
+pub fn send_json(port: u16, method: &str, path: &str, body: &Value) -> anyhow::Result<Value> {
+    let u = url(port, path);
+    let mut res = match method {
+        "POST" => ureq::post(u).send_json(body)?,
+        "PUT" => ureq::put(u).send_json(body)?,
+        "PATCH" => ureq::patch(u).send_json(body)?,
+        "DELETE" => ureq::delete(u).call()?,
+        other => anyhow::bail!("unsupported method {other}"),
+    };
+    let text = res.body_mut().read_to_string()?;
+    Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text)? })
+}
+
 /// `GET /providers/<provider>/info` → the model list the composer labels from.
 pub fn fetch_models(port: u16, provider: &str) -> anyhow::Result<Vec<ModelChoice>> {
     #[derive(Deserialize)]
@@ -118,6 +141,9 @@ pub enum Event {
     PartialThinking { session_id: String, text: String },
     Status { session_id: String, status: String },
     SessionName { session_id: String, name: String },
+    /// Any other frame, untouched, for modules that consume it
+    /// (`inbox_item`, `permission_request`, `todos`, …).
+    Raw { kind: String, frame: Value },
 }
 
 #[derive(Clone)]
@@ -270,6 +296,6 @@ fn parse(text: &str) -> Option<Event> {
         "partial_thinking" => Event::PartialThinking { session_id: sid(), text: s("text") },
         "status" => Event::Status { session_id: sid(), status: s("status") },
         "session_name" => Event::SessionName { session_id: sid(), name: s("name") },
-        _ => return None,
+        other => Event::Raw { kind: other.to_owned(), frame: v.clone() },
     })
 }

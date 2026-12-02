@@ -3,6 +3,13 @@
 
 mod api;
 mod app;
+mod chat;
+mod composer;
+mod format;
+mod sidebar;
+mod statusbar;
+mod titlebar;
+mod workspace;
 mod model;
 mod theme;
 mod tree;
