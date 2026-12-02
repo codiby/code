@@ -11,7 +11,13 @@
 //! | `Accessibility.getFullAXTree`        | ARIA snapshot computed in the page, with refs  |
 //! | `Network.*`                          | `_WKResourceLoadDelegate` (WebKit SPI)         |
 //!
-//! Everything is main-thread only, like the views it wraps.
+//! On Windows the same API sits on WebView2 and its own CDP endpoint
+//! (`CallDevToolsProtocolMethod`): `Runtime.evaluate`, `Input.dispatch*`,
+//! `Runtime.consoleAPICalled` and `Network.*` are the real thing there; the
+//! ARIA snapshot still comes from the injected script, so both platforms
+//! produce the same tree.
+//!
+//! Everything is main-thread (UI-thread) only, like the views it wraps.
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +25,12 @@ use serde::{Deserialize, Serialize};
 mod macos;
 #[cfg(target_os = "macos")]
 pub use macos::{InputRoute, WebView};
+
+mod cdp;
+#[cfg(target_os = "windows")]
+mod windows;
+#[cfg(target_os = "windows")]
+pub use windows::{InputRoute, WebView};
 
 /// A rectangle in the parent view, in points, origin at the top-left.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -48,6 +60,7 @@ pub struct NetworkRequest {
     pub finished: bool,
     /// Matched to a Resource Timing entry (internal bookkeeping).
     #[serde(skip)]
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     pub(crate) timing_seen: bool,
 }
 
