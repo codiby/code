@@ -3,7 +3,9 @@
 //! show it (in different windows), but only the view that owns it decides
 //! its grid size. The host feeds it bytes and listens for [`TerminalEvent`]s.
 
-use gpui_kit::{Context, EntityId, EventEmitter};
+use std::time::Duration;
+
+use gpui_kit::{Context, EntityId, EventEmitter, Task};
 
 use crate::emu::{Emu, GridRange, Output};
 
@@ -13,11 +15,72 @@ pub enum TerminalEvent {
     /// Bytes for the PTY: keys, pastes, mouse reports, emulator replies.
     Input(String),
     /// The grid changed size (or a size is wanted after
-    /// [`Terminal::invalidate_size`]). The first one is the initial size.
+    /// [`Terminal::invalidate_size`]). The first one is the initial size and
+    /// comes at once; later ones wait until the size has held still for
+    /// [`RESIZE_DEBOUNCE`], so a drag ends in one resize of the PTY.
     Resize { cols: u16, rows: u16 },
     /// The program set (or reset) the window title.
     Title(Option<String>),
     Bell,
+}
+
+/// How long the grid must keep a new size before the PTY is told. The grid
+/// itself rewraps at once; only the program's SIGWINCH waits, so a shell
+/// redraws its prompt once, at the size it ends up with, instead of once per
+/// frame of a drag against a grid that has already moved on.
+pub const RESIZE_DEBOUNCE: Duration = Duration::from_millis(80);
+
+/// What to do with the size the owning view measured.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Report {
+    /// First size (or the first after `invalidate_size`): send it now.
+    Now,
+    /// A new size to send once it holds still: (re)start the timer.
+    Later,
+    /// Same as the size waiting, or as the one the PTY has: leave things be.
+    Keep,
+    /// Back to the size the PTY already has: drop what was waiting.
+    Cancel,
+}
+
+/// The size the PTY was last told and the one waiting to be.
+#[derive(Default)]
+pub(crate) struct Reporter {
+    reported: Option<(u16, u16)>,
+    pending: Option<(u16, u16)>,
+}
+
+impl Reporter {
+    pub fn want(&mut self, size: (u16, u16)) -> Report {
+        match self.reported {
+            None => {
+                self.reported = Some(size);
+                self.pending = None;
+                Report::Now
+            }
+            Some(r) if r == size => {
+                if self.pending.take().is_some() { Report::Cancel } else { Report::Keep }
+            }
+            _ if self.pending == Some(size) => Report::Keep,
+            _ => {
+                self.pending = Some(size);
+                Report::Later
+            }
+        }
+    }
+
+    /// The timer fired: the waiting size, if it still needs sending.
+    pub fn flush(&mut self) -> Option<(u16, u16)> {
+        let size = self.pending.take()?;
+        (self.reported != Some(size)).then(|| {
+            self.reported = Some(size);
+            size
+        })
+    }
+
+    pub fn invalidate(&mut self) {
+        *self = Self::default();
+    }
 }
 
 /// Cap on highlighted matches; past it the count reads "1000+".
@@ -36,7 +99,9 @@ pub struct Terminal {
     pub(crate) emu: Emu,
     exit_code: Option<i32>,
     owner: Option<EntityId>,
-    reported: Option<(u16, u16)>,
+    reporter: Reporter,
+    /// Sends the waiting size once it holds still.
+    resize_timer: Option<Task<()>>,
     title: Option<String>,
     pub(crate) find: Find,
     /// Bumped on every content change, so searches know when to rerun.
@@ -51,7 +116,8 @@ impl Terminal {
             emu: Emu::new(cols, rows, scrollback),
             exit_code: None,
             owner: None,
-            reported: None,
+            reporter: Reporter::default(),
+            resize_timer: None,
             title: None,
             find: Find::default(),
             generation: 0,
@@ -151,8 +217,9 @@ impl Terminal {
     }
 
     /// Fits the grid for `view`. Ignored unless `view` owns the terminal (an
-    /// unowned terminal is claimed). Emits `Resize` when the size differs
-    /// from the last one reported.
+    /// unowned terminal is claimed). The grid rewraps at once; `Resize` is
+    /// emitted at once for the first size and after [`RESIZE_DEBOUNCE`] of
+    /// stillness for later ones.
     pub fn fit(&mut self, view: EntityId, cols: u16, rows: u16, cx: &mut Context<Self>) -> bool {
         match self.owner {
             Some(o) if o != view => return false,
@@ -163,17 +230,36 @@ impl Terminal {
             self.emu.resize(cols, rows);
             self.generation += 1;
         }
-        if self.exit_code.is_none() && self.reported != Some((cols, rows)) {
-            self.reported = Some((cols, rows));
-            cx.emit(TerminalEvent::Resize { cols, rows });
+        if self.exit_code.is_some() {
+            return true;
+        }
+        match self.reporter.want((cols, rows)) {
+            Report::Now => {
+                self.resize_timer = None;
+                cx.emit(TerminalEvent::Resize { cols, rows });
+            }
+            Report::Later => {
+                self.resize_timer = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(RESIZE_DEBOUNCE).await;
+                    let _ = this.update(cx, |t, cx| {
+                        t.resize_timer = None;
+                        if let Some((cols, rows)) = t.reporter.flush() {
+                            cx.emit(TerminalEvent::Resize { cols, rows });
+                        }
+                    });
+                }));
+            }
+            Report::Cancel => self.resize_timer = None,
+            Report::Keep => {}
         }
         true
     }
 
     /// Forgets the last reported size, so the owner's next paint emits
-    /// `Resize` again (e.g. to re-attach after a reconnect).
+    /// `Resize` again, at once (e.g. to re-attach after a reconnect).
     pub fn invalidate_size(&mut self, cx: &mut Context<Self>) {
-        self.reported = None;
+        self.reporter.invalidate();
+        self.resize_timer = None;
         cx.notify();
     }
 
@@ -239,5 +325,51 @@ impl Terminal {
             let p = *m.start();
             self.emu.scroll_to(p);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn first_size_goes_at_once() {
+        let mut r = Reporter::default();
+        assert_eq!(r.want((80, 24)), Report::Now);
+        assert_eq!(r.want((80, 24)), Report::Keep);
+        assert_eq!(r.flush(), None);
+    }
+
+    #[test]
+    fn a_drag_ends_in_one_resize_of_the_last_size() {
+        let mut r = Reporter::default();
+        r.want((80, 24));
+        for cols in 81..=120 {
+            assert_eq!(r.want((cols, 24)), Report::Later);
+            // Repaints at the same size don't restart the wait.
+            assert_eq!(r.want((cols, 24)), Report::Keep);
+        }
+        assert_eq!(r.flush(), Some((120, 24)));
+        assert_eq!(r.flush(), None);
+        assert_eq!(r.want((120, 24)), Report::Keep);
+    }
+
+    #[test]
+    fn dragging_back_to_the_reported_size_sends_nothing() {
+        let mut r = Reporter::default();
+        r.want((80, 24));
+        assert_eq!(r.want((60, 24)), Report::Later);
+        assert_eq!(r.want((80, 24)), Report::Cancel);
+        assert_eq!(r.flush(), None);
+    }
+
+    #[test]
+    fn invalidate_sends_the_next_size_at_once() {
+        let mut r = Reporter::default();
+        r.want((80, 24));
+        r.want((90, 24));
+        r.invalidate();
+        assert_eq!(r.want((90, 24)), Report::Now);
+        assert_eq!(r.flush(), None);
     }
 }

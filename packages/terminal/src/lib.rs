@@ -25,7 +25,7 @@ mod view;
 mod window;
 
 pub use emu::{Emu, Run};
-pub use model::{FIND_LIMIT, Terminal, TerminalEvent};
+pub use model::{FIND_LIMIT, RESIZE_DEBOUNCE, Terminal, TerminalEvent};
 pub use theme::{Chrome, Palette, TerminalTheme};
 pub use view::{TerminalView, cell_width, grid_size, text_run};
 pub use window::{TerminalWindow, TerminalWindowEvent, WindowSpec};

@@ -107,9 +107,13 @@ impl CodibyApp {
             );
 
         let grid = self.terminals.grid.clone();
-        let measure = canvas(|_, _, _| (), move |bounds, _, window, _| grid.set(Some(codiby_terminal::grid_size(bounds, &terminal_theme(), window))))
-            .absolute()
-            .size_full();
+        let measure = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            if let Some(size) = codiby_terminal::grid_size(bounds, &terminal_theme(), window) {
+                grid.set(Some(size));
+            }
+        })
+        .absolute()
+        .size_full();
         let body = match (live_view, active.filter(|_| detached)) {
             (Some(view), _) => div().flex_1().min_h_0().relative().child(measure).child(view).into_any_element(),
             (None, Some(pid)) => self.render_detached_placeholder(sid, &pid, cx).child(measure).into_any_element(),

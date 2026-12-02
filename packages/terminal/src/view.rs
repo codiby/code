@@ -415,12 +415,17 @@ pub fn cell_width(theme: &TerminalTheme, window: &Window) -> Pixels {
         .unwrap_or(px(theme.font_size * 0.6))
 }
 
-/// Columns × rows that fit `bounds` (padding included).
-pub fn grid_size(bounds: Bounds<Pixels>, theme: &TerminalTheme, window: &Window) -> (u16, u16) {
+/// Columns × rows that fit `bounds` (padding included). `None` while the
+/// bounds can't hold a 2×1 grid: a pane being laid out, collapsed or hidden
+/// has no size worth telling the PTY.
+pub fn grid_size(bounds: Bounds<Pixels>, theme: &TerminalTheme, window: &Window) -> Option<(u16, u16)> {
     let pad = px(2. * theme.padding);
-    let cols = (((bounds.size.width - pad) / cell_width(theme, window)).floor() as i32).clamp(2, 1000) as u16;
-    let rows = (((bounds.size.height - pad) / px(theme.line_height)).floor() as i32).clamp(1, 500) as u16;
-    (cols, rows)
+    let cols = ((bounds.size.width - pad) / cell_width(theme, window)).floor();
+    let rows = ((bounds.size.height - pad) / px(theme.line_height)).floor();
+    if !(cols >= 2. && rows >= 1.) {
+        return None;
+    }
+    Some((cols.min(1000.) as u16, rows.min(500.) as u16))
 }
 
 /// Fits the grid to `bounds` (when this view owns it), then paints
@@ -440,8 +445,9 @@ fn paint(
     let size = px(theme.font_size);
     let line_h = px(theme.line_height);
     let cell_w = cell_width(theme, window);
-    let (cols, rows) = grid_size(bounds, theme, window);
-    terminal.update(cx, |t, cx| t.fit(view_id, cols, rows, cx));
+    if let Some((cols, rows)) = grid_size(bounds, theme, window) {
+        terminal.update(cx, |t, cx| t.fit(view_id, cols, rows, cx));
+    }
 
     let t = terminal.read(cx);
     let exited = t.exit_code().is_some();
