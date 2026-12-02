@@ -43,6 +43,10 @@ pub struct CodibyApp {
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
+    pub(crate) activity: crate::views::activity::Activity,
+    pub(crate) avatars: crate::views::avatars::Avatars,
+    pub(crate) inbox: crate::views::inbox::InboxState,
+    pub(crate) overview: crate::views::overview::OverviewState,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -89,6 +93,7 @@ impl CodibyApp {
                 Err(e) => eprintln!("codiby: model list: {e}"),
             }
         });
+        let (inbox, inbox_sub) = crate::views::inbox::InboxState::new(window, cx);
         Self {
             client,
             connected: false,
@@ -105,8 +110,12 @@ impl CodibyApp {
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
             keep_subscriptions: false,
+            activity: Default::default(),
+            avatars: Default::default(),
+            inbox,
+            overview: Default::default(),
             _tasks: vec![pump, tick, models],
-            _subs: vec![sub],
+            _subs: vec![sub, inbox_sub],
         }
     }
 
@@ -118,7 +127,10 @@ impl CodibyApp {
 
     pub(crate) fn on_event(&mut self, ev: Event, cx: &mut Context<Self>) {
         match ev {
-            Event::Connected => self.connected = true,
+            Event::Connected => {
+                self.connected = true;
+                self.views_on_connected(cx);
+            }
             Event::Disconnected => self.connected = false,
             Event::Sessions(s) => {
                 self.sessions = s;
@@ -131,9 +143,11 @@ impl CodibyApp {
                     .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
                     .unwrap_or_default();
                 self.prefs = Some(Prefs::parse(&p));
+                self.views_on_prefs(&p);
                 self.rebuild_sections();
             }
-            Event::SessionState { session_id, messages, partial_text, streaming } => {
+            Event::SessionState { session_id, messages, partial_text, streaming, perm_request, interrupted } => {
+                self.activity_snapshot(&session_id, perm_request, interrupted);
                 let chat = self.chats.entry(session_id.clone()).or_default();
                 chat.messages = messages;
                 chat.partial_text = partial_text;
@@ -164,6 +178,7 @@ impl CodibyApp {
                 self.chats.entry(session_id).or_default().partial_thinking = text;
             }
             Event::Status { session_id, status } => {
+                self.activity_status(&session_id, &status, cx);
                 let chat = self.chats.entry(session_id).or_default();
                 match status.as_str() {
                     "streaming" => chat.streaming = true,
@@ -183,12 +198,13 @@ impl CodibyApp {
             }
             Event::Raw { kind, frame } => self.on_raw_frame(&kind, &frame, cx),
         }
+        self.views_sync(cx);
         cx.notify();
     }
 
     /// Frames without a typed event. Each feature module claims its own kinds here.
-    pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, _cx: &mut Context<Self>) {
-        let _ = (kind, frame);
+    pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
+        self.views_raw_frame(kind, frame, cx);
     }
 
     #[allow(dead_code)]
@@ -207,7 +223,7 @@ impl CodibyApp {
     pub(crate) fn select_session(&mut self, id: String, cx: &mut Context<Self>) {
         if let Some(prev) = self.active.take() {
             if prev != id && !self.keep_subscriptions {
-                self.client.unsubscribe(&prev);
+                self.activity_left(&prev);
             }
         }
         self.client.subscribe(&id);
@@ -221,9 +237,15 @@ impl CodibyApp {
         if text.is_empty() {
             return;
         }
-        let Some(id) = self.active.clone() else { return };
+        let Some(id) = self.composer_target() else { return };
         self.client.send_message(&id, &text);
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+    }
+
+    /// The session the composer sends to: the open chat, or the session the
+    /// Inbox shows inline.
+    pub(crate) fn composer_target(&self) -> Option<String> {
+        self.inbox_composer_target().or_else(|| self.active.clone())
     }
 
     /// `defaultModelLabel` in `ChatComposer.tsx`: the server's label when it

@@ -135,7 +135,14 @@ pub enum Event {
     Disconnected,
     Sessions(Vec<SessionInfo>),
     Preferences(Value),
-    SessionState { session_id: String, messages: Vec<ChatMessage>, partial_text: String, streaming: bool },
+    SessionState {
+        session_id: String,
+        messages: Vec<ChatMessage>,
+        partial_text: String,
+        streaming: bool,
+        perm_request: bool,
+        interrupted: bool,
+    },
     Message { session_id: String, message: ChatMessage },
     PartialText { session_id: String, text: String },
     PartialThinking { session_id: String, text: String },
@@ -159,6 +166,12 @@ impl Client {
     pub fn subscribe(&self, session_id: &str) {
         self.send(json!({"type": "subscribe", "sessionId": session_id}));
         self.send(json!({"type": "active_tab_change", "sessionId": session_id}));
+    }
+
+    /// Status and flags only, no history (`state: false`): what the Inbox and
+    /// Overview need from every open session.
+    pub fn subscribe_lite(&self, session_id: &str) {
+        self.send(json!({"type": "subscribe", "sessionId": session_id, "state": false}));
     }
 
     pub fn unsubscribe(&self, session_id: &str) {
@@ -194,15 +207,20 @@ pub fn connect(port: u16) -> (Client, async_channel::Receiver<Event>) {
 
 fn run(port: u16, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Event>) {
     let mut backoff = Duration::from_secs(2);
-    let mut subscribed: Vec<String> = Vec::new();
+    let mut subscribed: Vec<(String, bool)> = Vec::new();
     loop {
         match open(port) {
             Ok(mut ws) => {
                 backoff = Duration::from_secs(2);
                 let _ = ev_tx.send_blocking(Event::Connected);
                 let _ = write(&mut ws, &json!({"type": "client_capabilities", "browserCdp": false, "remoteForward": false}));
-                for id in &subscribed {
-                    let _ = write(&mut ws, &json!({"type": "subscribe", "sessionId": id}));
+                for (id, lite) in &subscribed {
+                    let frame = if *lite {
+                        json!({"type": "subscribe", "sessionId": id, "state": false})
+                    } else {
+                        json!({"type": "subscribe", "sessionId": id})
+                    };
+                    let _ = write(&mut ws, &frame);
                 }
                 if pump(&mut ws, &out_rx, &ev_tx, &mut subscribed).is_err() && ev_tx.is_closed() {
                     return;
@@ -238,7 +256,7 @@ fn pump(
     ws: &mut WebSocket<MaybeTlsStream<TcpStream>>,
     out_rx: &mpsc::Receiver<Value>,
     ev_tx: &async_channel::Sender<Event>,
-    subscribed: &mut Vec<String>,
+    subscribed: &mut Vec<(String, bool)>,
 ) -> anyhow::Result<()> {
     loop {
         while let Ok(frame) = out_rx.try_recv() {
@@ -260,11 +278,15 @@ fn pump(
     }
 }
 
-fn track_subscription(frame: &Value, subscribed: &mut Vec<String>) {
+fn track_subscription(frame: &Value, subscribed: &mut Vec<(String, bool)>) {
     let id = frame.get("sessionId").and_then(Value::as_str).map(str::to_owned);
+    let lite = frame.get("state").and_then(Value::as_bool) == Some(false);
     match (frame.get("type").and_then(Value::as_str), id) {
-        (Some("subscribe"), Some(id)) if !subscribed.contains(&id) => subscribed.push(id),
-        (Some("unsubscribe"), Some(id)) => subscribed.retain(|s| *s != id),
+        (Some("subscribe"), Some(id)) => match subscribed.iter_mut().find(|(s, _)| *s == id) {
+            Some(entry) => entry.1 = lite,
+            None => subscribed.push((id, lite)),
+        },
+        (Some("unsubscribe"), Some(id)) => subscribed.retain(|(s, _)| *s != id),
         _ => {}
     }
 }
@@ -276,6 +298,11 @@ fn parse(text: &str) -> Option<Event> {
     Some(match v.get("type")?.as_str()? {
         "sessions" => Event::Sessions(serde_json::from_value(v.get("sessions")?.clone()).ok()?),
         "preferences" => Event::Preferences(v.get("preferences")?.clone()),
+        // A lite snapshot carries flags but no history: it must not replace a
+        // loaded chat, so it goes to the modules that track session activity.
+        "session_state" if v.pointer("/state/lite").and_then(Value::as_bool) == Some(true) => {
+            Event::Raw { kind: "session_state_lite".into(), frame: v.clone() }
+        }
         "session_state" => {
             let st = v.get("state")?;
             Event::SessionState {
@@ -286,6 +313,8 @@ fn parse(text: &str) -> Option<Event> {
                     .unwrap_or_default(),
                 partial_text: st.get("partialText").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 streaming: st.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
+                perm_request: st.get("permRequest").is_some_and(|p| !p.is_null()),
+                interrupted: st.get("wasInterrupted").and_then(Value::as_bool).unwrap_or(false),
             }
         }
         "message" => Event::Message {
