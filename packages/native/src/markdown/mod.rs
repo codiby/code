@@ -20,8 +20,13 @@ mod text;
 pub(crate) mod ui_block;
 mod ui_block_view;
 
+#[cfg(feature = "snapshot")]
+pub(crate) mod fixture;
+
 #[cfg(target_os = "macos")]
 pub(crate) use html_frame::begin_frame;
+#[cfg(all(target_os = "macos", feature = "snapshot"))]
+pub(crate) use html_frame::visible as visible_html_frames;
 
 use std::cell::Cell;
 use std::collections::HashSet;
