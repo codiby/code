@@ -45,6 +45,7 @@ pub struct CodibyApp {
     pub keep_subscriptions: bool,
     pub(crate) board: crate::views::board::BoardState,
     pub(crate) automations: crate::views::automations::AutomationsState,
+    pub(crate) agent: crate::views::agent::AgentState,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -109,6 +110,7 @@ impl CodibyApp {
             keep_subscriptions: false,
             board: crate::views::board::BoardState::new(window, cx),
             automations: Default::default(),
+            agent: Default::default(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub],
         }

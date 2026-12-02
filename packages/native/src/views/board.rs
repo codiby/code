@@ -109,6 +109,11 @@ impl BoardState {
     pub(crate) fn set_list(&mut self, list: bool) {
         self.list = list;
     }
+
+    /// Opens the drawer on the first card (snapshots).
+    pub(crate) fn open_first(&mut self) {
+        self.open_id = Some(String::new());
+    }
 }
 
 fn parse_pr_links(v: &Value) -> HashMap<String, Vec<PrLink>> {
@@ -483,10 +488,15 @@ impl CodibyApp {
             self.render_board_lanes(&by_lane, cx).into_any_element()
         };
 
-        let drawer = self.board.open_id.as_ref().and_then(|id| rows.iter().find(|r| &r.s.id == id)).map(|r| {
-            let order: Vec<String> = LANES.iter().flat_map(|l| by_lane[l].iter().map(|r| r.s.id.clone())).collect();
-            self.render_board_drawer(r, order, cx)
-        });
+        let order: Vec<String> = LANES.iter().flat_map(|l| by_lane[l].iter().map(|r| r.s.id.clone())).collect();
+        // An empty id stands for "the first card" (snapshots).
+        let drawer = self
+            .board
+            .open_id
+            .as_ref()
+            .map(|id| if id.is_empty() { order.first().cloned().unwrap_or_default() } else { id.clone() })
+            .and_then(|id| rows.iter().find(|r| r.s.id == id))
+            .map(|r| self.render_board_drawer(r, order.clone(), cx));
 
         div()
             .size_full()

@@ -15,6 +15,7 @@ impl CodibyApp {
         let content = match (&self.active, self.nav) {
             (_, NavView::Board) => self.render_board(window, cx).into_any_element(),
             (_, NavView::Automations) => self.render_automations(window, cx).into_any_element(),
+            (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
             (Some(id), _) => self.render_chat(id, window, cx).into_any_element(),
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
             (None, view) => placeholder_view(view).into_any_element(),

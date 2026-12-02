@@ -79,7 +79,7 @@ mod snapshot {
         // `CODIBY_SNAPSHOT_NAV=<view>` opens a nav view before the shot.
         let nav = std::env::var("CODIBY_SNAPSHOT_NAV").ok();
         let nav_view = match nav.as_deref() {
-            Some("board" | "board-list") => Some(crate::model::NavView::Board),
+            Some("board" | "board-list" | "board-drawer") => Some(crate::model::NavView::Board),
             Some("automations" | "automations-drawer") => Some(crate::model::NavView::Automations),
             Some("agent") => Some(crate::model::NavView::Agent),
             _ => None,
@@ -89,6 +89,9 @@ mod snapshot {
             view.update(cx, |app, cx| {
                 app.nav = v;
                 app.board.set_list(list);
+                if nav.as_deref() == Some("board-drawer") {
+                    app.board.open_first();
+                }
                 if nav.as_deref() == Some("automations-drawer") {
                     app.automations.select_first();
                 }
