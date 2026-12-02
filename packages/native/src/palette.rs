@@ -25,6 +25,16 @@ pub(crate) enum Run {
     Open(String),
     Interrupt,
     Pick(Pick),
+    Terminal(TermCmd),
+}
+
+/// Commands on the active session's terminal.
+#[derive(Clone, Debug)]
+pub(crate) enum TermCmd {
+    PopOut,
+    Dock,
+    Rename,
+    Find,
 }
 
 #[derive(Clone, Debug)]
@@ -45,6 +55,7 @@ fn section_glyph(section: &str) -> (IconName, Rgba) {
         "Navigation" => (IconName::Compass, theme::rgb(0x7c86ff)),
         "Sessions" => (IconName::Layers, theme::rgb(0xffb900)),
         "Session" => (IconName::MessageSquare, theme::rgb(0xffb900)),
+        "Terminal" => (IconName::SquareTerminal, theme::rgb(0x00d492)),
         _ => (IconName::Command, theme::zinc_400()),
     }
 }
@@ -89,6 +100,16 @@ impl CodibyApp {
                     run: Run::Pick(Pick::Mode(id.to_string())),
                 });
             }
+        }
+        if let Some((_, pid)) = self.active_terminal() {
+            let term = |label: &str, c: TermCmd| Action { label: label.into(), section: "Terminal", run: Run::Terminal(c) };
+            if self.terminals.detached.contains_key(&pid) {
+                out.push(term("Dock terminal", TermCmd::Dock));
+            } else {
+                out.push(term("Open terminal in new window", TermCmd::PopOut));
+                out.push(term("Find in terminal", TermCmd::Find));
+            }
+            out.push(term("Rename terminal", TermCmd::Rename));
         }
         let mut sessions: Vec<_> = self.sessions.iter().filter(|s| s.status != "archived").collect();
         sessions.sort_by(|a, b| b.last_sent_at.total_cmp(&a.last_sent_at));
@@ -136,6 +157,25 @@ impl CodibyApp {
                 }
             }
             Run::Pick(p) => self.apply_pick(p),
+            Run::Terminal(c) => {
+                if let Some((sid, pid)) = self.active_terminal() {
+                    match c {
+                        TermCmd::PopOut => self.detach_terminal(&sid, &pid, cx),
+                        TermCmd::Dock => {
+                            self.dock_terminal(&pid, cx);
+                            self.focus_terminal(window, cx);
+                        }
+                        TermCmd::Rename => self.start_rename_terminal(&sid, &pid, window, cx),
+                        TermCmd::Find => {
+                            if let Some(l) = self.live_terminal(&pid) {
+                                l.view.clone().update(cx, |v, cx| v.open_find(window, cx));
+                            }
+                        }
+                    }
+                    cx.notify();
+                    return;
+                }
+            }
         }
         self.composer.update(cx, |s, cx| s.focus(window, cx));
         cx.notify();

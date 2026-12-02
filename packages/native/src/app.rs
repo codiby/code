@@ -177,7 +177,7 @@ impl CodibyApp {
         match ev {
             Event::Connected => {
                 self.connected = true;
-                self.terminals_on_connected();
+                self.terminals_on_connected(cx);
                 self.views_on_connected(cx);
                 self.overlays_on_connected(cx);
                 self.remotes_on_local_connected(cx);
@@ -313,6 +313,7 @@ impl CodibyApp {
         theme::set_light(light);
         let mode = if light { gpui_kit::component::ThemeMode::Light } else { gpui_kit::component::ThemeMode::Dark };
         gpui_kit::component::Theme::change(mode, None, cx);
+        self.terminals_on_theme(cx);
         cx.refresh_windows();
     }
 

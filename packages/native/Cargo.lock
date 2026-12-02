@@ -1093,11 +1093,11 @@ dependencies = [
 name = "codiby-native"
 version = "0.1.0"
 dependencies = [
- "alacritty_terminal",
  "anyhow",
  "async-channel",
  "base64 0.22.1",
  "chrono",
+ "codiby-terminal",
  "codiby-webview",
  "gpui-kit",
  "gpui-pre",
@@ -1109,6 +1109,14 @@ dependencies = [
  "serde_json",
  "tungstenite",
  "ureq",
+]
+
+[[package]]
+name = "codiby-terminal"
+version = "0.1.0"
+dependencies = [
+ "alacritty_terminal",
+ "gpui-kit",
 ]
 
 [[package]]

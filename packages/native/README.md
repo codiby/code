@@ -40,6 +40,10 @@ CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNA
 # open the terminal pane: new (a fresh shell, killed after the shot) | first | <procId>,
 # optionally typing into it ({enter}, {ctrl-c}, {up}… are keystrokes):
 CODIBY_SNAPSHOT_TERMINAL=new CODIBY_SNAPSHOT_TERMINAL_KEYS='ls -G{enter}' CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
+# …then select cells (`row,col-row,col`), open find, or pop it out and save that window too:
+#   CODIBY_SNAPSHOT_TERMINAL_SELECT=1,0-1,8  CODIBY_SNAPSHOT_TERMINAL_FIND=needle  CODIBY_SNAPSHOT_TERMINAL_DETACH=/tmp/detached.png
+# or check pop out / dock / close / kill against the bridge (prints `cycle: PASS`):
+#   CODIBY_SNAPSHOT_TERMINAL_CYCLE=1
 # open a sidebar overlay (memory | skills | settings | usage), optionally picking inside it:
 #   settings:appearance|keyboard|tab-groups|about  settings:project:<n>[:defaults|sessions]
 #   memory:<project n>[:edit]  skills:<row n>
@@ -59,7 +63,7 @@ CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png carg
 | `src/views/activity.rs` | Per-session status, permissions, finished turns (lite subscriptions to every open session) |
 | `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
-| `src/terminal/` | Terminals: PTY list / lifecycle (`mod.rs`), VT emulation and key encoding on `alacritty_terminal` (`emu.rs`), pane, collapsed bar and inline chat bubble (`view.rs`) |
+| `src/terminal/` | Terminals wired to the bridge: PTY list / lifecycle, frames, pop-out windows, tab names (`mod.rs`); pane, tabs, collapsed bar and inline chat bubble (`view.rs`). Emulation and views come from `packages/terminal` (`codiby-terminal`) |
 | `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
 | `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
@@ -93,8 +97,20 @@ Terminals: the session's PTYs in a tabbed pane beside the chat (live output
 through a VT emulator: colours, cursor, alternate screen, scrollback; keys,
 paste and resize go to the PTY), the collapsed "Terminals" bar under the
 composer, the titlebar button spawning a shell in the session's folder, kill
-from the tab, inline bubbles for agent-run (`isManagedTerminal`) commands. Not
-in it yet: selection / copy, search, rename, mouse reporting, `/terminal`.
+from the tab, inline bubbles for agent-run (`isManagedTerminal`) commands.
+Drag / double-click / triple-click selection, ⌘C copies (⌘C with nothing
+selected sends ^C), ⌘A selects all, ⌘F finds in scrollback (Enter / ⌘G older,
+⇧Enter / ⇧⌘G newer, Escape closes), mouse reporting (DECSET 1000/1002/1003,
+SGR and UTF-8 encodings; Shift-drag still selects). A terminal pops out into
+its own window (pane header button or the palette); its tab shows a window
+icon and focuses that window, the window's size drives the PTY, and Dock or
+closing the window brings it back; exit or removal closes it. Double-click a
+tab to rename it; names stay in this app because the bridge has no rename
+endpoint. Not in it yet: `/terminal`, a tab context menu.
+
+The terminal itself is the `codiby-terminal` crate in `packages/terminal`:
+it takes bytes and emits `Input` / `Resize` / `Title` events, so any PTY can
+drive it (`cargo run --example local_shell` there runs a local shell).
 
 Overlays: Memory (local host: user instruction files and project memories,
 Markdown preview, edit / save / discard / delete, share-across-agents switch),

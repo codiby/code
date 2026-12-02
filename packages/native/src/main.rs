@@ -69,6 +69,15 @@ fn main() {
     });
 }
 
+/// Draws a fresh frame and returns it as an image. Drawing here instead of
+/// taking the last presented frame keeps shots current when macOS throttles
+/// an occluded window's display link.
+#[cfg(feature = "snapshot")]
+pub(crate) fn snapshot_frame(window: &mut Window, cx: &mut App) -> anyhow::Result<image::RgbaImage> {
+    window.draw(cx).clear(cx);
+    window.render_to_image()
+}
+
 /// `CODIBY_SNAPSHOT=/tmp/out.png [CODIBY_SNAPSHOT_SESSION=<id>]` waits for the
 /// first data, renders the window offscreen to a PNG and quits. Lets the UI be
 /// compared against the web build without screen-recording permission.
@@ -175,7 +184,7 @@ mod snapshot {
             }
             let _ = cx.update_window(window, |_, window, _| window.refresh());
             cx.background_executor().timer(Duration::from_millis(300)).await;
-            let res = cx.update_window(window, |_, window, _| window.render_to_image());
+            let res = cx.update_window(window, |_, window, cx| crate::snapshot_frame(window, cx));
             match res {
                 Ok(Ok(img)) => match img.save(&path) {
                     Ok(()) => eprintln!("snapshot: wrote {path}"),

@@ -2,16 +2,17 @@
 //! strip + xterm body), the collapsed "Terminals" bar under the composer,
 //! and the inline bubble for `isTerminal` chat messages.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::rc::Rc;
 
+use codiby_terminal::{Emu, Run};
 use gpui_kit::assets::IconName;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-use super::emu::{self, CursorKind, Emu, Run};
-use super::{LiveRef, TermInfo};
+use super::{TermInfo, terminal_theme};
 use crate::api::ChatMessage;
 use crate::app::CodibyApp;
 use crate::theme;
@@ -25,11 +26,8 @@ fn green_400() -> Rgba { rgb(0x4ade80) }
 fn red_400() -> Rgba { rgb(0xf87171) }
 /// Collapsed bar: `linear-gradient(180deg,#141519,#101113)`, flattened.
 fn bar_bg() -> Rgba { rgb(0x121316) }
-
-const FONT_SIZE: f32 = 12.;
-/// xterm `lineHeight: 1.2` at 12px.
-const LINE_HEIGHT: f32 = 14.4;
-const PAD: f32 = 8.;
+/// The terminal canvas (`DARK_TERM_THEME.background`).
+fn term_bg() -> Rgba { rgb(codiby_terminal::Palette::default().background) }
 
 impl CodibyApp {
     /// The pane for the chat area's side slot, when this session has it open.
@@ -40,8 +38,13 @@ impl CodibyApp {
         }
         let shells = self.terminals.lists.get(sid).cloned().unwrap_or_default();
         let active = self.terminals.active.get(sid).cloned().filter(|a| shells.iter().any(|s| &s.proc_id == a));
-        let focus = self.terminals.focus.get_or_insert_with(|| cx.focus_handle()).clone();
-        let focused = focus.is_focused(window);
+        let detached = active.as_ref().is_some_and(|a| self.terminals.detached.contains_key(a));
+        let live_view = active.as_ref().filter(|_| !detached).and_then(|a| self.live_terminal(a)).map(|l| l.view.clone());
+        if let Some(v) = live_view.as_ref().filter(|_| self.terminals.want_focus) {
+            self.terminals.want_focus = false;
+            window.focus(&v.focus_handle(cx), cx);
+        }
+        let focused = live_view.as_ref().is_some_and(|v| v.focus_handle(cx).contains_focused(window, cx));
 
         let mut strip = div().id("term-tabs").flex().items_stretch().h_full().overflow_x_scroll();
         for sh in &shells {
@@ -49,6 +52,15 @@ impl CodibyApp {
         }
         let sid_new = sid.to_owned();
         let sid_hide = sid.to_owned();
+        let pop = active.clone().filter(|_| !detached).map(|pid| {
+            let sid = sid.to_owned();
+            tool_button("term-pop-out", cx)
+                .w(px(24.))
+                .justify_center()
+                .child(icon(IconName::SquareArrowOutUpRight, 12., theme::zinc_400()))
+                .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.detach_terminal(&sid, &pid, cx)))
+        });
         let header = div()
             .h(px(36.))
             .flex_none()
@@ -80,6 +92,7 @@ impl CodibyApp {
                                 this.focus_terminal(window, cx);
                             })),
                     )
+                    .children(pop)
                     .child(div().size(px(4.)).mx(px(6.)).rounded_full().bg(theme::zinc_700()))
                     .child(
                         tool_button("term-hide", cx)
@@ -94,18 +107,18 @@ impl CodibyApp {
             );
 
         let grid = self.terminals.grid.clone();
-        let body = match active.and_then(|a| self.live_terminal(&a)) {
-            Some(live) => self.render_term_body(live, focus, focused, cx).into_any_element(),
-            None => {
+        let measure = canvas(|_, _, _| (), move |bounds, _, window, _| grid.set(Some(codiby_terminal::grid_size(bounds, &terminal_theme(), window))))
+            .absolute()
+            .size_full();
+        let body = match (live_view, active.filter(|_| detached)) {
+            (Some(view), _) => div().flex_1().min_h_0().relative().child(measure).child(view).into_any_element(),
+            (None, Some(pid)) => self.render_detached_placeholder(sid, &pid, cx).child(measure).into_any_element(),
+            (None, None) => {
                 let sid_new = sid.to_owned();
                 div()
                     .flex_1()
                     .relative()
-                    .child(
-                        canvas(|_, _, _| (), move |bounds, _, window, _| grid.set(Some(grid_size(bounds, window))))
-                            .absolute()
-                            .size_full(),
-                    )
+                    .child(measure)
                     .flex()
                     .items_center()
                     .justify_center()
@@ -115,28 +128,11 @@ impl CodibyApp {
                     .child(if shells.is_empty() { "No terminals open." } else { "Select a terminal." })
                     .when(shells.is_empty(), |d| {
                         d.child(
-                            div()
-                                .id("term-empty-new")
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .px(px(10.))
-                                .py(px(4.))
-                                .rounded(px(6.))
-                                .border_1()
-                                .border_color(theme::alpha(violet_500(), 0.4))
-                                .bg(theme::alpha(violet_500(), 0.1))
-                                .text_size(px(11.5))
-                                .text_color(rgb(0xddd6fe))
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::alpha(violet_500(), 0.2)))
-                                .child(icon(IconName::Plus, 12., rgb(0xddd6fe)))
-                                .child("New shell")
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    let cwd = this.sessions.iter().find(|s| s.id == sid_new).map(|s| s.cwd.clone()).unwrap_or_default();
-                                    this.create_terminal(sid_new.clone(), serde_json::json!({"cwd": cwd}), cx);
-                                    this.focus_terminal(window, cx);
-                                })),
+                            pill_button("term-empty-new", IconName::Plus, "New shell").on_click(cx.listener(move |this, _, window, cx| {
+                                let cwd = this.sessions.iter().find(|s| s.id == sid_new).map(|s| s.cwd.clone()).unwrap_or_default();
+                                this.create_terminal(sid_new.clone(), serde_json::json!({"cwd": cwd}), cx);
+                                this.focus_terminal(window, cx);
+                            })),
                         )
                     })
                     .into_any_element()
@@ -148,7 +144,7 @@ impl CodibyApp {
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(emu::rgba(emu::BG))
+                .bg(term_bg())
                 .border_t_2()
                 .border_color(if focused { theme::alpha(theme::blue_400(), 0.6) } else { gpui_kit::transparent_black().into() })
                 .child(header)
@@ -157,13 +153,58 @@ impl CodibyApp {
         )
     }
 
+    /// The pane while its terminal lives in another window.
+    fn render_detached_placeholder(&self, sid: &str, pid: &str, cx: &mut Context<Self>) -> Div {
+        let (sid_show, pid_show, pid_dock) = (sid.to_owned(), pid.to_owned(), pid.to_owned());
+        div()
+            .flex_1()
+            .relative()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(px(12.))
+            .child(icon(IconName::AppWindow, 22., theme::zinc_600()))
+            .child(div().text_size(px(12.)).text_color(theme::zinc_500()).child("This terminal is open in its own window."))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(pill_button("term-show-window", IconName::SquareArrowOutUpRight, "Show window").on_click(cx.listener(
+                        move |this, _, _, cx| this.detach_terminal(&sid_show, &pid_show, cx),
+                    )))
+                    .child(pill_button("term-dock-here", IconName::ArrowDownToLine, "Dock here").on_click(cx.listener(
+                        move |this, _, window, cx| {
+                            this.dock_terminal(&pid_dock, cx);
+                            this.focus_terminal(window, cx);
+                        },
+                    ))),
+            )
+    }
+
     fn render_term_tab(&self, sid: &str, sh: &TermInfo, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let running = sh.exit_code.is_none();
+        let detached = self.terminals.detached.contains_key(&sh.proc_id);
         let dot = if running { theme::emerald_400() } else if sh.exit_code == Some(0) { theme::zinc_600() } else { red_400() };
-        let name: String = sh.label().chars().take(24).collect();
+        let name: String = self.terminal_label(sh).chars().take(24).collect();
+        let renaming = self.terminals.renaming.as_ref().filter(|r| r.proc_id == sh.proc_id).map(|r| r.input.clone());
         let (sid_a, pid_a) = (sid.to_owned(), sh.proc_id.clone());
         let (sid_x, pid_x) = (sid.to_owned(), sh.proc_id.clone());
+        let (sid_r, pid_r) = (sid.to_owned(), sh.proc_id.clone());
         let group = SharedString::from(format!("term-tab-{}", sh.proc_id));
+        let label = match renaming {
+            Some(input) => div()
+                .w(px(140.))
+                .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.finish_rename_terminal(&sid_r, &pid_r, None, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(Input::new(&input).appearance(false).p_0().text_size(px(12.)).text_color(theme::zinc_100()))
+                .into_any_element(),
+            None => div().min_w_0().truncate().child(name).into_any_element(),
+        };
         div()
             .id(SharedString::from(format!("term-tab-{}", sh.proc_id)))
             .group(group.clone())
@@ -180,12 +221,24 @@ impl CodibyApp {
             .text_color(if active { theme::zinc_100() } else if running { theme::zinc_400() } else { theme::zinc_500() })
             .when(active, |d| d.bg(theme::alpha(violet_500(), 0.07)))
             .when(!active, |d| d.hover(|s| s.bg(theme::alpha(gpui_kit::white().into(), 0.02)).text_color(theme::zinc_100())))
-            .on_click(cx.listener(move |this, _, window, cx| {
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    this.start_rename_terminal(&sid_a, &pid_a, window, cx);
+                    return;
+                }
                 this.show_terminal(&sid_a, &pid_a, cx);
-                this.focus_terminal(window, cx);
+                if this.terminals.detached.contains_key(&pid_a) {
+                    this.detach_terminal(&sid_a, &pid_a, cx);
+                } else {
+                    this.focus_terminal(window, cx);
+                }
             }))
-            .child(div().size(px(8.)).flex_none().rounded_full().bg(dot))
-            .child(div().min_w_0().truncate().child(name))
+            .child(if detached {
+                icon(IconName::AppWindow, 12., if running { theme::emerald_400() } else { theme::zinc_500() }).into_any_element()
+            } else {
+                div().size(px(8.)).flex_none().rounded_full().bg(dot).into_any_element()
+            })
+            .child(label)
             .child(
                 div()
                     .id(SharedString::from(format!("term-kill-{}", sh.proc_id)))
@@ -206,50 +259,6 @@ impl CodibyApp {
                     })),
             )
             .when(active, |d| d.child(div().absolute().bottom_0().left_0().right_0().h(px(2.)).bg(violet_500())))
-    }
-
-    fn render_term_body(&self, live: LiveRef, focus: FocusHandle, focused: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let (l_key, l_scroll, l_paint) = (live.clone(), live.clone(), live);
-        let grid = self.terminals.grid.clone();
-        let f = focus.clone();
-        div()
-            .id("term-body")
-            .flex_1()
-            .min_h_0()
-            .relative()
-            .key_context("Terminal")
-            .track_focus(&focus)
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| window.focus(&f, cx))
-            .on_key_down(cx.listener(move |_, ev: &KeyDownEvent, _, cx| {
-                if terminal_key(&l_key, &ev.keystroke, cx) {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .on_scroll(cx.listener(move |_, ev: &ScrollEvent, _, cx| {
-                let dy = ev.delta.pixel_delta(px(LINE_HEIGHT)).y / px(LINE_HEIGHT);
-                let lines = dy.round() as i32;
-                if lines == 0 {
-                    return;
-                }
-                let mut l = l_scroll.borrow_mut();
-                let mode = l.emu.mode();
-                // Full-screen programs get arrow keys, as xterm's alternate scroll does.
-                if mode.contains(alacritty_terminal::term::TermMode::ALT_SCREEN) {
-                    let app = mode.contains(alacritty_terminal::term::TermMode::APP_CURSOR);
-                    let seq = match (lines > 0, app) {
-                        (true, true) => "\x1bOA",
-                        (true, false) => "\x1b[A",
-                        (false, true) => "\x1bOB",
-                        (false, false) => "\x1b[B",
-                    };
-                    l.send_input(&seq.repeat(lines.unsigned_abs() as usize));
-                } else {
-                    l.emu.scroll(lines);
-                }
-                cx.notify();
-            }))
-            .child(canvas(|_, _, _| (), move |bounds, _, window, cx| paint_terminal(&l_paint, &grid, bounds, focused, window, cx)).size_full())
     }
 
     /// The collapsed dock under the composer: shown while the session has
@@ -358,126 +367,25 @@ fn tool_button(id: &'static str, _cx: &mut Context<CodibyApp>) -> Stateful<Div> 
         .hover(|s| s.bg(theme::surface_light()))
 }
 
-/// Keys → `terminal_input`. Returns whether the terminal consumed the key.
-fn terminal_key(live: &LiveRef, ks: &Keystroke, cx: &mut App) -> bool {
-    let m = &ks.modifiers;
-    let mut l = live.borrow_mut();
-    if m.platform && ks.key == "v" {
-        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-        let bracketed = l.emu.mode().contains(alacritty_terminal::term::TermMode::BRACKETED_PASTE);
-        l.emu.scroll_to_bottom();
-        l.send_input(&emu::paste(&text, bracketed));
-        return true;
-    }
-    let app_cursor = l.emu.mode().contains(alacritty_terminal::term::TermMode::APP_CURSOR);
-    let Some(bytes) = emu::encode_key(&ks.key, ks.key_char.as_deref(), m.control, m.alt, m.shift, m.platform, app_cursor) else {
-        return false;
-    };
-    l.emu.scroll_to_bottom();
-    l.send_input(&bytes);
-    true
-}
-
-fn mono(bold: bool, italic: bool) -> Font {
-    let mut f = font(theme::FONT_MONO);
-    if bold {
-        f.weight = FontWeight::MEDIUM;
-    }
-    if italic {
-        f.style = FontStyle::Italic;
-    }
-    f
-}
-
-fn text_run(r: &Run, color: Hsla) -> TextRun {
-    TextRun {
-        len: r.text.len(),
-        font: mono(r.bold, r.italic),
-        color: if r.dim { color.opacity(0.6) } else { color },
-        background_color: None,
-        underline: r.underline.then(|| UnderlineStyle { thickness: px(1.), color: Some(color), wavy: false }),
-        strikethrough: r.strike.then(|| StrikethroughStyle { thickness: px(1.), color: Some(color) }),
-    }
-}
-
-/// Paints the grid: fits it to `bounds` (resizing the PTY), then backgrounds,
-/// glyphs and the cursor, one shaped line per styled run.
-fn cell_width(window: &Window) -> Pixels {
-    let font_id = window.text_system().resolve_font(&mono(false, false));
-    window.text_system().advance(font_id, px(FONT_SIZE), 'm').map(|s| s.width).unwrap_or(px(7.2))
-}
-
-/// Columns × rows that fit `bounds` in the monospace cell.
-fn grid_size(bounds: Bounds<Pixels>, window: &Window) -> (u16, u16) {
-    let cols = (((bounds.size.width - px(2. * PAD)) / cell_width(window)).floor() as i32).clamp(2, 1000) as u16;
-    let rows = (((bounds.size.height - px(2. * PAD)) / px(LINE_HEIGHT)).floor() as i32).clamp(1, 500) as u16;
-    (cols, rows)
-}
-
-fn paint_terminal(live: &LiveRef, grid: &Rc<Cell<Option<(u16, u16)>>>, bounds: Bounds<Pixels>, focused: bool, window: &mut Window, cx: &mut App) {
-    let size = px(FONT_SIZE);
-    let line_h = px(LINE_HEIGHT);
-    let cell_w = cell_width(window);
-    let (cols, rows) = grid_size(bounds, window);
-    grid.set(Some((cols, rows)));
-
-    let mut l = live.borrow_mut();
-    l.fit(cols, rows);
-    let exited = l.exit_code.is_some();
-    let grid = l.emu.rows();
-    let cursor = if exited || l.emu.display_offset() > 0 { None } else { l.emu.cursor() };
-    drop(l);
-
-    window.paint_quad(fill(bounds, emu::hsla(emu::BG)));
-    let origin = bounds.origin + point(px(PAD), px(PAD));
-    let cell = |row: usize, col: usize, w: usize| {
-        Bounds::new(origin + point(cell_w * col as f32, line_h * row as f32), gpui_kit::size(cell_w * w as f32, line_h))
-    };
-    for (i, runs) in grid.iter().enumerate() {
-        for r in runs.iter().filter_map(|r| r.bg.map(|bg| (r, bg))) {
-            window.paint_quad(fill(cell(i, r.0.col, r.0.width), emu::hsla(r.1)));
-        }
-    }
-    let cursor_color = emu::hsla(emu::CURSOR);
-    if let Some(c) = &cursor {
-        let b = cell(c.row, c.col, 1);
-        match (c.kind, focused) {
-            (CursorKind::Block, true) => window.paint_quad(fill(b, cursor_color)),
-            (CursorKind::Beam, _) => window.paint_quad(fill(Bounds::new(b.origin, gpui_kit::size(px(1.5), line_h)), cursor_color)),
-            (CursorKind::Underline, _) => window.paint_quad(fill(
-                Bounds::new(b.origin + point(px(0.), line_h - px(1.5)), gpui_kit::size(cell_w, px(1.5))),
-                cursor_color,
-            )),
-            _ => window.paint_quad(outline(b, cursor_color, BorderStyle::Solid)),
-        }
-    }
-    for (i, runs) in grid.iter().enumerate() {
-        for r in runs {
-            if r.text.trim().is_empty() {
-                continue;
-            }
-            let mut color = emu::hsla(r.fg);
-            if exited {
-                color = color.opacity(0.85);
-            }
-            let line = window.text_system().shape_line(r.text.clone().into(), size, &[text_run(r, color)], None);
-            let _ = line.paint(cell(i, r.col, 1).origin, line_h, TextAlign::Left, None, window, cx);
-        }
-    }
-    // The glyph under a solid block cursor flips to the background colour.
-    if let Some(c) = cursor.filter(|c| c.kind == CursorKind::Block && focused) {
-        let under = grid.get(c.row).and_then(|runs| {
-            runs.iter().find(|r| c.col >= r.col && c.col < r.col + r.width).and_then(|r| {
-                let ch = r.text.chars().nth(c.col - r.col)?;
-                Some((ch, r.clone()))
-            })
-        });
-        if let Some((ch, r)) = under.filter(|(ch, _)| !ch.is_whitespace()) {
-            let run = Run { text: ch.to_string(), ..r };
-            let line = window.text_system().shape_line(run.text.clone().into(), size, &[text_run(&run, emu::hsla(emu::BG))], None);
-            let _ = line.paint(cell(c.row, c.col, 1).origin, line_h, TextAlign::Left, None, window, cx);
-        }
-    }
+/// The violet outlined button of the empty pane (`New shell`).
+fn pill_button(id: &'static str, glyph: IconName, label: &'static str) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(4.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(theme::alpha(violet_500(), 0.4))
+        .bg(theme::alpha(violet_500(), 0.1))
+        .text_size(px(11.5))
+        .text_color(rgb(0xddd6fe))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::alpha(violet_500(), 0.2)))
+        .child(icon(glyph, 12., rgb(0xddd6fe)))
+        .child(label)
 }
 
 // ── Inline chat bubble (`TerminalBubble` in MessageBubble.tsx) ─────────────
@@ -504,7 +412,7 @@ fn bubble_rows(id: &str, content: &str) -> Vec<Vec<Run>> {
         let lines = text.matches('\n').count() + 1;
         let mut e = Emu::new(BUBBLE_COLS, lines.clamp(1, BUBBLE_MAX_LINES) as u16, 0);
         e.feed(text.as_bytes());
-        let mut rows = e.rows();
+        let mut rows = e.rows(&codiby_terminal::Palette::default());
         for r in &mut rows {
             while r.last().is_some_and(|x| x.bg.is_none() && x.text.trim().is_empty()) {
                 r.pop();
@@ -541,6 +449,8 @@ pub(crate) fn render_terminal_bubble(m: &ChatMessage) -> Option<AnyElement> {
     if content.is_empty() {
         body = body.child(div().text_size(px(11.)).text_color(theme::zinc_600()).child(if running { "Running..." } else { "" }));
     } else {
+        let term_theme = terminal_theme();
+        let palette = &term_theme.palette;
         for (i, runs) in bubble_rows(&m.id, &content).into_iter().enumerate() {
             let text: String = runs.iter().map(|r| r.text.as_str()).collect();
             if text.is_empty() {
@@ -550,8 +460,9 @@ pub(crate) fn render_terminal_bubble(m: &ChatMessage) -> Option<AnyElement> {
             let text_runs: Vec<TextRun> = runs
                 .iter()
                 .map(|r| {
-                    let mut t = text_run(r, if r.fg == emu::FG { theme::zinc_400().into() } else { emu::hsla(r.fg) });
-                    t.background_color = r.bg.map(emu::hsla);
+                    let fg = if r.fg == palette.foreground { theme::zinc_400().into() } else { codiby_terminal::theme::hsla(r.fg) };
+                    let mut t = codiby_terminal::text_run(r, fg, &term_theme);
+                    t.background_color = r.bg.map(codiby_terminal::theme::hsla);
                     t
                 })
                 .collect();
