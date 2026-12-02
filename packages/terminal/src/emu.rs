@@ -190,9 +190,45 @@ impl Emu {
         if cols == self.cols && rows == self.rows {
             return;
         }
+        let history = self.history_size();
         self.cols = cols;
         self.rows = rows;
-        self.term.resize(Size { cols: cols.max(2) as usize, rows: rows.max(1) as usize });
+        let size = Size { cols: cols.max(2) as usize, rows: rows.max(1) as usize };
+        self.term.resize(size);
+        self.unscroll_rewrap(history, size);
+    }
+
+    /// Narrowing rewraps long lines into more rows, and alacritty makes room
+    /// for them by pushing the top of the screen into scrollback even when the
+    /// screen is mostly empty below the cursor. Like xterm.js, keep those rows
+    /// on screen while they fit: pull them back by growing the grid by that
+    /// many rows (which takes them from scrollback) and shrinking it again
+    /// (which drops the same number of blank rows from the bottom).
+    fn unscroll_rewrap(&mut self, history_before: usize, size: Size) {
+        let mode = *self.term.mode();
+        if mode.contains(TermMode::ALT_SCREEN) || self.display_offset() != 0 {
+            return;
+        }
+        let pushed = self.history_size().saturating_sub(history_before);
+        if pushed == 0 {
+            return;
+        }
+        let cursor = self.term.grid().cursor.point.line.0.max(0) as usize;
+        let blank_below = (cursor + 1..size.rows).rev().take_while(|&r| self.line_is_blank(r as i32)).count();
+        let n = pushed.min(blank_below);
+        if n == 0 {
+            return;
+        }
+        self.term.resize(Size { rows: size.rows + n, ..size });
+        self.term.resize(size);
+    }
+
+    fn line_is_blank(&self, line: i32) -> bool {
+        let grid = self.term.grid();
+        (0..self.term.columns()).all(|c| {
+            let cell = &grid[Point::new(Line(line), Column(c))];
+            (cell.c == ' ' || cell.c == '\0') && cell.bg == Color::Named(NamedColor::Background)
+        })
     }
 
     pub fn mode(&self) -> TermMode {
@@ -484,6 +520,80 @@ mod tests {
         assert_eq!((e.cols, e.rows), (40, 10));
         e.feed(b"0123456789abcdef");
         assert_eq!(e.row_text(0), "0123456789abcdef");
+    }
+
+    #[test]
+    fn narrowing_rewraps_a_long_line_and_widening_joins_it() {
+        let mut e = Emu::new(30, 6, 100);
+        e.feed(b"$ echo\r\n0123456789abcdefghijklmnopqrst\r\n$ ");
+        e.resize(10, 6);
+        // The rewrapped rows stay on screen while there is room below, as
+        // in xterm.js, instead of pushing the top into scrollback.
+        assert_eq!(e.history_size(), 0);
+        assert_eq!(e.row_text(0), "$ echo");
+        assert_eq!(e.row_text(1), "0123456789");
+        assert_eq!(e.row_text(2), "abcdefghij");
+        assert_eq!(e.row_text(3), "klmnopqrst");
+        let c = e.cursor().unwrap();
+        assert_eq!((c.row, c.col), (4, 2));
+        e.resize(30, 6);
+        assert_eq!(e.history_size(), 0);
+        assert_eq!(e.row_text(0), "$ echo");
+        assert_eq!(e.row_text(1), "0123456789abcdefghijklmnopqrst");
+        let c = e.cursor().unwrap();
+        assert_eq!((c.row, c.col), (2, 2));
+    }
+
+    #[test]
+    fn narrowing_a_full_screen_scrolls_what_no_longer_fits() {
+        let mut e = Emu::new(20, 3, 100);
+        e.feed(b"aaaaaaaaaaaaaaaaaaaa\r\nbbbb\r\n$ ");
+        e.resize(10, 3);
+        // No blank rows below the cursor: the top goes to scrollback.
+        assert_eq!(e.history_size(), 1);
+        assert_eq!(e.row_text(0), "aaaaaaaaaa");
+        assert_eq!(e.row_text(1), "bbbb");
+        assert_eq!(e.row_text(2), "$");
+        let c = e.cursor().unwrap();
+        assert_eq!((c.row, c.col), (2, 2));
+    }
+
+    #[test]
+    fn narrowing_keeps_rows_the_program_drew_below_the_cursor() {
+        let mut e = Emu::new(20, 4, 100);
+        e.feed(b"aaaaaaaaaaaaaaaaaaaa\r\n\r\n\r\nstatus\x1b[2;1H");
+        e.resize(10, 4);
+        assert_eq!(e.row_text(3), "status");
+    }
+
+    #[test]
+    fn alternate_screen_is_not_rewrapped() {
+        let mut e = Emu::new(20, 4, 100);
+        e.feed(b"\x1b[?1049h\x1b[Hfull screen app line");
+        e.resize(10, 4);
+        assert!(e.mode().contains(TermMode::ALT_SCREEN));
+        assert_eq!(e.history_size(), 0);
+        assert_eq!(e.row_text(0), "full scree");
+        e.feed(b"\x1b[?1049l");
+        let c = e.cursor().unwrap();
+        assert_eq!(c.row, 0);
+    }
+
+    #[test]
+    fn resize_keeps_scrollback() {
+        let mut e = Emu::new(20, 3, 100);
+        for i in 0..10 {
+            e.feed(format!("line {i}\r\n").as_bytes());
+        }
+        let before = e.history_size();
+        assert!(before > 0);
+        e.resize(12, 3);
+        e.resize(20, 6);
+        e.select_all();
+        let all = e.selection_text().unwrap();
+        for i in 0..10 {
+            assert!(all.contains(&format!("line {i}")), "line {i} lost: {all:?}");
+        }
     }
 
     #[test]
