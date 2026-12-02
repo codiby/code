@@ -54,9 +54,18 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
     deps.broadcastToSession(session.id, { type: 'subagent_message', sessionId: session.id, message: msg });
   };
 
+  /**
+   * The main thread's last committed text while nothing of the main thread has
+   * followed it. A background sub-agent's tool call commits the main preview
+   * early (see onToolUse); the turn's `result` then carries that same text, and
+   * committing it again would store the reply twice.
+   */
+  let lastMainText: string | null = null;
+
   const commitText = (text: string, meta?: { model?: string; usage?: any; parentToolUseId?: string | null; agentId?: string | null }) => {
     const trimmed = text.trim();
     if (!trimmed) return;
+    if (!(meta?.parentToolUseId || meta?.agentId)) lastMainText = trimmed;
     const fromSubagent = !!(meta?.parentToolUseId || meta?.agentId);
     const msg: ChatMessage = {
       id: randomUUID(),
@@ -207,6 +216,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       if (addMessage(session.id, msg)) {
         deps.broadcastToSession(session.id, { type: 'message', sessionId: session.id, message: msg });
       }
+      lastMainText = null;
 
       // The permanent thinking ChatMessage is now in the log — drop the
       // transient streaming preview. The client clears the same field when
@@ -237,6 +247,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       // channel reply, and leave the preview set to be committed again.
       const pending = getSessionState(session.id).partialText;
       if (pending?.trim()) commitText(pending);
+      if (!tool.parentToolUseId && !tool.agentId) lastMainText = null;
 
       // The agent is still actively working — it's now running a tool. Keep
       // the "streaming" indicator on so the orange dot / mobile thinking
@@ -292,6 +303,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       // (main-thread text, as in onToolUse).
       const pending = getSessionState(session.id).partialText;
       if (pending?.trim()) commitText(pending);
+      if (!result.parentToolUseId && !result.agentId) lastMainText = null;
 
       // Tool finished but the turn isn't done — the agent will keep working
       // (next assistant block or another tool). Keep the indicator lit.
@@ -419,6 +431,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
     onMessageStart(msg) {
       if (session.providerSessionGen !== gen) return;
       session.replayDone = true;
+      lastMainText = null;
       const chatMsg: ChatMessage = {
         id: msg.id,
         role: 'user',
@@ -455,7 +468,11 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       const hasQueuedNext = !!info.hasQueuedNext;
       compaction(false);
       deps.onTurnComplete?.(session.id, info);
-      if (info.resultText) {
+      // A result that repeats the reply already committed this turn (see
+      // lastMainText) would store it twice.
+      const repeatsReply = !!info.resultText && info.resultText.trim() === lastMainText;
+      lastMainText = null;
+      if (info.resultText && !repeatsReply) {
         const chatMsg: ChatMessage = {
           id: randomUUID(),
           role: 'assistant',

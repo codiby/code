@@ -148,3 +148,42 @@ test('ProviderSessionBase + bridge broadcasts queue_updated, keeps streaming bet
   expect(getSessionState(s.id).isStreaming).toBe(false);
   await ps.close();
 });
+
+test('a turn result repeating the reply a background agent flushed is not stored twice', () => {
+  const s = { ...session('dup-turn-result'), providerSessionGen: 1, replayDone: true };
+  const broadcasts: any[] = [];
+  const events = createBridgeEvents(s, { ...deps, broadcastToSession: (_id, msg) => broadcasts.push(msg) });
+  const reply = 'Fixed: the palette is now only as tall as its contents.';
+  events.onMessageStart({ id: 'u-dup', content: 'fix it', timestamp: Date.now() } as any);
+  events.onAssistantDelta(reply);
+  // A background agent's tool call commits the main preview early…
+  events.onToolUse({ type: 'tool_use', id: 'bg-tool', name: 'Bash', input: {}, agentId: 'agent-1' } as any);
+  events.onToolResult({ toolUseId: 'bg-tool', content: 'ok', agentId: 'agent-1' });
+  // …and the turn's result carries the same text.
+  events.onTurnComplete({ stopReason: 'end_turn', resultText: reply, costUsd: 0.01, durationMs: 900 });
+  const texts = getSessionState(s.id).messages.filter(m => m.role === 'assistant' && !m.toolName && !m.isToolResult && m.content === reply);
+  expect(texts.length).toBe(1);
+});
+
+test('a turn result is still stored when the main thread moved on after the committed text', () => {
+  const s = { ...session('dup-turn-result-2'), providerSessionGen: 1, replayDone: true };
+  const events = createBridgeEvents(s, deps);
+  events.onMessageStart({ id: 'u-dup-2', content: 'go', timestamp: Date.now() } as any);
+  events.onAssistantText('Checking.');
+  events.onToolUse({ type: 'tool_use', id: 'main-tool', name: 'Read', input: {} } as any);
+  events.onToolResult({ toolUseId: 'main-tool', content: 'file' });
+  events.onTurnComplete({ stopReason: 'end_turn', resultText: 'Checking.' });
+  const texts = getSessionState(s.id).messages.filter(m => m.role === 'assistant' && m.content === 'Checking.');
+  expect(texts.length).toBe(2);
+});
+
+test('a turn result with new text is stored as before', () => {
+  const s = { ...session('dup-turn-result-3'), providerSessionGen: 1, replayDone: true };
+  const events = createBridgeEvents(s, deps);
+  events.onMessageStart({ id: 'u-dup-3', content: 'go', timestamp: Date.now() } as any);
+  events.onAssistantDelta('Final answer');
+  events.onTurnComplete({ stopReason: 'end_turn', resultText: 'Final answer', costUsd: 0.02 });
+  const last = getSessionState(s.id).messages.at(-1)!;
+  expect(last.content).toBe('Final answer');
+  expect(last.costUsd).toBe(0.02);
+});
