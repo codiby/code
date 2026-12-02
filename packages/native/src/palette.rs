@@ -336,6 +336,8 @@ impl CodibyApp {
                 .bg(hsla(0., 0., 0., 0.4))
                 .flex()
                 .justify_center()
+                // Without this the row stretches the panel to the window's height.
+                .items_start()
                 .pt(relative(0.15))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
                     this.palette = None;
