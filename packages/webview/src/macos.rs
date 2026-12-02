@@ -356,6 +356,13 @@ impl WebView {
         }
     }
 
+    /// Stops the view painting its own white canvas, so a page with a
+    /// transparent background shows the window behind it.
+    pub fn set_transparent(&self) {
+        let no = objc2_foundation::NSNumber::new_bool(false);
+        let _: () = unsafe { msg_send![&*self.view, setValue: &*no, forKey: ns_string!("drawsBackground")] };
+    }
+
     pub fn set_visible(&self, visible: bool) {
         self.view.setHidden(!visible);
     }
