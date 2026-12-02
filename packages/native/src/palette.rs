@@ -12,10 +12,10 @@ use crate::model::NavView;
 use crate::theme;
 use crate::ui::icon;
 
-actions!(codiby, [TogglePalette]);
+actions!(codiby, [TogglePalette, ToggleSidebar]);
 
 pub(crate) fn bind_keys(cx: &mut App) {
-    cx.bind_keys([KeyBinding::new("cmd-k", TogglePalette, None)]);
+    cx.bind_keys([KeyBinding::new("cmd-k", TogglePalette, None), KeyBinding::new("cmd-b", ToggleSidebar, None)]);
 }
 
 #[derive(Clone, Debug)]
@@ -26,6 +26,7 @@ pub(crate) enum Run {
     Interrupt,
     Pick(Pick),
     Terminal(TermCmd),
+    ToggleSidebar,
 }
 
 /// Commands on the active session's terminal.
@@ -90,6 +91,11 @@ impl CodibyApp {
             nav("Go to Board", NavView::Board),
             nav("Go to Automations", NavView::Automations),
             nav("Go to Agent", NavView::Agent),
+            Action {
+                label: if self.layout.sidebar_collapsed { "Show Sessions Sidebar" } else { "Hide Sessions Sidebar" }.into(),
+                section: "Navigation",
+                run: Run::ToggleSidebar,
+            },
         ];
         if self.active.is_some() {
             out.push(Action { label: "Interrupt".into(), section: "Session", run: Run::Interrupt });
@@ -157,6 +163,7 @@ impl CodibyApp {
                 }
             }
             Run::Pick(p) => self.apply_pick(p),
+            Run::ToggleSidebar => self.toggle_sidebar(cx),
             Run::Terminal(c) => {
                 if let Some((sid, pid)) = self.active_terminal() {
                     match c {

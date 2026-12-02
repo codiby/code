@@ -7,12 +7,11 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::CodibyApp;
+use crate::layout::Handle;
 use crate::theme;
 use crate::ui::icon;
 
 use super::{Card, FileEntry};
-
-pub(crate) const PANEL_W: f32 = 240.;
 
 // Explorer palette (`FileExplorer.tsx`).
 pub(crate) const MODIFIED: u32 = 0xd6a85f;
@@ -99,19 +98,6 @@ pub(crate) fn card_header(
         )
 }
 
-/// `ResizeGrip`: the 8px bar under a card body.
-pub(crate) fn resize_grip() -> Div {
-    div()
-        .h(px(8.))
-        .flex_none()
-        .border_t_1()
-        .border_color(rgb(LINE))
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().w(px(28.)).h(px(3.)).rounded_full().bg(theme::rgb(0x26272d)))
-}
-
 impl CodibyApp {
     /// Chat (+ preview split) and the right panel, inside the workspace card.
     /// `side` is the browser preview, shown beside the chat when no file is open.
@@ -122,27 +108,26 @@ impl CodibyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let chat = self.render_chat(id, window, cx);
-        let main = match &self.right.preview {
-            Some(p) => div()
+        let chat = self.render_chat(id, window, cx).into_any_element();
+        // An open file takes the side over the browser / terminals, as the
+        // editor tab does in the web's main panel.
+        let side = match &self.right.preview {
+            Some(p) => Some(self.render_preview(p, cx).into_any_element()),
+            None => side,
+        };
+        let main = match side {
+            Some(side) => div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
                 .flex()
-                .child(div().w(relative(0.43)).min_w(px(320.)).h_full().border_r_1().border_color(theme::border()).child(chat))
-                .child(div().flex_1().min_w_0().h_full().child(self.render_preview(p, cx)))
+                .child(self.measure(Handle::Split))
+                .child(div().w(relative(self.layout.chat_share(id))).flex_none().min_w_0().h_full().overflow_hidden().child(chat))
+                .child(self.split_handle(cx))
+                .child(div().flex_1().min_w_0().h_full().child(side))
                 .into_any_element(),
-            None => match side {
-                Some(side) => div()
-                    .flex_1()
-                    .min_w_0()
-                    .h_full()
-                    .flex()
-                    .child(div().flex_1().min_w_0().h_full().border_r_1().border_color(theme::border()).child(chat))
-                    .child(div().flex_1().min_w_0().h_full().child(side))
-                    .into_any_element(),
-                None => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
-            },
+            None => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
         };
         div()
             .size_full()
@@ -169,7 +154,8 @@ impl CodibyApp {
         };
         div()
             .id("explorer-panel")
-            .w(px(PANEL_W))
+            .relative()
+            .w(px(self.layout.panel_w))
             .h_full()
             .flex_none()
             .flex()
@@ -181,6 +167,7 @@ impl CodibyApp {
             .child(self.render_rail(cx))
             .child(card_divider())
             .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+            .child(self.panel_handle(cx))
     }
 
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -339,15 +326,25 @@ impl CodibyApp {
             cx.notify();
         }));
         let count = self.tree_rows().len();
+        // Fills the panel until the grip is dragged, then keeps that height.
+        let height = self.layout.files_h;
         div()
             .flex()
             .flex_col()
-            .when(open, |d| d.flex_1().min_h_0())
+            .when(open && height.is_none(), |d| d.flex_1().min_h_0())
             .child(header)
             .when(open, |d| {
                 d.child(card_divider())
                     .child(
-                        div().flex_1().min_h_0().py(px(5.)).child(
+                        div()
+                            .relative()
+                            .map(|d| match height {
+                                Some(h) => d.h(px(h)).flex_none(),
+                                None => d.flex_1().min_h_0(),
+                            })
+                            .py(px(5.))
+                            .child(self.measure(Handle::FilesCard))
+                            .child(
                             uniform_list(
                                 "explorer-tree",
                                 count,
@@ -363,7 +360,7 @@ impl CodibyApp {
                             .size_full(),
                         ),
                     )
-                    .child(resize_grip())
+                    .child(self.card_grip(Handle::FilesCard, cx))
             })
     }
 

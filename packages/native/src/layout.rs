@@ -1,0 +1,560 @@
+//! Resizable panes, as the web UI sizes them:
+//!
+//! - the sessions sidebar (`TabBar.tsx`): a 4px handle on its right edge,
+//!   160–480px, `tabBarVertWidth`; collapsed to the icon rail with the
+//!   titlebar toggle (`claude-ui-tabs-collapsed`);
+//! - the right panel (`FileExplorer.tsx` `useSidebarWidth`): a 4px handle on
+//!   its left edge, 160–480px, `claude-ui-sidebar-width`;
+//! - the chat | side pane split (`panels/SplitContainer.tsx`): a 6px handle,
+//!   flex ratios `[1, 1.35]` by default, neither side under 6%, per session
+//!   (`codiby-panels-ws:<session>`);
+//! - the Explorer and Changes card grips (`useCardResize`): at least 80px, at
+//!   most 85% / 80% of the window, `filesCardHeight` / `changesCardHeight`.
+//!
+//! The web keeps these in its own localStorage, which this app cannot read, so
+//! they live in `~/.codiby/native-layout.json` under the same keys
+//! (`CODIBY_LAYOUT_FILE` points elsewhere, for tests).
+//!
+//! A drag starts on the handle and from then on follows window-level mouse
+//! listeners, with a full-window layer on top that holds the resize cursor and
+//! keeps hover and selection away from whatever is under the pointer. Native
+//! views (the browser's WKWebView) never see the drag: AppKit sends the
+//! dragged and up events to the view that took the mouse down, and the
+//! handles sit outside every native view's frame.
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use gpui_kit::*;
+use serde_json::{Map, Value};
+
+use crate::app::CodibyApp;
+use crate::theme;
+
+pub(crate) const SIDEBAR_MIN: f32 = 160.;
+pub(crate) const SIDEBAR_MAX: f32 = 480.;
+pub(crate) const SIDEBAR_DEFAULT: f32 = 208.;
+/// The collapsed sidebar: an icon rail.
+pub(crate) const SIDEBAR_RAIL: f32 = 72.;
+pub(crate) const PANEL_MIN: f32 = 160.;
+pub(crate) const PANEL_MAX: f32 = 480.;
+pub(crate) const PANEL_DEFAULT: f32 = 240.;
+pub(crate) const CARD_MIN: f32 = 80.;
+pub(crate) const CHANGES_DEFAULT: f32 = 280.;
+/// What the Explorer grip seeds from when the body has not been measured.
+const FILES_FALLBACK: f32 = 300.;
+/// Chat | side flex ratios a new split opens with (`reconcileTabs`).
+pub(crate) const SPLIT_DEFAULT: [f32; 2] = [1., 1.35];
+/// The smallest share either side of a split can be dragged to.
+const SPLIT_MIN_SHARE: f32 = 0.06;
+/// Handle thicknesses: `w-1` on the sidebar and panel edges, `w-1.5` between panes.
+pub(crate) const EDGE_HANDLE: f32 = 4.;
+pub(crate) const SPLIT_HANDLE: f32 = 6.;
+
+const K_SIDEBAR: &str = "tabBarVertWidth";
+const K_COLLAPSED: &str = "claude-ui-tabs-collapsed";
+const K_PANEL: &str = "claude-ui-sidebar-width";
+const K_FILES: &str = "filesCardHeight";
+const K_CHANGES: &str = "changesCardHeight";
+const K_SPLIT: &str = "codiby-panels-ws:";
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum Handle {
+    Sidebar,
+    Panel,
+    Split,
+    FilesCard,
+    ChangesCard,
+}
+
+impl Handle {
+    /// `ew-resize` on the sidebar, `col-resize` / `row-resize` elsewhere.
+    pub(crate) fn cursor(self) -> CursorStyle {
+        match self {
+            Handle::Sidebar => CursorStyle::ResizeLeftRight,
+            Handle::Panel | Handle::Split => CursorStyle::ResizeColumn,
+            Handle::FilesCard | Handle::ChangesCard => CursorStyle::ResizeRow,
+        }
+    }
+}
+
+pub(crate) struct Drag {
+    pub handle: Handle,
+    origin: Point<Pixels>,
+    /// The width or height the drag started from.
+    start: f32,
+    /// Split ratios the drag started from, and the session they belong to.
+    start_sizes: [f32; 2],
+    split_key: Option<String>,
+    /// Width of the split being dragged.
+    span: f32,
+}
+
+pub(crate) struct Layout {
+    pub sidebar_w: f32,
+    pub sidebar_collapsed: bool,
+    pub panel_w: f32,
+    /// `None` until the Explorer grip is first dragged: the body fills the panel.
+    pub files_h: Option<f32>,
+    pub changes_h: f32,
+    splits: HashMap<String, [f32; 2]>,
+    pub drag: Option<Drag>,
+    /// Bounds of the elements a drag seeds from, measured as they paint.
+    pub measured: Rc<RefCell<HashMap<Handle, Bounds<Pixels>>>>,
+    /// Where each handle was last painted.
+    pub handles: Rc<RefCell<HashMap<Handle, Bounds<Pixels>>>>,
+    path: Option<PathBuf>,
+    /// The file as read, so keys this build does not know survive a save.
+    raw: Map<String, Value>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self::from_map(Map::new(), None)
+    }
+}
+
+fn layout_path() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("CODIBY_LAYOUT_FILE") {
+        return Some(PathBuf::from(p));
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(PathBuf::from(home).join(".codiby").join("native-layout.json"))
+}
+
+fn num(map: &Map<String, Value>, key: &str) -> Option<f32> {
+    let v = map.get(key)?;
+    let n = v.as_f64().or_else(|| v.as_str()?.trim().parse().ok())? as f32;
+    n.is_finite().then_some(n)
+}
+
+impl Layout {
+    pub(crate) fn load() -> Self {
+        let path = layout_path();
+        let map = path
+            .as_ref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+            .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        Self::from_map(map, path)
+    }
+
+    fn from_map(map: Map<String, Value>, path: Option<PathBuf>) -> Self {
+        let splits = map
+            .iter()
+            .filter_map(|(k, v)| {
+                let sid = k.strip_prefix(K_SPLIT)?;
+                let a = v.get(0)?.as_f64()? as f32;
+                let b = v.get(1)?.as_f64()? as f32;
+                (a > 0. && b > 0.).then(|| (sid.to_owned(), [a, b]))
+            })
+            .collect();
+        Self {
+            sidebar_w: num(&map, K_SIDEBAR).map_or(SIDEBAR_DEFAULT, |n| n.clamp(SIDEBAR_MIN, SIDEBAR_MAX)),
+            sidebar_collapsed: matches!(map.get(K_COLLAPSED), Some(Value::Bool(true))) || map.get(K_COLLAPSED).and_then(Value::as_str) == Some("1"),
+            // `Number(...) || 240`, clamped when set.
+            panel_w: num(&map, K_PANEL).filter(|n| *n != 0.).map_or(PANEL_DEFAULT, |n| n.clamp(PANEL_MIN, PANEL_MAX)),
+            files_h: num(&map, K_FILES).filter(|n| *n >= CARD_MIN),
+            changes_h: num(&map, K_CHANGES).filter(|n| *n >= CARD_MIN).unwrap_or(CHANGES_DEFAULT),
+            splits,
+            drag: None,
+            measured: Default::default(),
+            handles: Default::default(),
+            path,
+            raw: map,
+        }
+    }
+
+    fn to_map(&self) -> Map<String, Value> {
+        let mut map = self.raw.clone();
+        map.retain(|k, _| !k.starts_with(K_SPLIT));
+        map.insert(K_SIDEBAR.into(), Value::from(self.sidebar_w.round() as i64));
+        map.insert(K_COLLAPSED.into(), Value::Bool(self.sidebar_collapsed));
+        map.insert(K_PANEL.into(), Value::from(self.panel_w.round() as i64));
+        match self.files_h {
+            Some(h) => map.insert(K_FILES.into(), Value::from(h.round() as i64)),
+            None => map.remove(K_FILES),
+        };
+        map.insert(K_CHANGES.into(), Value::from(self.changes_h.round() as i64));
+        let mut splits: Vec<_> = self.splits.iter().collect();
+        splits.sort_by(|a, b| a.0.cmp(b.0));
+        for (sid, [a, b]) in splits {
+            let r = |x: f32| (f64::from(x) * 1000.).round() / 1000.;
+            map.insert(format!("{K_SPLIT}{sid}"), serde_json::json!([r(*a), r(*b)]));
+        }
+        map
+    }
+
+    pub(crate) fn save(&mut self) {
+        let map = self.to_map();
+        self.raw = map.clone();
+        let Some(path) = self.path.clone() else { return };
+        let body = serde_json::to_string_pretty(&Value::Object(map)).unwrap_or_default();
+        // Off the UI thread; the write is a few hundred bytes.
+        std::thread::spawn(move || {
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, body).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        });
+    }
+
+    /// Chat | side flex ratios for a session.
+    pub(crate) fn split(&self, session_id: &str) -> [f32; 2] {
+        self.splits.get(session_id).copied().unwrap_or(SPLIT_DEFAULT)
+    }
+
+    /// The share of the split the chat takes.
+    pub(crate) fn chat_share(&self, session_id: &str) -> f32 {
+        let [a, b] = self.split(session_id);
+        a / (a + b)
+    }
+
+    pub(crate) fn dragging(&self, handle: Handle) -> bool {
+        self.drag.as_ref().is_some_and(|d| d.handle == handle)
+    }
+
+    fn measured(&self, handle: Handle) -> Option<Bounds<Pixels>> {
+        self.measured.borrow().get(&handle).copied()
+    }
+}
+
+/// `start + dx`, kept in the sidebar's range.
+pub(crate) fn sidebar_width(start: f32, dx: f32) -> f32 {
+    (start + dx).clamp(SIDEBAR_MIN, SIDEBAR_MAX)
+}
+
+/// The panel is docked on the right with its handle on its left edge, so
+/// dragging left grows it.
+pub(crate) fn panel_width(start: f32, dx: f32) -> f32 {
+    (start - dx).clamp(PANEL_MIN, PANEL_MAX)
+}
+
+/// `beginResize` in `SplitContainer.tsx`: moves `dx / span` of the total
+/// ratio from one side to the other, neither side below 6%.
+pub(crate) fn split_sizes(start: [f32; 2], dx: f32, span: f32) -> [f32; 2] {
+    let total = start[0] + start[1];
+    if span <= 0. || total <= 0. {
+        return start;
+    }
+    let min = SPLIT_MIN_SHARE * total;
+    let delta = dx / span * total;
+    let (mut a, mut b) = (start[0] + delta, start[1] - delta);
+    if a < min {
+        b -= min - a;
+        a = min;
+    }
+    if b < min {
+        a -= min - b;
+        b = min;
+    }
+    [a, b]
+}
+
+/// `useCardResize`: at least 80px, at most `max_frac` of the window.
+pub(crate) fn card_height(start: f32, dy: f32, viewport_h: f32, max_frac: f32) -> f32 {
+    (start + dy).min(viewport_h * max_frac).max(CARD_MIN)
+}
+
+impl CodibyApp {
+    pub(crate) fn begin_drag(&mut self, handle: Handle, origin: Point<Pixels>, cx: &mut Context<Self>) {
+        let l = &self.layout;
+        let split_key = (handle == Handle::Split).then(|| self.active.clone()).flatten();
+        let start_sizes = split_key.as_deref().map_or(SPLIT_DEFAULT, |sid| l.split(sid));
+        let start = match handle {
+            Handle::Sidebar => l.sidebar_w,
+            Handle::Panel => l.panel_w,
+            Handle::Split => 0.,
+            // Seeds from the rendered height so the card does not jump.
+            Handle::FilesCard => l.files_h.or_else(|| l.measured(handle).map(|b| f32::from(b.size.height))).unwrap_or(FILES_FALLBACK),
+            Handle::ChangesCard => l.changes_h,
+        };
+        let span = l.measured(Handle::Split).map_or(0., |b| f32::from(b.size.width));
+        self.layout.drag = Some(Drag { handle, origin, start, start_sizes, split_key, span });
+        cx.notify();
+    }
+
+    pub(crate) fn drag_to(&mut self, pos: Point<Pixels>, window: &Window, cx: &mut Context<Self>) {
+        let Some(d) = &self.layout.drag else { return };
+        let dx = f32::from(pos.x - d.origin.x);
+        let dy = f32::from(pos.y - d.origin.y);
+        let vh = f32::from(window.viewport_size().height);
+        let (handle, start) = (d.handle, d.start);
+        match handle {
+            Handle::Sidebar => self.layout.sidebar_w = sidebar_width(start, dx),
+            Handle::Panel => self.layout.panel_w = panel_width(start, dx),
+            Handle::Split => {
+                if let Some(sid) = d.split_key.clone() {
+                    let sizes = split_sizes(d.start_sizes, dx, d.span);
+                    self.layout.splits.insert(sid, sizes);
+                }
+            }
+            Handle::FilesCard => self.layout.files_h = Some(card_height(start, dy, vh, 0.85)),
+            Handle::ChangesCard => self.layout.changes_h = card_height(start, dy, vh, 0.8),
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
+        if self.layout.drag.take().is_some() {
+            self.layout.save();
+            cx.notify();
+        }
+    }
+
+    pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.layout.sidebar_collapsed = !self.layout.sidebar_collapsed;
+        self.layout.save();
+        cx.notify();
+    }
+
+    /// A handle: an invisible strip with the resize cursor that starts a drag.
+    pub(crate) fn resize_handle(&self, handle: Handle, cx: &mut Context<Self>) -> Stateful<Div> {
+        let handles = self.layout.handles.clone();
+        div()
+            .id(SharedString::from(format!("resize-{handle:?}")))
+            .flex_none()
+            .cursor(handle.cursor())
+            .occlude()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.begin_drag(handle, ev.position, cx);
+                }),
+            )
+            .child(
+                canvas(move |bounds, _, _| { handles.borrow_mut().insert(handle, bounds); }, |_, _, _, _| {})
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+            )
+    }
+
+    /// The sidebar's right-edge handle: indigo-400 at 40% on hover, 60% held.
+    pub(crate) fn sidebar_handle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let held = self.layout.dragging(Handle::Sidebar);
+        let c = theme::rgb(0x7c86ff);
+        self.resize_handle(Handle::Sidebar, cx)
+            .absolute()
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(px(EDGE_HANDLE))
+            .when_held(held, theme::alpha(c, 0.6))
+            .hover(move |s| s.bg(theme::alpha(c, 0.4)))
+    }
+
+    /// The right panel's left-edge handle: #7c5cff at 40% on hover, 60% held.
+    pub(crate) fn panel_handle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let held = self.layout.dragging(Handle::Panel);
+        let c = theme::rgb(0x7c5cff);
+        self.resize_handle(Handle::Panel, cx)
+            .absolute()
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(px(EDGE_HANDLE))
+            .when_held(held, theme::alpha(c, 0.6))
+            .hover(move |s| s.bg(theme::alpha(c, 0.4)))
+    }
+
+    /// Between the chat and the side pane: a 2×32 bar, blue-500 at 50% on hover.
+    pub(crate) fn split_handle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let held = self.layout.dragging(Handle::Split);
+        let blue = theme::alpha(theme::rgb(0x3b82f6), 0.5);
+        self.resize_handle(Handle::Split, cx)
+            .group("split-handle")
+            .w(px(SPLIT_HANDLE))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(2.))
+                    .h(px(32.))
+                    .rounded(px(4.))
+                    .bg(if held { blue } else { theme::border() })
+                    .group_hover("split-handle", move |s| s.bg(blue)),
+            )
+    }
+
+    /// `ResizeGrip`: the 8px bar under a card body, its pill #7c5cff on hover.
+    pub(crate) fn card_grip(&self, handle: Handle, cx: &mut Context<Self>) -> Stateful<Div> {
+        let held = self.layout.dragging(handle);
+        let accent = theme::rgb(0x7c5cff);
+        let group: SharedString = format!("grip-{handle:?}").into();
+        self.resize_handle(handle, cx)
+            .group(group.clone())
+            .h(px(8.))
+            .border_t_1()
+            .border_color(theme::rgb(0x1e1f24))
+            .flex()
+            .items_center()
+            .justify_center()
+            .hover(move |s| s.bg(theme::alpha(accent, 0.1)))
+            .child(
+                div()
+                    .w(px(28.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(if held { accent } else { theme::rgb(0x26272d) })
+                    .group_hover(group, move |s| s.bg(accent)),
+            )
+    }
+
+    /// Records an element's bounds for a drag to seed from. Place it as an
+    /// absolutely positioned child filling the element.
+    pub(crate) fn measure(&self, handle: Handle) -> impl IntoElement {
+        let measured = self.layout.measured.clone();
+        canvas(
+            move |bounds, _, _| {
+                measured.borrow_mut().insert(handle, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+    }
+
+    /// While a drag is on: a layer over the whole window that keeps the resize
+    /// cursor and swallows hover and clicks, and window-level listeners that
+    /// follow the pointer wherever it goes, and end the drag on release.
+    pub(crate) fn render_drag_capture(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let handle = self.layout.drag.as_ref()?.handle;
+        let this = cx.entity();
+        let listeners = canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let on_move = this.clone();
+                window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                    if !phase.bubble() {
+                        return;
+                    }
+                    on_move.update(cx, |this, cx| {
+                        if ev.pressed_button == Some(MouseButton::Left) {
+                            this.drag_to(ev.position, window, cx);
+                        } else {
+                            // The release happened somewhere it was not reported.
+                            this.end_drag(cx);
+                        }
+                    });
+                });
+                let on_up = this.clone();
+                window.on_mouse_event(move |ev: &MouseUpEvent, phase, window, cx| {
+                    if phase.bubble() && ev.button == MouseButton::Left {
+                        on_up.update(cx, |this, cx| {
+                            this.drag_to(ev.position, window, cx);
+                            this.end_drag(cx);
+                        });
+                    }
+                });
+            },
+        )
+        .size_full();
+        Some(
+            div()
+                .id("drag-capture")
+                .absolute()
+                .inset_0()
+                .occlude()
+                .cursor(handle.cursor())
+                .child(listeners)
+                .into_any_element(),
+        )
+    }
+}
+
+trait WhenHeld {
+    fn when_held(self, held: bool, color: Rgba) -> Self;
+}
+
+impl WhenHeld for Stateful<Div> {
+    fn when_held(self, held: bool, color: Rgba) -> Self {
+        if held { self.bg(color) } else { self }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    // Not a glob: GPUI's own `test` attribute would shadow the standard one.
+    use super::{CARD_MIN, Layout, PANEL_MAX, PANEL_MIN, SIDEBAR_MAX, SIDEBAR_MIN, SPLIT_DEFAULT, card_height, panel_width, sidebar_width, split_sizes};
+    use serde_json::Value;
+
+    #[test]
+    fn sidebar_width_is_clamped() {
+        assert_eq!(sidebar_width(208., 40.), 248.);
+        assert_eq!(sidebar_width(208., -100.), SIDEBAR_MIN);
+        assert_eq!(sidebar_width(208., 1000.), SIDEBAR_MAX);
+    }
+
+    #[test]
+    fn panel_grows_when_dragged_left() {
+        assert_eq!(panel_width(240., -60.), 300.);
+        assert_eq!(panel_width(240., 200.), PANEL_MIN);
+        assert_eq!(panel_width(240., -400.), PANEL_MAX);
+    }
+
+    #[test]
+    fn split_moves_ratio_and_keeps_minimum() {
+        let [a, b] = split_sizes([1., 1.], 100., 1000.);
+        assert!((a - 1.2).abs() < 1e-5 && (b - 0.8).abs() < 1e-5);
+        let [a, b] = split_sizes([1., 1.], -5000., 1000.);
+        assert!((a - 0.12).abs() < 1e-5 && (b - 1.88).abs() < 1e-5, "{a} {b}");
+        let [a, b] = split_sizes([1., 1.], 5000., 1000.);
+        assert!((b - 0.12).abs() < 1e-5 && (a - 1.88).abs() < 1e-5, "{a} {b}");
+        assert_eq!(split_sizes([1., 1.35], 30., 0.), [1., 1.35]);
+    }
+
+    #[test]
+    fn card_height_bounds() {
+        assert_eq!(card_height(280., 20., 900., 0.8), 300.);
+        assert_eq!(card_height(280., -500., 900., 0.8), CARD_MIN);
+        assert_eq!(card_height(280., 900., 900., 0.8), 720.);
+    }
+
+    #[test]
+    fn round_trips_through_the_file_keys() {
+        let mut l = Layout::default();
+        l.sidebar_w = 300.;
+        l.sidebar_collapsed = true;
+        l.panel_w = 320.;
+        l.files_h = Some(150.);
+        l.changes_h = 200.;
+        l.splits.insert("s1".into(), [1., 2.]);
+        let mut map = l.to_map();
+        map.insert("other".into(), Value::from(1));
+        assert_eq!(map["tabBarVertWidth"], 300);
+        assert_eq!(map["claude-ui-sidebar-width"], 320);
+        assert_eq!(map["codiby-panels-ws:s1"], serde_json::json!([1.0, 2.0]));
+        let back = Layout::from_map(map, None);
+        assert_eq!(back.sidebar_w, 300.);
+        assert!(back.sidebar_collapsed);
+        assert_eq!(back.panel_w, 320.);
+        assert_eq!(back.files_h, Some(150.));
+        assert_eq!(back.changes_h, 200.);
+        assert_eq!(back.split("s1"), [1., 2.]);
+        assert_eq!(back.split("s2"), SPLIT_DEFAULT);
+        assert!(back.to_map().contains_key("other"));
+    }
+
+    #[test]
+    fn out_of_range_values_are_clamped_on_load() {
+        let map = serde_json::json!({"tabBarVertWidth": "9999", "claude-ui-sidebar-width": 10, "filesCardHeight": 20, "claude-ui-tabs-collapsed": "1"});
+        let l = Layout::from_map(map.as_object().unwrap().clone(), None);
+        assert_eq!(l.sidebar_w, SIDEBAR_MAX);
+        assert_eq!(l.panel_w, PANEL_MIN);
+        assert_eq!(l.files_h, None);
+        assert!(l.sidebar_collapsed);
+    }
+}

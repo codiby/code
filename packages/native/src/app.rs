@@ -6,6 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use gpui_kit::component::input::{InputEvent, TextareaState};
 use gpui_kit::*;
+use gpui_kit::prelude::FluentBuilder as _;
 use serde_json::Value;
 
 use crate::api::{self, ChatMessage, Client, Event, SessionInfo};
@@ -68,6 +69,8 @@ pub struct CodibyApp {
     pub(crate) terminals: crate::terminal::Terminals,
     pub(crate) overlays: crate::overlays::Overlays,
     pub(crate) remotes: crate::remotes::Remotes,
+    /// Pane sizes and the drag resizing one (`layout.rs`).
+    pub(crate) layout: crate::layout::Layout,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -162,6 +165,7 @@ impl CodibyApp {
             terminals: Default::default(),
             overlays: Default::default(),
             remotes: Default::default(),
+            layout: crate::layout::Layout::load(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub, inbox_sub],
         }
@@ -401,6 +405,7 @@ impl Render for CodibyApp {
         self.sync_browser_visibility();
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
+        let drag_capture = self.render_drag_capture(cx);
         self.sync_right_panel(window, cx);
         div()
             .size_full()
@@ -409,6 +414,7 @@ impl Render for CodibyApp {
                 this.toggle_palette(window, cx);
                 cx.notify();
             }))
+            .on_action(cx.listener(|this, _: &crate::palette::ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .flex()
             .flex_col()
             .bg(theme::base())
@@ -421,12 +427,13 @@ impl Render for CodibyApp {
                     .min_h_0()
                     .flex()
                     .child(self.render_sidebar(cx))
-                    .child(div().w(px(2.)))
+                    .when(!self.layout.sidebar_collapsed, |d| d.child(div().w(px(2.))))
                     .child(self.render_workspace(window, cx)),
             )
             .child(self.render_statusbar())
             .children(palette)
             .children(overlays)
+            .children(drag_capture)
     }
 }
 

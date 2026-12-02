@@ -9,7 +9,7 @@ use gpui_kit::*;
 use crate::app::CodibyApp;
 use crate::theme;
 
-use super::explorer::{GREEN_STATUS, HEADER_DIM, LINE, MODIFIED, MUTED_DIM, card_divider, card_header, resize_grip};
+use super::explorer::{GREEN_STATUS, HEADER_DIM, LINE, MODIFIED, MUTED_DIM, card_divider, card_header};
 use super::Compare;
 
 const ADD: u32 = 0x5cc98c;
@@ -186,7 +186,7 @@ impl CodibyApp {
                 .child(div().text_size(px(10.)).text_color(rgb(HEADER_DIM)).child(n.to_string()))
                 .child(div().ml_auto().text_size(px(10.5)).text_color(theme::rgb(0x6b6e76)).child(action))
         };
-        let mut list = div().id("changes-list").h(px(280.)).flex_none().pb(px(4.)).overflow_y_scroll().flex().flex_col();
+        let mut list = div().id("changes-list").h(px(self.layout.changes_h)).flex_none().pb(px(4.)).overflow_y_scroll().flex().flex_col();
         if vs_main {
             let mut all: Vec<&String> = staged.iter().chain(unstaged.iter()).copied().collect();
             all.sort();
@@ -254,7 +254,7 @@ impl CodibyApp {
                                 .child(if vs_main { "No changes in this branch" } else { "No uncommitted changes" }),
                         )
                     } else {
-                        d.child(list).child(resize_grip()).child(footer)
+                        d.child(list).child(self.card_grip(crate::layout::Handle::ChangesCard, cx)).child(footer)
                     }
                 })
             })

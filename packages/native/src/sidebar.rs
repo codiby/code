@@ -15,7 +15,10 @@ use crate::theme;
 impl CodibyApp {
     // ── Sidebar ────────────────────────────────────────────────────────────
 
-    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.layout.sidebar_collapsed {
+            return self.render_sidebar_rail(cx).into_any_element();
+        }
         let now = now_ms();
         let inbox_count = self.inbox_count();
         let mut tree = div().id("sidebar-tree").flex_1().min_h_0().overflow_y_scroll().px(px(8.)).pb(px(8.)).flex().flex_col();
@@ -39,7 +42,8 @@ impl CodibyApp {
                 cx.notify();
             }));
         div()
-            .w(px(208.))
+            .relative()
+            .w(px(self.layout.sidebar_w))
             .h_full()
             .flex_none()
             .flex()
@@ -119,6 +123,110 @@ impl CodibyApp {
                     })))
                     .child(self.render_usage_chip(cx))
                     .child(nav_chip("settings", IconName::Settings, "Settings", false).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_modal(crate::overlays::Modal::Settings, window, cx)
+                    }))),
+            )
+            // Last, so it sits over the tree's scrollbar.
+            .child(self.sidebar_handle(cx))
+            .into_any_element()
+    }
+
+    /// The collapsed sidebar (`TabBar.tsx` `collapsed`): a 72px icon rail with
+    /// the nav views, new session, the way back, and the footer overlays.
+    fn render_sidebar_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let inbox_count = self.inbox_count();
+        let btn = |id: &'static str, glyph: IconName, active: bool| {
+            div()
+                .id(id)
+                .relative()
+                .size(px(36.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .when(active, |d| d.bg(theme::surface_light()))
+                .hover(|s| s.bg(theme::surface_light()))
+                .cursor_pointer()
+                .child(icon(glyph, 16., if active { theme::zinc_100() } else { theme::zinc_500() }))
+        };
+        // Board, Automations and Agent toggle back to Sessions, as in the web.
+        let nav = |id: &'static str, glyph, view: NavView, toggles: bool| {
+            let active = self.nav == view;
+            btn(id, glyph, active).on_click(cx.listener(move |this, _, _, cx| {
+                let v = if toggles && this.nav == view { NavView::Sessions } else { view };
+                this.nav = v;
+                this.views_on_nav(v, cx);
+                cx.notify();
+            }))
+        };
+        div()
+            .w(px(crate::layout::SIDEBAR_RAIL))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pb(px(8.))
+            .bg(theme::base())
+            .child(
+                div()
+                    .id("rail-brand")
+                    .h(px(32.))
+                    .mt(px(4.))
+                    .mb(px(8.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                    .child(logo_mark()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(nav("rail-overview", IconName::LayoutGrid, NavView::Overview, false))
+                    .child(nav("rail-inbox", IconName::Inbox, NavView::Inbox, false).when(inbox_count > 0, |d| {
+                        d.child(
+                            div()
+                                .absolute()
+                                .top(px(-5.))
+                                .right(px(-8.))
+                                .child(pill_badge(if inbox_count > 99 { "99+".to_string() } else { inbox_count.to_string() })),
+                        )
+                    }))
+                    .child(nav("rail-board", IconName::SquareKanban, NavView::Board, true))
+                    .child(nav("rail-automations", IconName::Repeat, NavView::Automations, true))
+                    .child(nav("rail-agent", IconName::Bot, NavView::Agent, true))
+                    .child(div().w(px(24.)).h(px(1.)).my(px(6.)).bg(theme::border()))
+                    .child(btn("rail-new", IconName::Plus, false).on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(prev) = this.active.take() {
+                            this.activity_left(&prev);
+                        }
+                        this.nav = NavView::Sessions;
+                        cx.notify();
+                    })))
+                    .child(btn("rail-show", IconName::PanelLeftOpen, false).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .w(px(40.))
+                    .pt(px(8.))
+                    .border_t_1()
+                    .border_color(theme::border())
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(btn("rail-memory", IconName::Brain, false).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_modal(crate::overlays::Modal::Memory, window, cx)
+                    })))
+                    .child(btn("rail-skills", IconName::Sparkles, false).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_modal(crate::overlays::Modal::Skills, window, cx)
+                    })))
+                    .child(btn("rail-settings", IconName::Settings, false).on_click(cx.listener(|this, _, window, cx| {
                         this.open_modal(crate::overlays::Modal::Settings, window, cx)
                     }))),
             )

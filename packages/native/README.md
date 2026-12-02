@@ -65,12 +65,15 @@ CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png carg
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
 | `src/terminal/` | Terminals wired to the bridge: PTY list / lifecycle, frames, pop-out windows, tab names (`mod.rs`); pane, tabs, collapsed bar and inline chat bubble (`view.rs`). Emulation and views come from `packages/terminal` (`codiby-terminal`) |
 | `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
+| `src/layout.rs` | Resizable panes: sidebar width and collapse, right panel width, chat \| side split, card heights; drag capture; persisted in `~/.codiby/native-layout.json` under the web's localStorage keys |
 | `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
 
 Ported: titlebar, sidebar (projects → folders → sessions, pins, ages,
-expand/collapse), new-session stage, chat thread (Markdown, user bubbles,
+expand/collapse, drag to resize, collapse to the icon rail with the titlebar
+toggle or ⌘B), pane resizing (right panel width, chat | browser / terminal /
+file split, Explorer and Changes card grips), new-session stage, chat thread (Markdown, user bubbles,
 thinking, expandable tool calls with results), composer (send / interrupt,
 model / effort / permission-mode selects), creating sessions from the
 new-session stage (folder picker, `POST /sessions`), permission prompts and
@@ -85,7 +88,7 @@ Right panel: Explorer tree (lazy folders, git tints and badges, live
 files, session notes, MCP server list, read-only syntax-highlighted file
 preview, Resources and Agents drawers. Not in it yet: file create / rename /
 delete / context menu, staging and the diff view, image preview, resource
-previews, the agent chat window, panel resizing, tab reordering.
+previews, the agent chat window, tab reordering.
 
 Embedded browser (macOS, `codiby-webview` over WKWebView): `open_browser` /
 `close_browser` / `focus_browser` and every `browser_request` action of the

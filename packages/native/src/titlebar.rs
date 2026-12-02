@@ -39,7 +39,10 @@ impl CodibyApp {
                     .items_center()
                     .pl(px(80.))
                     .gap(px(4.))
-                    .child(icon_button("toggle-sidebar", IconName::PanelLeft, false))
+                    .child(
+                        icon_button("toggle-sidebar", IconName::PanelLeft, false)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                    )
                     .child(sep())
                     .child(
                         div()
