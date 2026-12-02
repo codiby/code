@@ -617,8 +617,21 @@ impl CodibyApp {
     }
 
     /// The badge on the sidebar's Inbox chip (`inboxCount={inboxRows.length}`).
+    /// Counts the rows `inbox_rows` would build without building them: the
+    /// sidebar draws this every frame, and the rows' previews are not cheap.
     pub(crate) fn inbox_count(&self) -> usize {
-        self.inbox_rows().len()
+        let open: Vec<&InboxItem> = self.inbox.items.iter().filter(|i| i.done_at.is_none()).collect();
+        let handled: HashSet<String> = open.iter().filter_map(|i| i.agent_session()).collect();
+        let a = &self.activity;
+        let sessions = self
+            .open_sessions()
+            .into_iter()
+            .filter(|s| !handled.contains(&s.id))
+            .filter(|s| a.permission.contains(&s.id) || self.is_streaming(&s.id) || a.interrupted.contains(&s.id) || a.awaiting.contains(&s.id))
+            .count();
+        let n = open.len() + sessions;
+        debug_assert_eq!(n, self.inbox_rows().len());
+        n
     }
 
     /// Keeps a selection while there is something to select, marks a stored

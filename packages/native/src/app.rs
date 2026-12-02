@@ -267,6 +267,11 @@ impl CodibyApp {
                 }
                 self.rebuild_sections();
             }
+            // Terminal output repaints its own view; the app around it is unchanged.
+            Event::Raw { kind, frame } if kind == "terminal_data" => {
+                self.on_terminal_frame(&kind, &frame, cx);
+                return;
+            }
             Event::Raw { kind, frame } => self.on_raw_frame(&kind, &frame, cx),
         }
         self.views_sync(cx);
