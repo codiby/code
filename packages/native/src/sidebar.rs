@@ -111,10 +111,16 @@ impl CodibyApp {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .child(nav_chip("memory", IconName::Brain, "Memory", false))
-                    .child(nav_chip("skills", IconName::Sparkles, "Skills", false))
-                    .child(nav_chip("usage", IconName::Gauge, "Usage", false).child(usage_meter(0.22)))
-                    .child(nav_chip("settings", IconName::Settings, "Settings", false)),
+                    .child(nav_chip("memory", IconName::Brain, "Memory", false).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_modal(crate::overlays::Modal::Memory, window, cx)
+                    })))
+                    .child(nav_chip("skills", IconName::Sparkles, "Skills", false).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_modal(crate::overlays::Modal::Skills, window, cx)
+                    })))
+                    .child(self.render_usage_chip(cx))
+                    .child(nav_chip("settings", IconName::Settings, "Settings", false).on_click(cx.listener(|this, _, window, cx| {
+                        this.open_modal(crate::overlays::Modal::Settings, window, cx)
+                    }))),
             )
     }
 
@@ -276,20 +282,4 @@ pub(crate) fn chevron(open: bool) -> impl IntoElement {
 pub(crate) fn rail(depth: usize) -> Div {
     let d = div().flex().flex_col().gap(px(1.)).border_l_1().border_color(theme::border());
     if depth >= 3 { d.pl(px(6.)).ml(px(6.)) } else { d.pl(px(10.)).ml(px(15.)) }
-}
-
-pub(crate) fn usage_meter(frac: f32) -> impl IntoElement {
-    div()
-        .flex()
-        .items_center()
-        .gap(px(8.))
-        .child(
-            div()
-                .w(px(26.))
-                .h(px(3.))
-                .rounded_full()
-                .bg(theme::surface_lighter())
-                .child(div().h_full().w(px(26. * frac)).rounded_full().bg(theme::rgb(0x7c5cff))),
-        )
-        .child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child(format!("{}%", (frac * 100.) as i32)))
 }

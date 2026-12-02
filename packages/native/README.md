@@ -40,6 +40,10 @@ CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNA
 # open the terminal pane: new (a fresh shell, killed after the shot) | first | <procId>,
 # optionally typing into it ({enter}, {ctrl-c}, {up}… are keystrokes):
 CODIBY_SNAPSHOT_TERMINAL=new CODIBY_SNAPSHOT_TERMINAL_KEYS='ls -G{enter}' CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
+# open a sidebar overlay (memory | skills | settings | usage), optionally picking inside it:
+#   settings:appearance|keyboard|tab-groups|about  settings:project:<n>[:defaults|sessions]
+#   memory:<project n>[:edit]  skills:<row n>
+CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png cargo run --features snapshot
 ```
 
 ## Layout
@@ -55,6 +59,7 @@ CODIBY_SNAPSHOT_TERMINAL=new CODIBY_SNAPSHOT_TERMINAL_KEYS='ls -G{enter}' CODIBY
 | `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
 | `src/terminal/` | Terminals: PTY list / lifecycle (`mod.rs`), VT emulation and key encoding on `alacritty_terminal` (`emu.rs`), pane, collapsed bar and inline chat bubble (`view.rs`) |
+| `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
 | `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
@@ -90,6 +95,15 @@ composer, the titlebar button spawning a shell in the session's folder, kill
 from the tab, inline bubbles for agent-run (`isManagedTerminal`) commands. Not
 in it yet: selection / copy, search, rename, mouse reporting, `/terminal`.
 
-Not yet: Memory / Skills / Settings, remote hosts, and the
+Overlays: Memory (local host: user instruction files and project memories,
+Markdown preview, edit / save / discard / delete, share-across-agents switch),
+Skills (list, search, scope filters, edit / create / delete), Settings (General
+toggles, session defaults, appearance, read-only keyboard shortcuts, per-project
+identity / default model / sessions) and the Usage popover with the live sidebar
+meter. Not in them yet: remote hosts and host sync in Memory, the Telegram /
+voice / Tailscale / mobile / remotes / plugins / hooks / environment settings
+pages, rebinding shortcuts, project permissions / env / MCP / hooks tabs.
+
+Not yet: remote hosts, and the
 Windows shell (the WebView2 backend of `codiby-webview` compiles but the
 native app itself is macOS-only so far).

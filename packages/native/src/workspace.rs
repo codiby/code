@@ -31,7 +31,6 @@ impl CodibyApp {
                 self.render_session_area(&id, browser, window, cx).into_any_element()
             }
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
-            (_, view) => placeholder_view(view).into_any_element(),
         };
         self.workspace_frame(content)
     }
