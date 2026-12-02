@@ -48,6 +48,11 @@ CODIBY_SNAPSHOT_TERMINAL=new CODIBY_SNAPSHOT_TERMINAL_KEYS='ls -G{enter}' CODIBY
 #   settings:appearance|keyboard|tab-groups|about  settings:project:<n>[:defaults|sessions]
 #   memory:<project n>[:edit]  skills:<row n>
 CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png cargo run --features snapshot
+# drag over the fixture thread and show the selection bar; the variants press R / C,
+# drag across two messages, or double-click a word:
+CODIBY_SNAPSHOT_THREAD=selection|selection-reply|selection-comment|selection-across|selection-word CODIBY_SNAPSHOT=… cargo run --features snapshot
+# press every shortcut on the fixture thread and print the action each one reached:
+CODIBY_LOG_ACTIONS=1 CODIBY_SNAPSHOT_THREAD=keys CODIBY_SNAPSHOT=… cargo run --features snapshot
 ```
 
 ## Layout
@@ -66,6 +71,10 @@ CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png carg
 | `src/terminal/` | Terminals wired to the bridge: PTY list / lifecycle, frames, pop-out windows, tab names (`mod.rs`); pane, tabs, collapsed bar and inline chat bubble (`view.rs`). Emulation and views come from `packages/terminal` (`codiby-terminal`) |
 | `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
 | `src/layout.rs` | Resizable panes: sidebar width and collapse, right panel width, chat \| side split, card heights; drag capture; persisted in `~/.codiby/native-layout.json` under the web's localStorage keys |
+| `src/reply.rs` | Reply envelopes, inline `<codiby-quote>` tokens and quote lookup, ported from `lib/message-reply.ts`, `lib/inline-quote.ts`, `lib/quote-locate.ts` |
+| `src/selection.rs` | What the thread's text runs report about the window selection and the quotes painted over them |
+| `src/quote_ui.rs` | Selection bar (Copy · Reply · Comment), pending quotes above the composer, inline quote chips, quote highlights |
+| `src/shortcuts.rs` | Keyboard shortcuts, the macOS menu bar, composer keys |
 | `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
@@ -128,3 +137,56 @@ pages, rebinding shortcuts, project permissions / env / MCP / hooks tabs.
 Not yet: the
 Windows shell (the WebView2 backend of `codiby-webview` compiles but the
 native app itself is macOS-only so far).
+
+## Keyboard shortcuts
+
+Commands from `lib/keybindings.ts` follow the overrides in
+`~/.codiby/keybindings.json`, read once at startup.
+
+| Shortcut | Action | Status |
+| --- | --- | --- |
+| ⌘K | Command palette | done |
+| ⌘P | Go to file | not ported: the palette has no files mode yet |
+| ⌘B | Toggle sessions sidebar | done |
+| ⇧⌘B | Toggle file explorer | done |
+| ⌘J | Toggle terminals (a new shell when there is none), focus moves to the terminal or back to the composer | done |
+| ⌘T (terminal focused) | New terminal | done |
+| ⌘F (terminal focused) | Find in terminal | done |
+| ⌘F | Find in chat | not ported: no find widget in the native chat yet |
+| ⌘L | Focus chat input | done |
+| ⇧⌘F | Search files | done |
+| ⌘O | Open file (open panel, then the read-only preview) | done |
+| ⌘S, ⌘N, ⇧⌘V | Save file, new file, Markdown preview | not applicable: the native preview is read-only |
+| ⌘W | Close the open file, else the terminal pane, else the session (archived) | done |
+| ⇧⌘↵ | Archive session | done |
+| ⇧⌘E | Show Explorer card (in the composer: fenced code block) | done |
+| ⇧⌘G | Show Changes card | done |
+| unbound | New session, Show Tools & MCP card | done |
+| unbound | Clear chat, Processes card, Pull Requests card | not ported: no native counterpart yet |
+| ⌃Tab / ⌃⇧Tab | Next / previous open session | done, switches at once without the switcher overlay |
+| ⌃\` / ⌃1–9 | Project scope | not applicable: no project switcher in the native sidebar yet |
+| ↵ | Send | done |
+| ⇧↵ | New line | done |
+| ⌘↵ / ⌥↵ | Send queued, without interrupting the turn | done |
+| Esc | Remove the last waiting quote | done |
+| Esc Esc | Interrupt the running turn (second press within 1.5 s) | done |
+| ↑ / ↓ | Composer history (first / last line) | done |
+| ⌘E | Inline code around the selection | done |
+| \` | Backticks around the selection | done |
+| ⇧Tab | Cycle permission mode | done |
+| Backspace / Delete / ← / → over a quote chip | The chip as one unit | done (atomic input tokens) |
+| / and @ pickers | Slash commands, file mentions | not applicable: the native composer has no pickers yet |
+| R | Reply to the selection | done |
+| C | Comment on the selection (inline quote chip) | done |
+| ⌘C | Copy the selection | done |
+| Esc | Dismiss the selection bar | done |
+| ↑ ↓ ↵ Esc | Command palette navigation | done |
+| Esc ← → | Picture viewer | done |
+| Enter / Esc in a quote note | Back to the composer / drop an empty quote | done |
+| ⌘Q, ⌘H, ⌥⌘H | Quit, hide, hide others (menu) | done |
+| ⌘Z, ⇧⌘Z, ⌘X, ⌘C, ⌘V, ⌘A | Edit menu | done |
+| ⌘M, ⌃⌘F | Minimize, full screen (menu) | done |
+| ⌘R, ⇧⌘R, ⌥⌘I, F12 | Reload, devtools | not applicable: no web page to reload or inspect |
+| ⌘+ / ⌘- / ⌘0 | Zoom | not applicable: the native layout is in pixels, not rem |
+| ⌥Space, ⌥Esc | Spotlight, bubbles | not applicable: no bubbles window in the native app |
+| 1–9, j / k, Monaco keys | Explain options, diff window, editor actions | not ported: those views are not in the native app yet |
