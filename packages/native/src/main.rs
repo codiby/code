@@ -14,6 +14,7 @@ mod titlebar;
 mod workspace;
 mod menus;
 mod model;
+mod overlays;
 mod palette;
 mod permission;
 mod right_panel;
@@ -144,6 +145,16 @@ mod snapshot {
                         cx.notify();
                     })
                 });
+            }
+            // `CODIBY_SNAPSHOT_MODAL=memory|skills|settings|usage` opens a sidebar
+            // overlay; `settings:<section>` (appearance, keyboard, tab-groups,
+            // project:<n>[:defaults|sessions]) and `memory:<project n>[:edit]`
+            // or `skills:<row n>` pick something inside it.
+            if let Ok(m) = std::env::var("CODIBY_SNAPSHOT_MODAL") {
+                let _ = cx.update_window(window, |_, window, cx| view.update(cx, |v, cx| v.snapshot_modal(&m, window, cx)));
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
+                let _ = cx.update_window(window, |_, window, cx| view.update(cx, |v, cx| v.snapshot_modal_pick(&m, window, cx)));
+                cx.background_executor().timer(Duration::from_millis(1500)).await;
             }
             // `CODIBY_SNAPSHOT_MENU=model|effort|mode|folder` opens that select.
             if let Ok(m) = std::env::var("CODIBY_SNAPSHOT_MENU") {

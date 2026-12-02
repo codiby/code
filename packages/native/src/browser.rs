@@ -212,7 +212,7 @@ impl CodibyApp {
         let visible = self
             .active
             .as_ref()
-            .filter(|_| self.nav == crate::model::NavView::Sessions && self.palette.is_none() && self.right.preview.is_none())
+            .filter(|_| self.nav == crate::model::NavView::Sessions && self.palette.is_none() && self.overlays.modal.is_none() && self.right.preview.is_none())
             .filter(|sid| self.session_has_browser(sid))
             .and_then(|sid| self.browsers.active.get(sid).map(|n| (sid.clone(), n.clone())));
         for t in &self.browsers.tabs {

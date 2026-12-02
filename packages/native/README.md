@@ -37,6 +37,10 @@ CODIBY_SNAPSHOT=/tmp/pr.png CODIBY_SNAPSHOT_NAV='inbox:pr:checks_failing:org/rep
 #   tab=files|changes|notes|mcp  compare=uncommitted|branch  mcp_open
 #   drawer=resources|agents  expand=<dir>  open=<file>  search=<query>  collapsed
 CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
+# open a sidebar overlay (memory | skills | settings | usage), optionally picking inside it:
+#   settings:appearance|keyboard|tab-groups|about  settings:project:<n>[:defaults|sessions]
+#   memory:<project n>[:edit]  skills:<row n>
+CODIBY_SNAPSHOT_MODAL=settings:appearance CODIBY_SNAPSHOT=/tmp/settings.png cargo run --features snapshot
 ```
 
 ## Layout
@@ -51,6 +55,7 @@ CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNA
 | `src/views/activity.rs` | Per-session status, permissions, finished turns (lite subscriptions to every open session) |
 | `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
+| `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
 | `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
@@ -68,6 +73,15 @@ files, session notes, MCP server list, read-only syntax-highlighted file
 preview, Resources and Agents drawers. Not in it yet: file create / rename /
 delete / context menu, staging and the diff view, image preview, resource
 previews, the agent chat window, panel resizing, tab reordering.
+
+Overlays: Memory (local host: user instruction files and project memories,
+Markdown preview, edit / save / discard / delete, share-across-agents switch),
+Skills (list, search, scope filters, edit / create / delete), Settings (General
+toggles, session defaults, appearance, read-only keyboard shortcuts, per-project
+identity / default model / sessions) and the Usage popover with the live sidebar
+meter. Not in them yet: remote hosts and host sync in Memory, the Telegram /
+voice / Tailscale / mobile / remotes / plugins / hooks / environment settings
+pages, rebinding shortcuts, project permissions / env / MCP / hooks tabs.
 
 Not yet:
 pickers (model, effort, mode, host, folder), creating sessions, command

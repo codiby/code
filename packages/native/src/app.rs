@@ -65,6 +65,7 @@ pub struct CodibyApp {
     pub(crate) avatars: crate::views::avatars::Avatars,
     pub(crate) inbox: crate::views::inbox::InboxState,
     pub(crate) overview: crate::views::overview::OverviewState,
+    pub(crate) overlays: crate::overlays::Overlays,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -156,6 +157,7 @@ impl CodibyApp {
             avatars: Default::default(),
             inbox,
             overview: Default::default(),
+            overlays: Default::default(),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub, inbox_sub],
         }
@@ -172,6 +174,7 @@ impl CodibyApp {
             Event::Connected => {
                 self.connected = true;
                 self.views_on_connected(cx);
+                self.overlays_on_connected(cx);
             }
             Event::Disconnected => self.connected = false,
             Event::Sessions(s) => {
@@ -188,6 +191,7 @@ impl CodibyApp {
                 self.board.on_prefs(&p);
                 self.prefs = Some(Prefs::parse(&p));
                 self.views_on_prefs(&p);
+                self.overlays_on_prefs(&p);
                 self.rebuild_sections();
             }
             Event::SessionState { session_id, messages, partial_text, streaming, perm_request, interrupted } => {
@@ -359,6 +363,7 @@ impl Render for CodibyApp {
         #[cfg(target_os = "macos")]
         self.sync_browser_visibility();
         let palette = self.render_palette(cx);
+        let overlays = self.render_overlays(window, cx);
         self.sync_right_panel(window, cx);
         div()
             .size_full()
@@ -384,6 +389,7 @@ impl Render for CodibyApp {
             )
             .child(self.render_statusbar())
             .children(palette)
+            .children(overlays)
     }
 }
 
