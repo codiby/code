@@ -13,6 +13,7 @@ impl CodibyApp {
 
     pub(crate) fn render_workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = match (&self.active, self.nav) {
+            (_, NavView::Board) => self.render_board(window, cx).into_any_element(),
             (Some(id), _) => self.render_chat(id, window, cx).into_any_element(),
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
             (None, view) => placeholder_view(view).into_any_element(),

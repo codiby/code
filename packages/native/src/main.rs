@@ -14,6 +14,7 @@ mod model;
 mod theme;
 mod tree;
 mod ui;
+mod views;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod webview_spike;
 
@@ -75,8 +76,24 @@ mod snapshot {
         }
         let Ok(path) = std::env::var("CODIBY_SNAPSHOT") else { return };
         let session = std::env::var("CODIBY_SNAPSHOT_SESSION").ok();
+        // `CODIBY_SNAPSHOT_NAV=<view>` opens a nav view before the shot.
+        let nav = std::env::var("CODIBY_SNAPSHOT_NAV").ok();
+        let nav_view = match nav.as_deref() {
+            Some("board" | "board-list") => Some(crate::model::NavView::Board),
+            Some("automations") => Some(crate::model::NavView::Automations),
+            Some("agent") => Some(crate::model::NavView::Agent),
+            _ => None,
+        };
+        if let Some(v) = nav_view {
+            let list = nav.as_deref() == Some("board-list");
+            view.update(cx, |app, cx| {
+                app.nav = v;
+                app.board.set_list(list);
+                cx.notify();
+            });
+        }
         cx.spawn(async move |cx| {
-            cx.background_executor().timer(Duration::from_millis(2500)).await;
+            cx.background_executor().timer(Duration::from_millis(if nav_view.is_some() { 5000 } else { 2500 })).await;
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id, cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;

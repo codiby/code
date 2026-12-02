@@ -43,6 +43,7 @@ pub struct CodibyApp {
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
+    pub(crate) board: crate::views::board::BoardState,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -105,6 +106,7 @@ impl CodibyApp {
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
             keep_subscriptions: false,
+            board: crate::views::board::BoardState::new(window, cx),
             _tasks: vec![pump, tick, models],
             _subs: vec![sub],
         }
@@ -130,6 +132,7 @@ impl CodibyApp {
                     .and_then(Value::as_object)
                     .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
                     .unwrap_or_default();
+                self.board.on_prefs(&p);
                 self.prefs = Some(Prefs::parse(&p));
                 self.rebuild_sections();
             }
@@ -188,7 +191,7 @@ impl CodibyApp {
 
     /// Frames without a typed event. Each feature module claims its own kinds here.
     pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, _cx: &mut Context<Self>) {
-        let _ = (kind, frame);
+        self.board_on_frame(kind, frame);
     }
 
     #[allow(dead_code)]
