@@ -156,6 +156,14 @@ impl Client {
         let _ = self.out.send(frame);
     }
 
+    /// A client wired to nothing: frames sent through it land on the returned
+    /// receiver. For the self-tests.
+    #[allow(dead_code)]
+    pub fn detached() -> (Client, mpsc::Receiver<Value>) {
+        let (out, rx) = mpsc::channel();
+        (Client { out }, rx)
+    }
+
     pub fn subscribe(&self, session_id: &str) {
         self.send(json!({"type": "subscribe", "sessionId": session_id}));
         self.send(json!({"type": "active_tab_change", "sessionId": session_id}));
@@ -200,7 +208,7 @@ fn run(port: u16, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Ev
             Ok(mut ws) => {
                 backoff = Duration::from_secs(2);
                 let _ = ev_tx.send_blocking(Event::Connected);
-                let _ = write(&mut ws, &json!({"type": "client_capabilities", "browserCdp": false, "remoteForward": false}));
+                let _ = write(&mut ws, &json!({"type": "client_capabilities", "browserCdp": cfg!(target_os = "macos"), "remoteForward": false}));
                 for id in &subscribed {
                     let _ = write(&mut ws, &json!({"type": "subscribe", "sessionId": id}));
                 }

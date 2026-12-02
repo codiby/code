@@ -17,16 +17,16 @@
   for (const level of ['log', 'info', 'warn', 'error', 'debug']) {
     const orig = console[level];
     console[level] = function (...args) {
-      post({ kind: 'console', level, text: fmt(args) });
+      post({ kind: 'console', level, text: fmt(args), ts: Date.now() });
       return orig.apply(this, args);
     };
   }
   addEventListener('error', (e) => post({
-    kind: 'console', level: 'error',
-    text: (e.message || 'Error') + (e.filename ? ` (${e.filename}:${e.lineno})` : ''),
+    kind: 'console', level: 'exception', ts: Date.now(),
+    text: e.message || 'Error', url: e.filename || undefined, line: e.lineno || undefined,
   }));
   addEventListener('unhandledrejection', (e) => post({
-    kind: 'console', level: 'error', text: 'Unhandled rejection: ' + fmt([e.reason]),
+    kind: 'console', level: 'exception', ts: Date.now(), text: 'Unhandled rejection: ' + fmt([e.reason]),
   }));
 
   // Resource Timing sees what the load delegate does not: responses served
@@ -54,7 +54,7 @@
   };
   const byRef = (r) => {
     const el = refs.get(r)?.deref();
-    if (!el || !el.isConnected) throw new Error(`ref ${r} is stale; take a new snapshot`);
+    if (!el || !el.isConnected) throw new Error(`unknown ref "${r}" — call browser_snapshot first to refresh refs`);
     return el;
   };
 
@@ -167,5 +167,19 @@
     return { x: b.left + b.width / 2, y: b.top + b.height / 2 };
   };
 
-  window.__cb = { snapshot, point, el: byRef };
+  /** `browser_select_option`, as `cdp.ts` does it. */
+  const selectOption = (r, values) => {
+    const el = byRef(r);
+    if (el.tagName !== 'SELECT') throw new Error(`ref ${r} is not a <select>`);
+    let changed = false;
+    for (const opt of el.options) {
+      const hit = values.some((v) => v === opt.value || v === opt.label || v === opt.text);
+      if (hit && !opt.selected) { opt.selected = true; changed = true; }
+      if (hit && !el.multiple) break;
+    }
+    if (changed) { el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
+    return changed;
+  };
+
+  window.__cb = { snapshot, point, el: byRef, selectOption };
 })();

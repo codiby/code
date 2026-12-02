@@ -43,6 +43,10 @@ pub struct CodibyApp {
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
+    #[cfg(target_os = "macos")]
+    pub(crate) browsers: crate::browser::Browsers,
+    #[cfg(target_os = "macos")]
+    pub(crate) browser_tick: Option<Task<()>>,
     pub(crate) _tasks: Vec<Task<()>>,
     pub(crate) _subs: Vec<Subscription>,
 }
@@ -105,6 +109,10 @@ impl CodibyApp {
             model_labels: HashMap::new(),
             default_models: HashMap::new(),
             keep_subscriptions: false,
+            #[cfg(target_os = "macos")]
+            browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
+            #[cfg(target_os = "macos")]
+            browser_tick: None,
             _tasks: vec![pump, tick, models],
             _subs: vec![sub],
         }
@@ -187,8 +195,12 @@ impl CodibyApp {
     }
 
     /// Frames without a typed event. Each feature module claims its own kinds here.
-    pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, _cx: &mut Context<Self>) {
-        let _ = (kind, frame);
+    pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
+        #[cfg(target_os = "macos")]
+        if self.on_browser_frame(kind, frame, cx) {
+            return;
+        }
+        let _ = (kind, frame, cx);
     }
 
     #[allow(dead_code)]
@@ -253,6 +265,8 @@ impl CodibyApp {
 
 impl Render for CodibyApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(target_os = "macos")]
+        self.sync_browser_visibility();
         div()
             .size_full()
             .flex()

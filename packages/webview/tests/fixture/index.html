@@ -10,6 +10,7 @@
   <p><label for="fullname">Name</label> <input id="fullname" placeholder="Your name"></p>
   <p><button id="fetch" onclick="fetch('/data.json').then(r => r.json()).then(j => out2.textContent = 'fetched ' + j.ok)">Load data</button></p>
   <p><button id="ask" onclick="out3.textContent = 'confirm=' + confirm('Proceed?')">Ask</button></p>
+  <p><label for="color">Color</label> <select id="color"><option value="r">Red</option><option value="g">Green</option></select></p>
   <p id="out1"></p><p id="out2"></p><p id="out3"></p>
   <script>
     fullname.addEventListener('keydown', e => { window.lastKeyTrusted = e.isTrusted; });

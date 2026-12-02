@@ -33,6 +33,13 @@ pub struct Rect {
 pub struct ConsoleMessage {
     pub level: String,
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line: Option<u32>,
+    /// Milliseconds since the epoch.
+    #[serde(default)]
+    pub ts: f64,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -46,6 +53,9 @@ pub struct NetworkRequest {
     pub error: Option<String>,
     pub from_cache: bool,
     pub finished: bool,
+    /// Milliseconds since the epoch: request sent / finished.
+    pub ts: f64,
+    pub end_ts: Option<f64>,
     /// Matched to a Resource Timing entry (internal bookkeeping).
     #[serde(skip)]
     pub(crate) timing_seen: bool,
@@ -83,5 +93,58 @@ pub const KEYS: &[&str] = &[
     "Enter", "Tab", "Backspace", "Delete", "Escape", "ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End",
     "PageUp", "PageDown", "Space",
 ];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum MouseButton {
+    #[default]
+    Left,
+    Right,
+    Middle,
+}
+
+/// Modifier keys for `press_key_with`, parsed from `Control+Shift+a` style names.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Modifiers {
+    pub control: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub meta: bool,
+}
+
+/// Splits `Control+Shift+a` into modifiers and the key (`a`). `+` alone is a key.
+pub fn parse_key_combo(combo: &str) -> (Modifiers, String) {
+    let mut m = Modifiers::default();
+    let parts: Vec<&str> = if combo == "+" { vec!["+"] } else { combo.split('+').collect() };
+    let (key, mods) = parts.split_last().map(|(k, rest)| (k.to_string(), rest.to_vec())).unwrap_or_default();
+    for p in mods {
+        match p.to_ascii_lowercase().as_str() {
+            "control" | "ctrl" => m.control = true,
+            "alt" | "option" => m.alt = true,
+            "shift" => m.shift = true,
+            "meta" | "cmd" | "command" | "controlormeta" => m.meta = true,
+            _ => {}
+        }
+    }
+    (m, key)
+}
+
+pub(crate) fn now_ms() -> f64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs_f64() * 1000.).unwrap_or(0.)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn key_combos() {
+        let (m, k) = parse_key_combo("Control+Shift+a");
+        assert!(m.control && m.shift && !m.meta && !m.alt);
+        assert_eq!(k, "a");
+        assert_eq!(parse_key_combo("Enter").1, "Enter");
+        assert_eq!(parse_key_combo("+").1, "+");
+        assert!(parse_key_combo("Meta+Enter").0.meta);
+    }
+}
 
 pub(crate) const INJECT_JS: &str = include_str!("inject.js");

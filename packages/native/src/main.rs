@@ -3,6 +3,8 @@
 
 mod api;
 mod app;
+#[cfg(target_os = "macos")]
+mod browser;
 mod chat;
 mod composer;
 mod format;
@@ -16,6 +18,8 @@ mod tree;
 mod ui;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod webview_spike;
+#[cfg(all(feature = "snapshot", target_os = "macos"))]
+mod browser_selftest;
 
 use std::borrow::Cow;
 
@@ -69,6 +73,10 @@ mod snapshot {
         #[cfg(target_os = "macos")]
         if std::env::var("CODIBY_WEBVIEW_SPIKE").is_ok() {
             return crate::webview_spike::run(window, cx);
+        }
+        #[cfg(target_os = "macos")]
+        if std::env::var("CODIBY_BROWSER_SELFTEST").is_ok() {
+            return crate::browser_selftest::run(view, Some(window), cx);
         }
         if std::env::var("CODIBY_BENCH_OPEN_ALL").is_ok() {
             return bench_open_all(view, cx);

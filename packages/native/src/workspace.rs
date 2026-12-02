@@ -11,12 +11,33 @@ use crate::theme;
 impl CodibyApp {
     // ── Workspace ──────────────────────────────────────────────────────────
 
-    pub(crate) fn render_workspace(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let content = match (&self.active, self.nav) {
-            (Some(id), _) => self.render_chat(id, window, cx).into_any_element(),
+            (Some(id), _) => {
+                let id = id.clone();
+                let chat = self.render_chat(&id, window, cx).into_any_element();
+                #[cfg(target_os = "macos")]
+                if self.session_has_browser(&id) {
+                    let browser = self.render_browser_panel(&id, window, cx);
+                    return self.workspace_frame(
+                        div()
+                            .size_full()
+                            .flex()
+                            .child(div().flex_1().min_w_0().h_full().child(chat))
+                            .child(div().w(px(1.)).h_full().bg(theme::border()))
+                            .child(div().flex_1().min_w_0().h_full().child(browser))
+                            .into_any_element(),
+                    );
+                }
+                chat
+            }
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
             (None, view) => placeholder_view(view).into_any_element(),
         };
+        self.workspace_frame(content)
+    }
+
+    fn workspace_frame(&self, content: AnyElement) -> Div {
         div()
             .flex_1()
             .min_w_0()

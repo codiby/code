@@ -11,13 +11,13 @@ use block2::{DynBlock, RcBlock};
 use futures_channel::oneshot;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, Bool, NSObject, NSObjectProtocol, ProtocolObject};
-use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AllocAnyThread, DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType, NSImage, NSView,
 };
 use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_foundation::{
-    NSDictionary, NSError, NSHTTPURLResponse, NSProcessInfo, NSString, NSURL, NSURLRequest, NSURLResponse, ns_string,
+    NSDictionary, NSError, NSHTTPURLResponse, NSProcessInfo, NSString, NSURL, NSURLRequest, NSURLResponse, NSUUID, ns_string,
 };
 use objc2_web_kit::{
     WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandler, WKUIDelegate, WKUserContentController,
@@ -25,7 +25,7 @@ use objc2_web_kit::{
 };
 use serde_json::Value;
 
-use crate::{ConsoleMessage, Dialog, DialogKind, Error, INJECT_JS, NetworkRequest, Rect, Result};
+use crate::{ConsoleMessage, Dialog, DialogKind, Error, INJECT_JS, Modifiers, MouseButton, NetworkRequest, Rect, Result, now_ms};
 
 enum Reply {
     Alert(RcBlock<dyn Fn()>),
@@ -76,6 +76,8 @@ impl Shared {
             from_cache: true,
             finished: true,
             timing_seen: true,
+            ts: now_ms(),
+            end_ts: Some(now_ms()),
             ..Default::default()
         });
     }
@@ -190,6 +192,7 @@ define_class!(
                 url,
                 resource_type: resource_type(kind).into(),
                 from_cache: cached.as_bool(),
+                ts: now_ms(),
                 ..Default::default()
             });
         }
@@ -216,6 +219,7 @@ define_class!(
                 }
                 r.error = err;
                 r.finished = true;
+                r.end_ts = Some(now_ms());
             });
         }
     }
@@ -283,11 +287,27 @@ impl WebView {
     /// # Safety
     /// `parent` must be a live `NSView*`, and this must run on the main thread.
     pub unsafe fn new(parent: NonNull<c_void>, frame: Rect) -> Result<Self> {
+        unsafe { Self::with_jar(parent, frame, None) }
+    }
+
+    /// Like [`Self::new`], with cookies and storage kept in a named jar
+    /// (Electron's `persist:codiby-browser-<jar>` partitions). `None` or
+    /// `"default"` uses WebKit's default store.
+    ///
+    /// # Safety
+    /// Same as [`Self::new`].
+    pub unsafe fn with_jar(parent: NonNull<c_void>, frame: Rect, jar: Option<&str>) -> Result<Self> {
         let mtm = MainThreadMarker::new().ok_or_else(|| Error("WebView must be created on the main thread".into()))?;
         let parent: &NSView = unsafe { parent.cast::<NSView>().as_ref() };
         let shared = Rc::new(Shared::default());
         let handler = Handler::new(mtm, shared.clone());
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
+        if let Some(jar) = jar.filter(|j| !j.is_empty() && *j != "default") {
+            let uuid = NSUUID::initWithUUIDString(NSUUID::alloc(), &NSString::from_str(&jar_uuid(jar)))
+                .ok_or_else(|| Error("bad jar id".into()))?;
+            let store = unsafe { objc2_web_kit::WKWebsiteDataStore::dataStoreForIdentifier(&uuid, mtm) };
+            unsafe { config.setWebsiteDataStore(&store) };
+        }
         let ucc = unsafe { config.userContentController() };
         let script = unsafe {
             WKUserScript::initWithSource_injectionTime_forMainFrameOnly(
@@ -349,6 +369,18 @@ impl WebView {
         unsafe { self.view.goBack() };
     }
 
+    pub fn go_forward(&self) {
+        unsafe { self.view.goForward() };
+    }
+
+    pub fn can_go_back(&self) -> bool {
+        unsafe { self.view.canGoBack() }
+    }
+
+    pub fn can_go_forward(&self) -> bool {
+        unsafe { self.view.canGoForward() }
+    }
+
     pub fn reload(&self) {
         unsafe { self.view.reload() };
     }
@@ -394,16 +426,53 @@ impl WebView {
 
     /// Clicks the element behind `r` with a native mouse down/up pair.
     pub async fn click(&self, r: &str) -> Result<()> {
+        self.click_with(r, MouseButton::Left, false).await
+    }
+
+    /// Clicks with any button; `double` sends a second down/up with click count 2.
+    pub async fn click_with(&self, r: &str, button: MouseButton, double: bool) -> Result<()> {
+        let (x, y) = self.point_of(r).await?;
+        self.click_at_with(x, y, button, double)
+    }
+
+    /// Moves the pointer over the element behind `r`.
+    pub async fn hover(&self, r: &str) -> Result<()> {
+        let (x, y) = self.point_of(r).await?;
+        let ev = self.mouse_event(NSEventType::MouseMoved, x, y, 0)?;
+        self.deliver(&ev);
+        Ok(())
+    }
+
+    /// Focuses the element behind `r` without clicking it.
+    pub async fn focus(&self, r: &str) -> Result<()> {
+        self.focus_view();
+        self.evaluate(&format!("window.__cb.el({}).focus(); return true;", Value::from(r))).await.map(|_| ())
+    }
+
+    async fn point_of(&self, r: &str) -> Result<(f64, f64)> {
         let p = self.evaluate(&format!("return window.__cb.point({});", Value::from(r))).await?;
-        let (x, y) = (p["x"].as_f64().unwrap_or(0.), p["y"].as_f64().unwrap_or(0.));
-        self.click_at(x, y)
+        Ok((p["x"].as_f64().unwrap_or(0.), p["y"].as_f64().unwrap_or(0.)))
     }
 
     /// Clicks at `(x, y)` in the page's viewport (CSS px = points at zoom 1).
     pub fn click_at(&self, x: f64, y: f64) -> Result<()> {
-        let (down, up) = (self.mouse_event(NSEventType::LeftMouseDown, x, y)?, self.mouse_event(NSEventType::LeftMouseUp, x, y)?);
-        self.deliver(&down);
-        self.deliver(&up);
+        self.click_at_with(x, y, MouseButton::Left, false)
+    }
+
+    pub fn click_at_with(&self, x: f64, y: f64, button: MouseButton, double: bool) -> Result<()> {
+        let (down, up) = match button {
+            MouseButton::Left => (NSEventType::LeftMouseDown, NSEventType::LeftMouseUp),
+            MouseButton::Right => (NSEventType::RightMouseDown, NSEventType::RightMouseUp),
+            MouseButton::Middle => (NSEventType::OtherMouseDown, NSEventType::OtherMouseUp),
+        };
+        let moved = self.mouse_event(NSEventType::MouseMoved, x, y, 0)?;
+        self.deliver(&moved);
+        for count in if double { 1..=2 } else { 1..=1 } {
+            let d = self.mouse_event(down, x, y, count)?;
+            self.deliver(&d);
+            let u = self.mouse_event(up, x, y, count)?;
+            self.deliver(&u);
+        }
         Ok(())
     }
 
@@ -419,6 +488,11 @@ impl WebView {
 
     /// Presses a named key (see [`crate::KEYS`]) or a single character.
     pub fn press_key(&self, name: &str) -> Result<()> {
+        self.press_key_with(name, Modifiers::default())
+    }
+
+    /// Presses a key with modifiers held, e.g. from [`crate::parse_key_combo`].
+    pub fn press_key_with(&self, name: &str, mods: Modifiers) -> Result<()> {
         self.focus_view();
         let (chars, code): (&str, u16) = match name {
             "Enter" => ("\r", 36),
@@ -438,7 +512,12 @@ impl WebView {
             other if other.chars().count() == 1 => (other, 0),
             other => return Err(Error(format!("unknown key: {other}"))),
         };
-        self.key(chars, code)
+        let mut flags = NSEventModifierFlags::empty();
+        if mods.control { flags |= NSEventModifierFlags::Control; }
+        if mods.alt { flags |= NSEventModifierFlags::Option; }
+        if mods.shift { flags |= NSEventModifierFlags::Shift; }
+        if mods.meta { flags |= NSEventModifierFlags::Command; }
+        self.key_with(chars, code, flags)
     }
 
     pub fn console_messages(&self) -> Vec<ConsoleMessage> {
@@ -489,10 +568,10 @@ impl WebView {
         self.view.convertPoint_toView(local, None)
     }
 
-    fn mouse_event(&self, kind: NSEventType, x: f64, y: f64) -> Result<Retained<NSEvent>> {
+    fn mouse_event(&self, kind: NSEventType, x: f64, y: f64, clicks: isize) -> Result<Retained<NSEvent>> {
         let window = self.view.window().ok_or_else(|| Error("web view is not in a window".into()))?;
         let loc = self.window_point(x, y);
-        let pressure = if kind == NSEventType::LeftMouseDown { 1.0 } else { 0.0 };
+        let pressure = if matches!(kind, NSEventType::LeftMouseDown | NSEventType::RightMouseDown | NSEventType::OtherMouseDown) { 1.0 } else { 0.0 };
         unsafe {
             NSEvent::mouseEventWithType_location_modifierFlags_timestamp_windowNumber_context_eventNumber_clickCount_pressure(
                 kind,
@@ -502,7 +581,7 @@ impl WebView {
                 window.windowNumber(),
                 None,
                 0,
-                1,
+                clicks,
                 pressure,
             )
         }
@@ -510,6 +589,26 @@ impl WebView {
     }
 
     fn key(&self, chars: &str, code: u16) -> Result<()> {
+        self.key_with(chars, code, NSEventModifierFlags::empty())
+    }
+
+    fn key_with(&self, chars: &str, code: u16, flags: NSEventModifierFlags) -> Result<()> {
+        // Command shortcuts (⌘A, ⌘C…) go through the menu / key equivalents.
+        if flags.contains(NSEventModifierFlags::Command) {
+            let window = self.view.window().ok_or_else(|| Error("web view is not in a window".into()))?;
+            let s = NSString::from_str(chars);
+            let ev = unsafe {
+                NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
+                    NSEventType::KeyDown, CGPoint::ZERO, flags, NSProcessInfo::processInfo().systemUptime(),
+                    window.windowNumber(), None, &s, &s, false, code,
+                )
+            }
+            .ok_or_else(|| Error("could not build key event".into()))?;
+            if !self.view.performKeyEquivalent(&ev) {
+                self.deliver(&ev);
+            }
+            return Ok(());
+        }
         let window = self.view.window().ok_or_else(|| Error("web view is not in a window".into()))?;
         let s = NSString::from_str(chars);
         for kind in [NSEventType::KeyDown, NSEventType::KeyUp] {
@@ -517,7 +616,7 @@ impl WebView {
                 NSEvent::keyEventWithType_location_modifierFlags_timestamp_windowNumber_context_characters_charactersIgnoringModifiers_isARepeat_keyCode(
                     kind,
                     CGPoint::ZERO,
-                    NSEventModifierFlags::empty(),
+                    flags,
                     NSProcessInfo::processInfo().systemUptime(),
                     window.windowNumber(),
                     None,
@@ -550,6 +649,11 @@ impl WebView {
                 match ev.r#type() {
                     NSEventType::LeftMouseDown => self.view.mouseDown(ev),
                     NSEventType::LeftMouseUp => self.view.mouseUp(ev),
+                    NSEventType::RightMouseDown => self.view.rightMouseDown(ev),
+                    NSEventType::RightMouseUp => self.view.rightMouseUp(ev),
+                    NSEventType::OtherMouseDown => self.view.otherMouseDown(ev),
+                    NSEventType::OtherMouseUp => self.view.otherMouseUp(ev),
+                    NSEventType::MouseMoved => self.view.mouseMoved(ev),
                     NSEventType::KeyDown => self.view.keyDown(ev),
                     NSEventType::KeyUp => self.view.keyUp(ev),
                     _ => {}
@@ -575,6 +679,21 @@ impl Drop for WebView {
         }
         let _ = &self.handler;
     }
+}
+
+/// A stable UUID per jar name (FNV-1a over the name, laid out as a v4-shaped UUID).
+fn jar_uuid(jar: &str) -> String {
+    let mut h: [u64; 2] = [0xcbf29ce484222325, 0x84222325cbf29ce4];
+    for (i, b) in jar.bytes().enumerate() {
+        let k = i % 2;
+        h[k] ^= b as u64;
+        h[k] = h[k].wrapping_mul(0x100000001b3);
+    }
+    let b: Vec<u8> = h[0].to_be_bytes().into_iter().chain(h[1].to_be_bytes()).collect();
+    format!(
+        "{:02x}{:02x}{:02x}{:02x}-{:02x}{:02x}-4{:01x}{:02x}-a{:01x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
+        b[0], b[1], b[2], b[3], b[4], b[5], b[6] & 0xf, b[7], b[8] & 0xf, b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+    )
 }
 
 fn to_ns_rect(parent: &NSView, r: Rect) -> CGRect {
