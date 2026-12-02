@@ -89,7 +89,6 @@ pub(crate) enum Drawer {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Resource {
-    pub id: String,
     pub name: String,
     #[serde(default)]
     pub kind: String,
@@ -133,8 +132,6 @@ pub(crate) struct McpServer {
     pub url: Option<String>,
     #[serde(default)]
     pub command: Option<String>,
-    #[serde(default)]
-    pub removable: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

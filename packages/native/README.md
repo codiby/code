@@ -30,6 +30,10 @@ permission needed:
 CODIBY_SNAPSHOT=/tmp/native.png cargo run --features snapshot
 # open a session first:
 CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --features snapshot
+# put the right panel in a given state (`;`-separated):
+#   tab=files|changes|notes|mcp  compare=uncommitted|branch  mcp_open
+#   drawer=resources|agents  expand=<dir>  open=<file>  search=<query>  collapsed
+CODIBY_SNAPSHOT_RIGHT="tab=changes;drawer=agents" CODIBY_SNAPSHOT=… CODIBY_SNAPSHOT_SESSION=… cargo run --features snapshot
 ```
 
 ## Layout
@@ -41,6 +45,7 @@ CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --f
 | `src/app.rs` | Main window: titlebar, sidebar, workspace (new-session stage, chat), statusbar |
 | `src/ui.rs` | Shared pieces: icons, nav chips, badges |
 | `src/theme.rs` | Design tokens |
+| `src/right_panel/` | Right panel (`FileExplorer.tsx`): icon rail, Explorer tree, Changes, Search, Notes, MCP; read-only file preview; Resources / Agents drawers |
 
 ## Status
 
@@ -48,7 +53,13 @@ Ported: titlebar, sidebar (projects → folders → sessions, pins, ages,
 expand/collapse), new-session stage, chat thread (Markdown, user bubbles,
 thinking, tool calls), composer (send / interrupt), statusbar.
 
-Not yet: embedded browser (out of scope for now), right panel (Explorer,
-Resources, Agents), Overview / Inbox / Board / Automations / Agent views,
+Right panel: Explorer tree (lazy folders, git tints and badges, live
+`file_changes` refresh), Changes list (Uncommitted / Branch), search in
+files, session notes, MCP server list, read-only syntax-highlighted file
+preview, Resources and Agents drawers. Not in it yet: file create / rename /
+delete / context menu, staging and the diff view, image preview, resource
+previews, the agent chat window, panel resizing, tab reordering.
+
+Not yet: embedded browser (out of scope for now), Overview / Inbox / Board / Automations / Agent views,
 pickers (model, effort, mode, host, folder), creating sessions, command
 palette, terminals, permission prompts, light theme, remotes.
