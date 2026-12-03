@@ -7,8 +7,9 @@
 //! from each open session's tail (`GET /sessions/:id/messages`), since this
 //! client only subscribes to the session on screen.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -61,6 +62,31 @@ struct Tail {
     last_at: f64,
 }
 
+#[derive(Clone)]
+enum LaneItem {
+    Empty,
+    GroupHeader {
+        first: bool,
+        collapse_key: String,
+        hex: u32,
+        label: String,
+        count: usize,
+        waiting: bool,
+        is_collapsed: bool,
+    },
+    Card {
+        row: Row,
+        hex: u32,
+        is_last: bool,
+    },
+}
+
+#[derive(Clone)]
+enum ListRowItem {
+    Header { lane: Lane, count: usize, first: bool },
+    Entry { row: Row, lane: Lane, is_first: bool, is_last: bool, badge_w: f32 },
+}
+
 pub(crate) struct BoardState {
     list: bool,
     collapsed: HashSet<String>,
@@ -71,6 +97,12 @@ pub(crate) struct BoardState {
     search: Entity<InputState>,
     requested: Cell<bool>,
     tails_at: Cell<f64>,
+    lane_lists: [ListState; 5],
+    lane_items: RefCell<[Vec<LaneItem>; 5]>,
+    lane_keys: RefCell<[Vec<u64>; 5]>,
+    list_state: ListState,
+    list_items: RefCell<Vec<ListRowItem>>,
+    list_keys: RefCell<Vec<u64>>,
     _sub: Subscription,
 }
 
@@ -92,6 +124,12 @@ impl BoardState {
             search,
             requested: Cell::new(false),
             tails_at: Cell::new(0.),
+            lane_lists: std::array::from_fn(|_| ListState::new(0, ListAlignment::Top, px(240.))),
+            lane_items: RefCell::new(std::array::from_fn(|_| Vec::new())),
+            lane_keys: RefCell::new(std::array::from_fn(|_| Vec::new())),
+            list_state: ListState::new(0, ListAlignment::Top, px(240.)),
+            list_items: RefCell::new(Vec::new()),
+            list_keys: RefCell::new(Vec::new()),
             _sub: sub,
         }
     }
@@ -191,14 +229,12 @@ enum Tone {
 #[derive(Clone)]
 struct Row {
     s: SessionInfo,
-    lane: Lane,
     group_id: String,
     live: (LiveKey, &'static str),
     qa: (Tone, String),
     pr: Option<PrLink>,
     prs: Vec<PrLink>,
     branch: String,
-    last_at: f64,
     ago: String,
     preview: String,
 }
@@ -303,93 +339,117 @@ impl CodibyApp {
         }
     }
 
-    fn board_rows(&self, now: f64) -> Vec<Row> {
-        let empty = Vec::new();
-        self.sessions
-            .iter()
-            .map(|s| {
-                let prs = self.board.pr_links.get(&s.id).unwrap_or(&empty).clone();
-                let pr = primary_pr(&prs).cloned();
-                let st = pr.as_ref().map(|p| p.state.to_uppercase()).unwrap_or_default();
-                let lane = if self.board.backlog.contains(&s.id) {
-                    Lane::Backlog
-                } else if st == "MERGED" || st == "CLOSED" {
-                    Lane::Done
-                } else if pr.is_some() {
-                    Lane::Review
-                } else if s.status == "archived" {
-                    Lane::Done
-                } else {
-                    Lane::Working
-                };
-                let extra = if prs.len() > 1 { format!(" +{}", prs.len() - 1) } else { String::new() };
-                let qa = if st == "MERGED" {
-                    (Tone::Pass, format!("Merged{extra}"))
-                } else if st == "CLOSED" {
-                    (Tone::Closed, format!("PR closed{extra}"))
-                } else if let Some(p) = &pr {
-                    (Tone::Open, format!("PR #{}{extra}", p.number))
-                } else if s.status == "archived" {
-                    (Tone::Closed, "Closed".into())
-                } else {
-                    (Tone::None, "No PR".into())
-                };
-                let chat = self.chats.get(&s.id).filter(|c| c.loaded);
-                let tail = chat.map(|c| tail_of(&c.messages)).or_else(|| self.board.tails.get(&s.id).cloned()).unwrap_or_default();
-                let streaming = chat.is_some_and(|c| c.streaming);
-                let live = if s.ready && streaming {
-                    (LiveKey::Run, "Running")
-                } else if s.ready {
-                    (LiveKey::Idle, "Active")
-                } else if s.status == "archived" {
-                    (LiveKey::Idle, "Closed")
-                } else {
-                    (LiveKey::Idle, "Idle")
-                };
-                let last_at = tail.last_at.max(s.updated_at).max(s.created_at);
-                Row {
-                    lane,
-                    group_id: self.prefs.as_ref().and_then(|p| p.map.get(&s.id).cloned()).unwrap_or_else(|| NO_GROUP.into()),
-                    live,
-                    qa,
-                    branch: pr.as_ref().map(|p| p.head.clone()).unwrap_or_default(),
-                    pr,
-                    prs,
-                    last_at,
-                    ago: rel_time(last_at, now),
-                    preview: tail.preview,
-                    s: s.clone(),
-                }
-            })
-            .collect()
+    fn session_lane(&self, s: &SessionInfo) -> Lane {
+        let prs = self.board.pr_links.get(&s.id).map(Vec::as_slice).unwrap_or(&[]);
+        let pr = primary_pr(prs);
+        if self.board.backlog.contains(&s.id) {
+            Lane::Backlog
+        } else if pr.is_some_and(PrLink::done) {
+            Lane::Done
+        } else if pr.is_some() {
+            Lane::Review
+        } else if s.status == "archived" {
+            Lane::Done
+        } else {
+            Lane::Working
+        }
     }
 
-    fn board_by_lane(&self, rows: &[Row], query: &str) -> HashMap<Lane, Vec<Row>> {
+    fn session_last_at(&self, s: &SessionInfo) -> f64 {
+        let tail_at = self
+            .chats
+            .get(&s.id)
+            .filter(|c| c.loaded)
+            .and_then(|c| c.messages.iter().rev().find(|m| m.role != "system" && m.timestamp > 0.).map(|m| m.timestamp))
+            .or_else(|| self.board.tails.get(&s.id).map(|t| t.last_at))
+            .unwrap_or(0.);
+        tail_at.max(s.updated_at).max(s.created_at)
+    }
+
+    fn build_board_row(&self, s: &SessionInfo, now: f64) -> Row {
+        let prs = self.board.pr_links.get(&s.id).cloned().unwrap_or_default();
+        let pr = primary_pr(&prs).cloned();
+        let st = pr.as_ref().map(|p| p.state.to_uppercase()).unwrap_or_default();
+        let extra = if prs.len() > 1 { format!(" +{}", prs.len() - 1) } else { String::new() };
+        let qa = if st == "MERGED" {
+            (Tone::Pass, format!("Merged{extra}"))
+        } else if st == "CLOSED" {
+            (Tone::Closed, format!("PR closed{extra}"))
+        } else if let Some(p) = &pr {
+            (Tone::Open, format!("PR #{}{extra}", p.number))
+        } else if s.status == "archived" {
+            (Tone::Closed, "Closed".into())
+        } else {
+            (Tone::None, "No PR".into())
+        };
+        let chat = self.chats.get(&s.id).filter(|c| c.loaded);
+        let tail = chat.map(|c| tail_of(&c.messages)).or_else(|| self.board.tails.get(&s.id).cloned()).unwrap_or_default();
+        let streaming = chat.is_some_and(|c| c.streaming);
+        let live = if s.ready && streaming {
+            (LiveKey::Run, "Running")
+        } else if s.ready {
+            (LiveKey::Idle, "Active")
+        } else if s.status == "archived" {
+            (LiveKey::Idle, "Closed")
+        } else {
+            (LiveKey::Idle, "Idle")
+        };
+        let last_at = tail.last_at.max(s.updated_at).max(s.created_at);
+        Row {
+            group_id: self.prefs.as_ref().and_then(|p| p.map.get(&s.id).cloned()).unwrap_or_else(|| NO_GROUP.into()),
+            live,
+            qa,
+            branch: pr.as_ref().map(|p| p.head.clone()).unwrap_or_default(),
+            pr,
+            prs,
+            ago: rel_time(last_at, now),
+            preview: tail.preview,
+            s: s.clone(),
+        }
+    }
+
+    /// Buckets, filters, sorts, and caps `Done` BEFORE materializing `Row` structs,
+    /// avoiding cloning thousands of archived sessions every frame.
+    fn board_by_lane(&self, now: f64, query: &str) -> HashMap<Lane, Vec<Row>> {
         let q = query.trim().to_lowercase();
-        let mut m: HashMap<Lane, Vec<Row>> = LANES.iter().map(|l| (*l, Vec::new())).collect();
-        for r in rows {
-            let hit = q.is_empty()
-                || r.s.name.to_lowercase().contains(&q)
-                || r.preview.to_lowercase().contains(&q)
-                || r.branch.to_lowercase().contains(&q)
-                || r.prs.iter().any(|p| format!("#{}", p.number).contains(&q) || p.repo.as_deref().unwrap_or("").to_lowercase().contains(&q));
-            if hit {
-                m.get_mut(&r.lane).unwrap().push(r.clone());
+        let has_q = !q.is_empty();
+        let mut buckets: [Vec<(usize, f64)>; 5] = std::array::from_fn(|_| Vec::new());
+        for (idx, s) in self.sessions.iter().enumerate() {
+            let lane = self.session_lane(s);
+            if has_q {
+                let prs = self.board.pr_links.get(&s.id).map(Vec::as_slice).unwrap_or(&[]);
+                let pr = primary_pr(prs);
+                let preview = self.board.tails.get(&s.id).map(|t| t.preview.as_str()).unwrap_or("");
+                let hit = s.name.to_lowercase().contains(&q)
+                    || preview.to_lowercase().contains(&q)
+                    || pr.is_some_and(|p| p.head.to_lowercase().contains(&q))
+                    || prs.iter().any(|p| format!("#{}", p.number).contains(&q) || p.repo.as_deref().unwrap_or("").to_lowercase().contains(&q));
+                if !hit {
+                    continue;
+                }
             }
+            let last_at = self.session_last_at(s);
+            let li = LANES.iter().position(|l| *l == lane).unwrap_or(0);
+            buckets[li].push((idx, last_at));
         }
-        for v in m.values_mut() {
-            v.sort_by(|a, b| b.last_at.total_cmp(&a.last_at));
+        let mut m: HashMap<Lane, Vec<Row>> = HashMap::with_capacity(5);
+        for (li, lane) in LANES.iter().enumerate() {
+            let b = &mut buckets[li];
+            b.sort_by(|a, b| b.1.total_cmp(&a.1));
+            if *lane == Lane::Done {
+                b.truncate(DONE_LIMIT);
+            }
+            let rows = b.iter().map(|&(idx, _)| self.build_board_row(&self.sessions[idx], now)).collect();
+            m.insert(*lane, rows);
         }
-        m.get_mut(&Lane::Done).unwrap().truncate(DONE_LIMIT);
         m
     }
 
     pub(crate) fn render_board(&self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.board_load(cx);
         let now = now_ms();
-        let rows = self.board_rows(now);
         let query = self.board.search.read(cx).value().to_string();
-        let by_lane = self.board_by_lane(&rows, &query);
+        let by_lane = self.board_by_lane(now, &query);
         let open_count = self.sessions.iter().filter(|s| s.status == "open").count();
         let list = self.board.list;
 
@@ -495,8 +555,20 @@ impl CodibyApp {
             .open_id
             .as_ref()
             .map(|id| if id.is_empty() { order.first().cloned().unwrap_or_default() } else { id.clone() })
-            .and_then(|id| rows.iter().find(|r| r.s.id == id))
-            .map(|r| self.render_board_drawer(r, order.clone(), cx));
+            .and_then(|id| {
+                LANES
+                    .iter()
+                    .flat_map(|l| by_lane[l].iter())
+                    .find(|r| r.s.id == id)
+                    .cloned()
+                    .or_else(|| {
+                        self.sessions
+                            .iter()
+                            .find(|s| s.id == id)
+                            .map(|s| self.build_board_row(s, now))
+                    })
+            })
+            .map(|r| self.render_board_drawer(&r, order.clone(), cx));
 
         div()
             .size_full()
@@ -511,12 +583,15 @@ impl CodibyApp {
             .when_some(drawer, |d, dr| d.child(dr))
     }
 
-    fn render_board_lanes(&self, by_lane: &HashMap<Lane, Vec<Row>>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sync_board_lane(&self, li: usize, lane: Lane, items: &[Row]) {
         let groups = self.prefs.as_ref().map(|p| &p.groups);
-        let mut inner = div().flex().gap(px(16.)).p(px(18.)).items_start();
-        for l in LANES {
-            let meta = lane_meta(l);
-            let items = &by_lane[&l];
+        let meta = lane_meta(lane);
+        let mut flat: Vec<LaneItem> = Vec::new();
+        let mut keys: Vec<u64> = Vec::new();
+        if items.is_empty() {
+            flat.push(LaneItem::Empty);
+            keys.push(0);
+        } else {
             // Cluster by group, ordered by group name, ungrouped last.
             let mut clusters: Vec<(String, Vec<&Row>)> = Vec::new();
             for r in items {
@@ -525,63 +600,145 @@ impl CodibyApp {
                     None => clusters.push((r.group_id.clone(), vec![r])),
                 }
             }
-            let name_of = |k: &str| groups.and_then(|g| g.get(k)).map(|g| g.name.clone()).unwrap_or_default();
+            let name_of = |k: &str| groups.and_then(|g| g.get(k)).map(|g| g.name.as_str()).unwrap_or("");
             clusters.sort_by(|(a, _), (b, _)| match (a == NO_GROUP, b == NO_GROUP) {
                 (true, false) => std::cmp::Ordering::Greater,
                 (false, true) => std::cmp::Ordering::Less,
                 _ => name_of(a).to_lowercase().cmp(&name_of(b).to_lowercase()),
             });
 
-            let mut col = div().flex().flex_col().gap(px(10.)).px(px(10.)).pb(px(12.));
-            if items.is_empty() {
-                col = col.child(div().text_size(px(11.)).text_color(theme::zinc_600()).px(px(8.)).py(px(12.)).flex().justify_center().child("—"));
-            }
-            for (key, rows) in clusters {
+            for (ci, (key, rows)) in clusters.into_iter().enumerate() {
                 let group = groups.and_then(|g| g.get(&key));
                 let hex = if key == NO_GROUP { 0x5b5d66 } else { hex_of(group.and_then(|g| g.color.as_deref())) };
-                let collapse_key = format!("{l:?}:{key}");
+                let collapse_key = format!("{lane:?}:{key}");
                 let is_collapsed = self.board.collapsed.contains(&collapse_key);
                 let waiting = meta.alert && rows.iter().any(|r| r.live.0 == LiveKey::Wait);
                 let label = group.map(|g| g.name.clone()).unwrap_or_else(|| "No group".into()).to_uppercase();
-                let ck = collapse_key.clone();
-                let header = div()
-                    .id(SharedString::from(format!("grp-{collapse_key}")))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .px(px(10.))
-                    .pt(px(8.))
-                    .pb(px(6.))
-                    .hover(|s| s.bg(hsla(0., 0., 1., 0.02)))
-                    .cursor_pointer()
-                    .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(rgb(hex)))
-                    .child(div().min_w_0().truncate().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_500()).child(label))
-                    .when(waiting, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(theme::amber_400())))
-                    .child(div().ml_auto().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_600()).child(rows.len().to_string()))
-                    .child(icon(if is_collapsed { IconName::ChevronUp } else { IconName::ChevronDown }, 13., theme::zinc_600()))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.board.collapsed.remove(&ck) {
-                            this.board.collapsed.insert(ck.clone());
-                        }
-                        cx.notify();
-                    }));
-                let mut card = div()
-                    .rounded(px(12.))
-                    .border_1()
-                    .border_color(alpha(rgb(hex), 0.25))
-                    .bg(theme::surface_light())
-                    .overflow_hidden()
-                    .child(header);
+                let count = rows.len();
+
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (1u8, ci == 0, &collapse_key, hex, &label, count, waiting, is_collapsed).hash(&mut h);
+                keys.push(h.finish());
+                flat.push(LaneItem::GroupHeader {
+                    first: ci == 0,
+                    collapse_key,
+                    hex,
+                    label,
+                    count,
+                    waiting,
+                    is_collapsed,
+                });
+
                 if !is_collapsed {
-                    let mut cards = div().flex().flex_col().gap(px(6.)).px(px(8.)).pb(px(8.));
-                    for r in rows {
-                        cards = cards.child(self.render_board_card(r, cx));
+                    let last_i = rows.len().saturating_sub(1);
+                    for (ri, r) in rows.into_iter().enumerate() {
+                        let is_last = ri == last_i;
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (2u8, &r.s.id, &r.s.name, &r.preview, &r.ago, &r.qa.1, &r.branch, r.live.1, hex, is_last).hash(&mut h);
+                        keys.push(h.finish());
+                        flat.push(LaneItem::Card { row: r.clone(), hex, is_last });
                     }
-                    card = card.child(cards);
                 }
-                col = col.child(card);
             }
+        }
+
+        let mut all_keys = self.board.lane_keys.borrow_mut();
+        let old = &all_keys[li];
+        if *old != keys {
+            let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+            let max_suffix = old.len().min(keys.len()) - prefix;
+            let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+            self.board.lane_lists[li].splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+            all_keys[li] = keys;
+        }
+        self.board.lane_items.borrow_mut()[li] = flat;
+    }
+
+    fn render_board_lane_item(&self, li: usize, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let item = {
+            let items = self.board.lane_items.borrow();
+            items[li].get(ix).cloned()
+        };
+        let Some(item) = item else { return div().into_any_element() };
+        match item {
+            LaneItem::Empty => div()
+                .w_full()
+                .text_size(px(11.))
+                .text_color(theme::zinc_600())
+                .px(px(8.))
+                .py(px(12.))
+                .flex()
+                .justify_center()
+                .child("—")
+                .into_any_element(),
+            LaneItem::GroupHeader { first, collapse_key, hex, label, count, waiting, is_collapsed } => {
+                let ck = collapse_key.clone();
+                let border_c = alpha(rgb(hex), 0.25);
+                div()
+                    .w_full()
+                    .px(px(10.))
+                    .when(!first, |d| d.pt(px(10.)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("grp-{collapse_key}")))
+                            .w_full()
+                            .bg(theme::surface_light())
+                            .border_t_1()
+                            .border_l_1()
+                            .border_r_1()
+                            .when(is_collapsed, |d| d.border_b_1().rounded(px(12.)))
+                            .when(!is_collapsed, |d| d.rounded_t(px(12.)))
+                            .border_color(border_c)
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .px(px(10.))
+                            .pt(px(8.))
+                            .pb(px(6.))
+                            .hover(|s| s.bg(hsla(0., 0., 1., 0.02)))
+                            .cursor_pointer()
+                            .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(rgb(hex)))
+                            .child(div().min_w_0().truncate().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_500()).child(label))
+                            .when(waiting, |d| d.child(div().size(px(6.)).flex_none().rounded_full().bg(theme::amber_400())))
+                            .child(div().ml_auto().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_600()).child(count.to_string()))
+                            .child(icon(if is_collapsed { IconName::ChevronUp } else { IconName::ChevronDown }, 13., theme::zinc_600()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if !this.board.collapsed.remove(&ck) {
+                                    this.board.collapsed.insert(ck.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
+            LaneItem::Card { row, hex, is_last } => {
+                let border_c = alpha(rgb(hex), 0.25);
+                div()
+                    .w_full()
+                    .px(px(10.))
+                    .child(
+                        div()
+                            .w_full()
+                            .bg(theme::surface_light())
+                            .border_l_1()
+                            .border_r_1()
+                            .when(is_last, |d| d.border_b_1().rounded_b(px(12.)))
+                            .border_color(border_c)
+                            .px(px(8.))
+                            .pb(px(if is_last { 8. } else { 6. }))
+                            .child(self.render_board_card(&row, cx)),
+                    )
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn render_board_lanes(&self, by_lane: &HashMap<Lane, Vec<Row>>, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut inner = div().h_full().flex().gap(px(16.)).p(px(18.)).items_stretch();
+        for (li, l) in LANES.iter().copied().enumerate() {
+            let meta = lane_meta(l);
+            let items = &by_lane[&l];
+            self.sync_board_lane(li, l, items);
 
             let count_pill = div()
                 .ml_auto()
@@ -593,18 +750,28 @@ impl CodibyApp {
                 .bg(if meta.alert { alpha(theme::amber_500(), 0.18) } else { theme::surface_lighter() })
                 .text_color(if meta.alert { theme::amber_400() } else { theme::zinc_400() })
                 .child(items.len().to_string());
+
+            let lane_list = list(
+                self.board.lane_lists[li].clone(),
+                cx.processor(move |this, ix, _, cx| this.render_board_lane_item(li, ix, cx)),
+            )
+            .size_full();
+
             inner = inner.child(
                 div()
                     .flex_none()
                     .w(px(300.))
+                    .h_full()
                     .rounded(px(12.))
                     .border_1()
                     .border_color(if meta.alert { alpha(theme::amber_500(), 0.3) } else { theme::border() })
                     .bg(theme::surface())
                     .flex()
                     .flex_col()
+                    .overflow_hidden()
                     .child(
                         div()
+                            .flex_none()
                             .flex()
                             .items_center()
                             .gap(px(10.))
@@ -637,10 +804,10 @@ impl CodibyApp {
                             )
                             .child(count_pill),
                     )
-                    .child(col),
+                    .child(div().flex_1().min_h_0().pb(px(10.)).child(lane_list)),
             );
         }
-        div().id("board-lanes").flex_1().min_h_0().overflow_scroll().child(inner)
+        div().id("board-lanes").flex_1().min_h_0().overflow_x_scroll().child(inner)
     }
 
     fn render_board_card(&self, r: &Row, cx: &mut Context<Self>) -> impl IntoElement {
@@ -716,97 +883,70 @@ impl CodibyApp {
             })
     }
 
-    fn render_board_list(&self, by_lane: &HashMap<Lane, Vec<Row>>, cx: &mut Context<Self>) -> impl IntoElement {
-        let prefs = self.prefs.as_ref();
-        // The grid's `auto` column: as wide as the widest badge in the list.
+    fn sync_board_list(&self, by_lane: &HashMap<Lane, Vec<Row>>) {
         let badge_w = LANES
             .iter()
             .flat_map(|l| by_lane[l].iter())
             .filter(|r| r.qa.0 != Tone::None)
             .map(|r| badge_width(&r.qa.1))
             .fold(0., f32::max);
-        let mut out = div().id("board-list").flex_1().min_h_0().overflow_y_scroll().px(px(16.)).pb(px(24.)).pt(px(8.));
+        let mut flat: Vec<ListRowItem> = Vec::new();
+        let mut keys: Vec<u64> = Vec::new();
+        let mut first_lane = true;
         for l in LANES {
             let items = &by_lane[&l];
             if items.is_empty() {
                 continue;
             }
-            let meta = lane_meta(l);
-            let mut table = div()
-                .flex()
-                .flex_col()
-                .rounded(px(8.))
-                .border_1()
-                .border_color(theme::border())
-                .overflow_hidden()
-                .bg(theme::surface())
-                .when(l == Lane::Done, |d| d.opacity(0.7));
             let n = items.len();
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (1u8, l, n, first_lane).hash(&mut h);
+            keys.push(h.finish());
+            flat.push(ListRowItem::Header { lane: l, count: n, first: first_lane });
+            first_lane = false;
             for (i, r) in items.iter().enumerate() {
-                let project = prefs.and_then(|p| project_of(&r.s, p));
-                let dot = match r.live.0 {
-                    LiveKey::Run => theme::emerald_400(),
-                    LiveKey::Wait => theme::amber_400(),
-                    LiveKey::Idle => theme::zinc_600(),
-                };
-                let id = r.s.id.clone();
-                let sub = if r.preview.is_empty() { basename(&r.s.cwd) } else { r.preview.clone() };
-                table = table.child(
-                    div()
-                        .id(SharedString::from(format!("row-{}", r.s.id)))
-                        .flex()
-                        .items_center()
-                        .gap(px(10.))
-                        .px(px(10.))
-                        .py(px(4.))
-                        .when(i + 1 < n, |d| d.border_b_1().border_color(theme::border()))
-                        .hover(|s| s.bg(theme::surface_light()))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.board.open_id = Some(id.clone());
-                            cx.notify();
-                        }))
-                        .child(div().w(px(8.)).flex_none().flex().justify_center().child(div().size(px(6.)).rounded_full().bg(dot)))
-                        .child(div().w(px(110.)).flex_none().min_w_0().child(project_chip(project)))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .items_baseline()
-                                .gap(px(8.))
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .max_w(relative(0.55))
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::zinc_200())
-                                        .child(r.s.name.clone()),
-                                )
-                                .child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::zinc_500()).child(sub)),
-                        )
-                        .child(
-                            div()
-                                .w(px(badge_w))
-                                .flex_none()
-                                .flex()
-                                .when(r.qa.0 != Tone::None, |d| d.child(qa_badge(r.qa.0, &r.qa.1))),
-                        )
-                        .child(div().w(px(84.)).flex_none().child(pr_chip(&r.prs)))
-                        .child(div().w(px(44.)).flex_none().flex().justify_end().text_size(px(11.)).text_color(theme::zinc_600()).child(r.ago.clone())),
-                );
+                let is_first = i == 0;
+                let is_last = i + 1 == n;
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (2u8, l, &r.s.id, &r.s.name, &r.preview, &r.ago, &r.qa.1, r.prs.len(), is_first, is_last, badge_w.to_bits()).hash(&mut h);
+                keys.push(h.finish());
+                flat.push(ListRowItem::Entry {
+                    row: r.clone(),
+                    lane: l,
+                    is_first,
+                    is_last,
+                    badge_w,
+                });
             }
-            out = out.child(
+        }
+        let mut old = self.board.list_keys.borrow_mut();
+        if *old != keys {
+            let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+            let max_suffix = old.len().min(keys.len()) - prefix;
+            let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+            self.board.list_state.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+            *old = keys;
+        }
+        *self.board.list_items.borrow_mut() = flat;
+    }
+
+    fn render_board_list_item(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let item = self.board.list_items.borrow().get(ix).cloned();
+        let Some(item) = item else { return div().into_any_element() };
+        match item {
+            ListRowItem::Header { lane, count, first } => {
+                let meta = lane_meta(lane);
                 div()
+                    .w_full()
+                    .px(px(16.))
+                    .pt(px(if first { 8. } else { 12. }))
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap(px(8.))
                             .px(px(4.))
-                            .pt(px(12.))
+                            .pt(px(4.))
                             .pb(px(6.))
                             .child(
                                 div()
@@ -834,16 +974,93 @@ impl CodibyApp {
                                     .py(px(1.))
                                     .bg(theme::surface_lighter())
                                     .text_color(theme::zinc_400())
-                                    .child(n.to_string()),
+                                    .child(count.to_string()),
                             ),
                     )
-                    .child(table),
-            );
+                    .into_any_element()
+            }
+            ListRowItem::Entry { row: r, lane, is_first, is_last, badge_w } => {
+                let project = self.prefs.as_ref().and_then(|p| project_of(&r.s, p));
+                let dot = match r.live.0 {
+                    LiveKey::Run => theme::emerald_400(),
+                    LiveKey::Wait => theme::amber_400(),
+                    LiveKey::Idle => theme::zinc_600(),
+                };
+                let id = r.s.id.clone();
+                let sub = if r.preview.is_empty() { basename(&r.s.cwd) } else { r.preview.clone() };
+                div()
+                    .w_full()
+                    .px(px(16.))
+                    .when(is_last, |d| d.pb(px(4.)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("row-{}", r.s.id)))
+                            .bg(theme::surface())
+                            .border_l_1()
+                            .border_r_1()
+                            .when(is_first, |d| d.border_t_1().rounded_t(px(8.)))
+                            .when(is_last, |d| d.border_b_1().rounded_b(px(8.)))
+                            .when(!is_last, |d| d.border_b_1())
+                            .border_color(theme::border())
+                            .when(lane == Lane::Done, |d| d.opacity(0.7))
+                            .flex()
+                            .items_center()
+                            .gap(px(10.))
+                            .px(px(10.))
+                            .py(px(4.))
+                            .hover(|s| s.bg(theme::surface_light()))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.board.open_id = Some(id.clone());
+                                cx.notify();
+                            }))
+                            .child(div().w(px(8.)).flex_none().flex().justify_center().child(div().size(px(6.)).rounded_full().bg(dot)))
+                            .child(div().w(px(110.)).flex_none().min_w_0().child(project_chip(project)))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap(px(8.))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .max_w(relative(0.55))
+                                            .truncate()
+                                            .text_size(px(12.5))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme::zinc_200())
+                                            .child(r.s.name.clone()),
+                                    )
+                                    .child(div().min_w_0().truncate().text_size(px(11.)).text_color(theme::zinc_500()).child(sub)),
+                            )
+                            .child(
+                                div()
+                                    .w(px(badge_w))
+                                    .flex_none()
+                                    .flex()
+                                    .when(r.qa.0 != Tone::None, |d| d.child(qa_badge(r.qa.0, &r.qa.1))),
+                            )
+                            .child(div().w(px(84.)).flex_none().child(pr_chip(&r.prs)))
+                            .child(div().w(px(44.)).flex_none().flex().justify_end().text_size(px(11.)).text_color(theme::zinc_600()).child(r.ago.clone())),
+                    )
+                    .into_any_element()
+            }
         }
-        out
     }
 
-    fn render_board_drawer(&self, r: &Row, order: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_board_list(&self, by_lane: &HashMap<Lane, Vec<Row>>, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_board_list(by_lane);
+        div()
+            .id("board-list")
+            .flex_1()
+            .min_h_0()
+            .pb(px(16.))
+            .child(list(self.board.list_state.clone(), cx.processor(|this, ix, _, cx| this.render_board_list_item(ix, cx))).size_full())
+    }
+
+    fn render_board_drawer(&self, r: &Row, order: Vec<String>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let id = r.s.id.clone();
         let step = move |d: isize| {
             let order = order.clone();

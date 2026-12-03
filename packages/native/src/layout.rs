@@ -555,15 +555,29 @@ impl WhenHeld for Stateful<Div> {
 
 /// Fades and hides macOS window traffic lights (`Close` / `Miniaturize` / `Zoom`)
 /// in lockstep with the sidebar's animated openness (`0.0` = hidden, `1.0` = shown).
+/// Skips AppKit calls when the quantized visibility/alpha hasn't changed.
 #[cfg(target_os = "macos")]
 pub(crate) fn sync_traffic_lights(window: &Window, openness: f32) {
+    use std::cell::Cell;
     use objc2_app_kit::{NSView, NSWindowButton};
+
+    thread_local! {
+        static LAST_STATE: Cell<Option<(usize, bool, u8)>> = const { Cell::new(None) };
+    }
+
     let Some(ns_view) = crate::browser::content_view(window) else { return };
+    let hidden = openness <= 0.02;
+    let alpha = openness.clamp(0., 1.);
+    let key = (ns_view.as_ptr() as usize, hidden, (alpha * 255.).round() as u8);
+    if LAST_STATE.with(|c| c.get()) == Some(key) {
+        return;
+    }
+    LAST_STATE.with(|c| c.set(Some(key)));
+
     // SAFETY: `content_view` returns the window's live NSView on the main thread.
     let view: &NSView = unsafe { ns_view.cast().as_ref() };
     let Some(ns_win) = view.window() else { return };
-    let hidden = openness <= 0.02;
-    let alpha = openness.clamp(0., 1.) as f64;
+    let alpha = alpha as f64;
     for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
         if let Some(btn) = ns_win.standardWindowButton(kind) {
             btn.setHidden(hidden);

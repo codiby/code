@@ -76,10 +76,18 @@ fn main() {
         Theme::change(ThemeMode::Dark, None, cx);
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        #[cfg(feature = "snapshot")]
+        let window_bounds = if std::env::var("CODIBY_PERF_MAXIMIZED").is_ok() {
+            WindowBounds::Maximized(bounds)
+        } else {
+            WindowBounds::Windowed(bounds)
+        };
+        #[cfg(not(feature = "snapshot"))]
+        let window_bounds = WindowBounds::Windowed(bounds);
         let mut tb = TitleBar::title_bar_options();
         tb.traffic_light_position = Some(point(px(14.), px(16.)));
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(window_bounds),
             titlebar: Some(tb),
             window_min_size: Some(size(px(500.), px(420.))),
             ..Default::default()

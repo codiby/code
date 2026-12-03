@@ -263,10 +263,10 @@ impl CodibyApp {
             .border_1()
             .border_color(if pal.is_tinted { pal.shell_border } else { theme::border() })
             .shadow(vec![BoxShadow {
-                color: hsla(0., 0., 0., if theme::is_light() { 0.14 } else { 0.55 }),
-                offset: point(px(0.), px(12.)),
-                blur_radius: px(36.),
-                spread_radius: px(-8.),
+                color: hsla(0., 0., 0., if theme::is_light() { 0.14 } else { 0.48 }),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(16.),
+                spread_radius: px(-4.),
                 inset: false,
             }])
             .flex()

@@ -126,6 +126,116 @@ fn draw(view: &Entity<CodibyApp>, window: AnyWindowHandle, cx: &mut AsyncApp) ->
     .unwrap_or((0., 0.))
 }
 
+/// Same as `draw`, plus Metal offscreen rasterization (`render_to_image`) so
+/// GPU fill-rate costs (gradients, blurred shadows) show up in the timing.
+fn draw_with_gpu(view: &Entity<CodibyApp>, window: AnyWindowHandle, cx: &mut AsyncApp) -> (f64, f64, f64) {
+    cx.update_window(window, |_, window, cx| {
+        view.update(cx, |_, cx| cx.notify());
+        let r0 = render_ns();
+        let t = Instant::now();
+        window.draw(cx).clear(cx);
+        let draw_ms = t.elapsed().as_secs_f64() * 1000.;
+        let render_ms = (render_ns() - r0) as f64 / 1e6;
+        let tg = Instant::now();
+        let _ = window.render_to_image();
+        let gpu_ms = tg.elapsed().as_secs_f64() * 1000.;
+        (draw_ms, render_ms, gpu_ms)
+    })
+    .unwrap_or((0., 0., 0.))
+}
+
+pub fn run_nav(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let ex = cx.background_executor().clone();
+        let timer = |ms: u64| ex.timer(Duration::from_millis(ms));
+        timer(2500).await;
+
+        let vp = cx
+            .update_window(window, |_, window, _| {
+                let s = window.viewport_size();
+                let scale = window.scale_factor();
+                (f32::from(s.width), f32::from(s.height), scale)
+            })
+            .unwrap_or((0., 0., 1.));
+
+        if target == "board" {
+            let _ = cx.update(|cx| {
+                view.update(cx, |v, cx| {
+                    v.nav = crate::model::NavView::Board;
+                    cx.notify();
+                })
+            });
+            timer(2000).await;
+        } else if target == "inbox" {
+            let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav("inbox", cx)));
+            timer(2000).await;
+        }
+
+        let stats = cx.update(|cx| {
+            let app = view.read(cx);
+            let open_sessions = app.sessions.iter().filter(|s| s.status == "open").count();
+            let inline_msgs = app
+                .inbox
+                .inline_session
+                .as_ref()
+                .and_then(|sid| app.chats.get(sid))
+                .map(|c| c.messages.len())
+                .unwrap_or(0);
+            json!({
+                "sessions": app.sessions.len(),
+                "open_sessions": open_sessions,
+                "inbox_items": app.inbox.items.len(),
+                "inbox_count": app.inbox_count(),
+                "inbox_inline_msgs": inline_msgs,
+                "viewport": [vp.0, vp.1],
+                "scale": vp.2,
+                "debug_assertions": cfg!(debug_assertions),
+            })
+        });
+
+        // Warmup
+        for _ in 0..3 {
+            draw(&view, window, cx);
+        }
+
+        // Measure 30 CPU frames (Window::draw)
+        let mut draws = Vec::with_capacity(30);
+        let mut rends = Vec::with_capacity(30);
+        for _ in 0..30 {
+            let (d, r) = draw(&view, window, cx);
+            draws.push(d);
+            rends.push(r);
+        }
+        draws.sort_by(f64::total_cmp);
+        rends.sort_by(f64::total_cmp);
+
+        // Measure 15 CPU+GPU frames (Window::draw + Metal render_to_image)
+        let mut gpus = Vec::with_capacity(15);
+        for _ in 0..15 {
+            let (_, _, g) = draw_with_gpu(&view, window, cx);
+            gpus.push(g);
+        }
+        gpus.sort_by(f64::total_cmp);
+
+        let report = json!({
+            "target": target,
+            "stats": stats,
+            "draw_p50_ms": pct(&draws, 0.5),
+            "draw_p95_ms": pct(&draws, 0.95),
+            "draw_max_ms": draws.last().copied().unwrap_or(0.),
+            "render_p50_ms": pct(&rends, 0.5),
+            "render_p95_ms": pct(&rends, 0.95),
+            "gpu_p50_ms": pct(&gpus, 0.5),
+            "gpu_p95_ms": pct(&gpus, 0.95),
+            "gpu_max_ms": gpus.last().copied().unwrap_or(0.),
+            "rss_mb": rss_mb(),
+        });
+        eprintln!("perf-nav: {}", serde_json::to_string(&report).unwrap_or_default());
+        let _ = cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
 /// Measures `f` as a phase: CPU share over its wall time, frames it drew.
 async fn phase<F, Fut>(f: F) -> Phase
 where
@@ -142,6 +252,9 @@ where
 }
 
 pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx: &mut App) {
+    if matches!(target.as_str(), "board" | "inbox" | "chat") {
+        return run_nav(view, window, target, cx);
+    }
     cx.spawn(async move |cx| {
         let ex = cx.background_executor().clone();
         let timer = |ms: u64| ex.timer(Duration::from_millis(ms));

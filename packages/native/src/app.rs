@@ -630,7 +630,8 @@ impl Render for CodibyApp {
                 crate::browser::reclaim_keyboard(_window);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
-            // Outer spatial shell with diagonal gradient + dual ambient corner glows.
+            // Outer spatial shell with diagonal gradient + bounded ambient corner glows
+            // (scoped to the sidebar/corner regions so they don't overdraw behind the opaque card).
             .bg(linear_gradient(
                 155.,
                 linear_color_stop(space_pal.shell_bg_1, 0.),
@@ -641,21 +642,27 @@ impl Render for CodibyApp {
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .top_0()
+                    .left_0()
+                    .w(px(460.))
+                    .h(px(460.))
                     .bg(linear_gradient(
                         135.,
                         linear_color_stop(space_pal.shell_glow_1, 0.),
-                        linear_color_stop(clear_1, 0.48),
+                        linear_color_stop(clear_1, 0.9),
                     )),
             )
             .child(
                 div()
                     .absolute()
-                    .inset_0()
+                    .bottom_0()
+                    .left_0()
+                    .w(px(420.))
+                    .h(px(420.))
                     .bg(linear_gradient(
                         35.,
                         linear_color_stop(space_pal.shell_glow_2, 0.),
-                        linear_color_stop(clear_2, 0.42),
+                        linear_color_stop(clear_2, 0.9),
                     )),
             )
             .child(

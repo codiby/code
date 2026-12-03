@@ -4,7 +4,9 @@
 //! the selected row — a live session with its composer, a Slack conversation
 //! with a reply box, or a pull request — and the hand-off to an agent.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
@@ -262,6 +264,35 @@ pub(crate) struct SlackThread {
     msgs: Option<Result<Vec<SlackMsg>, String>>,
 }
 
+#[derive(Clone)]
+enum InboxListEntry {
+    Empty(String),
+    Header { bucket: Bucket, label: &'static str, count: usize, shut: bool },
+    Row { row: Row, selected: bool },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InlineRow {
+    Top,
+    Older(usize),
+    Msg(usize),
+    Thinking,
+    Partial,
+    Loading,
+    Bottom,
+}
+
+#[derive(Default)]
+struct InlineThreadCache {
+    session: String,
+    built: Option<(u64, usize, usize, bool, usize)>,
+    body: Vec<InlineRow>,
+    body_keys: Vec<u64>,
+    rows: Vec<InlineRow>,
+    keys: Vec<u64>,
+    env: crate::markdown::ThreadEnv,
+}
+
 pub(crate) struct InboxState {
     pub items: Vec<InboxItem>,
     pub tab: Tab,
@@ -281,7 +312,12 @@ pub(crate) struct InboxState {
     /// How many of the inline session's latest messages are drawn.
     pub visible_messages: usize,
     last_selected: Option<String>,
-    pub detail_scroll: ScrollHandle,
+    rows_list: ListState,
+    rows_entries: RefCell<Vec<InboxListEntry>>,
+    rows_keys: RefCell<Vec<u64>>,
+    rows_now: Cell<f64>,
+    inline_list: ListState,
+    inline_cache: RefCell<InlineThreadCache>,
 }
 
 impl InboxState {
@@ -292,6 +328,8 @@ impl InboxState {
                 this.inbox_send_reply(window, cx);
             }
         });
+        let inline_list = ListState::new(0, ListAlignment::Top, px(600.));
+        inline_list.set_follow_mode(FollowMode::Tail);
         let state = Self {
             items: Vec::new(),
             tab: Tab::All,
@@ -307,7 +345,12 @@ impl InboxState {
             inline_session: None,
             visible_messages: 200,
             last_selected: None,
-            detail_scroll: ScrollHandle::new(),
+            rows_list: ListState::new(0, ListAlignment::Top, px(240.)),
+            rows_entries: RefCell::new(Vec::new()),
+            rows_keys: RefCell::new(Vec::new()),
+            rows_now: Cell::new(0.),
+            inline_list,
+            inline_cache: RefCell::new(InlineThreadCache::default()),
         };
         (state, sub)
     }
@@ -629,9 +672,7 @@ impl CodibyApp {
             .filter(|s| !handled.contains(&s.id))
             .filter(|s| a.permission.contains(&s.id) || self.is_streaming(&s.id) || a.interrupted.contains(&s.id) || a.awaiting.contains(&s.id))
             .count();
-        let n = open.len() + sessions;
-        debug_assert_eq!(n, self.inbox_rows().len());
-        n
+        open.len() + sessions
     }
 
     /// Keeps a selection while there is something to select, marks a stored
@@ -675,7 +716,7 @@ impl CodibyApp {
             }
             if let Some(id) = &want {
                 self.client_for(id).subscribe(id);
-                self.inbox.detail_scroll.scroll_to_bottom();
+                self.inbox.inline_list.set_follow_mode(FollowMode::Tail);
             }
             self.inbox.inline_session = want;
         }
@@ -995,16 +1036,6 @@ fn tag(label: &'static str, tone: Tone) -> Div {
         .child(label)
 }
 
-fn ring() -> Vec<BoxShadow> {
-    vec![BoxShadow {
-        color: theme::surface().into(),
-        offset: point(px(0.), px(0.)),
-        blur_radius: px(0.),
-        spread_radius: px(2.),
-        inset: false,
-    }]
-}
-
 impl CodibyApp {
     fn source_tile(&self, row: &Row) -> Div {
         let k = row.source.color();
@@ -1033,33 +1064,43 @@ impl CodibyApp {
             tile = tile.child(
                 div()
                     .absolute()
-                    .right(px(-3.))
-                    .bottom(px(-3.))
-                    .size(px(16.))
+                    .right(px(-5.))
+                    .bottom(px(-5.))
+                    .size(px(20.))
                     .rounded_full()
                     .bg(bg)
-                    .shadow(ring())
+                    .border_2()
+                    .border_color(theme::surface())
                     .flex()
                     .items_center()
                     .justify_center()
                     .child(icon(g, 10., gpui_kit::white())),
             );
         } else if let Some(url) = row.item.as_ref().and_then(|i| i.context.get("avatar")).and_then(Value::as_str) {
-            let who = div().absolute().right(px(-4.)).bottom(px(-4.)).size(px(18.)).rounded(px(6.)).shadow(ring()).overflow_hidden();
+            let who = div()
+                .absolute()
+                .right(px(-6.))
+                .bottom(px(-6.))
+                .size(px(22.))
+                .rounded(px(7.))
+                .border_2()
+                .border_color(theme::surface())
+                .overflow_hidden();
             tile = tile.child(match self.avatar(url) {
-                Some(imgdata) => who.child(img(imgdata).size(px(18.)).rounded(px(6.)).object_fit(ObjectFit::Cover)),
+                Some(imgdata) => who.child(img(imgdata).size(px(18.)).rounded(px(5.)).object_fit(ObjectFit::Cover)),
                 None => who.bg(theme::surface_light()),
             });
         } else if let Some(p) = &row.person {
             tile = tile.child(
                 div()
                     .absolute()
-                    .right(px(-4.))
-                    .bottom(px(-4.))
-                    .size(px(18.))
-                    .rounded(px(6.))
+                    .right(px(-6.))
+                    .bottom(px(-6.))
+                    .size(px(22.))
+                    .rounded(px(7.))
                     .bg(person_color(&row.title))
-                    .shadow(ring())
+                    .border_2()
+                    .border_color(theme::surface())
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1078,6 +1119,9 @@ impl CodibyApp {
         div()
             .id(SharedString::from(format!("ib-row-{}", row.id)))
             .relative()
+            .w_full()
+            .min_w_0()
+            .overflow_hidden()
             .flex()
             .gap(px(12.))
             .px(px(20.))
@@ -1252,56 +1296,55 @@ impl CodibyApp {
             );
         }
 
-        // Rows.
-        let mut list = div().id("ib-rows").flex_1().min_h_0().overflow_y_scroll();
+        // Virtualized left list: only visible rows are constructed, laid out, and painted.
+        self.inbox.rows_now.set(now);
+        let mut flat: Vec<InboxListEntry> = Vec::new();
+        let mut keys: Vec<u64> = Vec::new();
         if visible.is_empty() {
             let suffix = TABS.iter().find(|(t, _)| *t == tab && tab != Tab::All).map(|(_, l)| format!(" in {l}")).unwrap_or_default();
-            list = list.child(
-                div().py(px(40.)).px(px(20.)).flex().justify_center().text_color(theme::ib_mute()).child(format!("Nothing waiting on you{suffix}.")),
-            );
-        }
-        for (b, label) in BUCKETS {
-            let in_bucket: Vec<&&Row> = visible.iter().filter(|r| r.bucket == b).collect();
-            if in_bucket.is_empty() {
-                continue;
-            }
-            let shut = self.inbox.collapsed.contains(&b);
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("ib-grp-{label}")))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(5.))
-                    .pt(px(12.))
-                    .pr(px(20.))
-                    .pb(px(6.))
-                    .pl(px(14.))
-                    .text_size(px(11.5))
-                    .text_color(theme::ib_mute())
-                    .hover(|s| s.text_color(theme::zinc_400()))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.inbox.collapsed.remove(&b) {
-                            this.inbox.collapsed.insert(b);
-                        }
-                        cx.notify();
-                    }))
-                    .child(
-                        div()
-                            .opacity(0.7)
-                            .child(icon(if shut { IconName::ChevronRight } else { IconName::ChevronDown }, 12., theme::ib_mute())),
-                    )
-                    .child(label)
-                    .child(div().opacity(0.6).child(in_bucket.len().to_string())),
-            );
-            if !shut {
-                for r in in_bucket {
-                    let sel = current.is_some_and(|c| c.id == r.id);
-                    list = list.child(self.render_inbox_row(r, sel, now, cx));
+            let msg = format!("Nothing waiting on you{suffix}.");
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (0u8, &msg).hash(&mut h);
+            keys.push(h.finish());
+            flat.push(InboxListEntry::Empty(msg));
+        } else {
+            for (b, label) in BUCKETS {
+                let in_bucket: Vec<&&Row> = visible.iter().filter(|r| r.bucket == b).collect();
+                if in_bucket.is_empty() {
+                    continue;
+                }
+                let shut = self.inbox.collapsed.contains(&b);
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                (1u8, label, in_bucket.len(), shut).hash(&mut h);
+                keys.push(h.finish());
+                flat.push(InboxListEntry::Header { bucket: b, label, count: in_bucket.len(), shut });
+                if !shut {
+                    for r in in_bucket {
+                        let sel = current.is_some_and(|c| c.id == r.id);
+                        let mut h = std::collections::hash_map::DefaultHasher::new();
+                        (2u8, &r.id, &r.title, &r.body, r.unread, sel, r.tag.map(|(l, _)| l), r.at.to_bits()).hash(&mut h);
+                        keys.push(h.finish());
+                        flat.push(InboxListEntry::Row { row: (*r).clone(), selected: sel });
+                    }
                 }
             }
         }
+        {
+            let mut old = self.inbox.rows_keys.borrow_mut();
+            if *old != keys {
+                let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+                let max_suffix = old.len().min(keys.len()) - prefix;
+                let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+                self.inbox.rows_list.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+                *old = keys;
+            }
+            *self.inbox.rows_entries.borrow_mut() = flat;
+        }
+        let rows_list = div()
+            .id("ib-rows")
+            .flex_1()
+            .min_h_0()
+            .child(list(self.inbox.rows_list.clone(), cx.processor(|this, ix, _, cx| this.render_inbox_list_entry(ix, cx))).size_full());
 
         let detail = match current {
             Some(row) => self.render_inbox_detail(row, now, window, cx).into_any_element(),
@@ -1326,9 +1369,57 @@ impl CodibyApp {
                     .border_color(theme::border())
                     .child(head)
                     .child(tabs)
-                    .child(list),
+                    .child(rows_list),
             )
             .child(div().flex_1().flex_basis(px(0.)).min_w_0().h_full().flex().flex_col().child(detail))
+    }
+
+    fn render_inbox_list_entry(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let entry = self.inbox.rows_entries.borrow().get(ix).cloned();
+        let Some(entry) = entry else { return div().into_any_element() };
+        match entry {
+            InboxListEntry::Empty(msg) => div()
+                .w_full()
+                .py(px(40.))
+                .px(px(20.))
+                .flex()
+                .justify_center()
+                .text_color(theme::ib_mute())
+                .child(msg)
+                .into_any_element(),
+            InboxListEntry::Header { bucket: b, label, count, shut } => div()
+                .id(SharedString::from(format!("ib-grp-{label}")))
+                .w_full()
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .pt(px(12.))
+                .pr(px(20.))
+                .pb(px(6.))
+                .pl(px(14.))
+                .text_size(px(11.5))
+                .text_color(theme::ib_mute())
+                .hover(|s| s.text_color(theme::zinc_400()))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if !this.inbox.collapsed.remove(&b) {
+                        this.inbox.collapsed.insert(b);
+                    }
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .opacity(0.7)
+                        .child(icon(if shut { IconName::ChevronRight } else { IconName::ChevronDown }, 12., theme::ib_mute())),
+                )
+                .child(label)
+                .child(div().opacity(0.6).child(count.to_string()))
+                .into_any_element(),
+            InboxListEntry::Row { row, selected } => {
+                let now = self.inbox.rows_now.get();
+                self.render_inbox_row(&row, selected, now, cx).into_any_element()
+            }
+        }
     }
 
     fn render_inbox_detail(&self, row: &Row, now: f64, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1402,57 +1493,151 @@ impl CodibyApp {
         div().size_full().flex().flex_col().child(header).child(body)
     }
 
-    /// `InlineSession`: the session's thread, live, and its composer.
-    fn render_inline_session(&self, row: &Row, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let sid = row.session_id.clone().unwrap_or_default();
-        let chat = self.chats.get(&sid);
-        let mut thread = div().w_full().max_w(px(864.)).mx_auto().px(px(16.)).py(px(16.)).flex().flex_col().gap(px(4.));
-        match chat {
-            Some(c) if c.loaded => {
-                let msgs: Vec<_> = c.messages.iter().filter(|m| m.parent_tool_use_id.is_none()).collect();
-                let hidden = msgs.len().saturating_sub(self.inbox.visible_messages);
+    fn sync_inline_thread(&self, sid: &str, cx: &mut Context<Self>) {
+        let chat = self.chats.get(sid).filter(|c| c.loaded);
+        let vis = self.inbox.visible_messages;
+        let built = chat.map(|c| (c.rev, c.messages.len(), c.messages.as_ptr() as usize, c.loaded, vis));
+        let mut t = self.inbox.inline_cache.borrow_mut();
+        let switched = t.session != sid;
+        if switched || t.built != built {
+            t.env = match chat {
+                Some(c) => crate::markdown::ThreadEnv::new(&c.messages, Some(self.markdown_actions(sid, cx))),
+                None => crate::markdown::ThreadEnv::default(),
+            };
+            t.body.clear();
+            t.body_keys.clear();
+            if let Some(c) = chat {
+                let main_indices: Vec<usize> = c
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.parent_tool_use_id.is_none() && !m.is_tool_result && !t.env.hidden.contains(&m.id))
+                    .map(|(i, _)| i)
+                    .collect();
+                let hidden = main_indices.len().saturating_sub(vis);
                 if hidden > 0 {
-                    thread = thread.child(
-                        div()
-                            .id("ib-older")
-                            .w_full()
-                            .py(px(8.))
-                            .flex()
-                            .justify_center()
-                            .text_size(px(12.))
-                            .text_color(theme::zinc_500())
-                            .hover(|s| s.text_color(theme::zinc_300()))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.inbox.visible_messages += 200;
-                                cx.notify();
-                            }))
-                            .child(format!("Show {} older messages ({hidden} hidden)", hidden.min(200))),
-                    );
+                    t.body.push(InlineRow::Older(hidden));
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (1u8, hidden).hash(&mut h);
+                    t.body_keys.push(h.finish());
                 }
-                let env = crate::markdown::ThreadEnv::new(&c.messages, Some(self.markdown_actions(&sid, cx)));
-                for m in &msgs[hidden..] {
-                    if let Some(el) = render_message(m, &c.messages, &env, window, cx) {
-                        thread = thread.child(el);
-                    }
+                for &i in &main_indices[hidden..] {
+                    let m = &c.messages[i];
+                    let res = t.env.result_of(&m.id, &c.messages);
+                    let mut h = std::collections::hash_map::DefaultHasher::new();
+                    (2u8, &m.id, m.images.len(), m.is_error, res.map(|r| &r.id)).hash(&mut h);
+                    t.body.push(InlineRow::Msg(i));
+                    t.body_keys.push(h.finish());
                 }
+            }
+            t.built = built;
+        }
+        let mut rows = vec![InlineRow::Top];
+        rows.extend_from_slice(&t.body);
+        match chat {
+            Some(c) => {
                 if !c.partial_thinking.is_empty() {
-                    thread = thread.child(thought_row(&c.partial_thinking));
+                    rows.push(InlineRow::Thinking);
                 }
                 if !c.partial_text.is_empty() {
-                    thread = thread.child(assistant_text(&c.partial_text, env.streaming_ctx("ib-partial"), window, cx));
+                    rows.push(InlineRow::Partial);
                 }
             }
-            _ => {
-                thread = thread.child(div().py(px(40.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child("Loading…"));
+            None => rows.push(InlineRow::Loading),
+        }
+        rows.push(InlineRow::Bottom);
+
+        let mut keys = Vec::with_capacity(rows.len());
+        keys.push(u64::MAX);
+        keys.extend_from_slice(&t.body_keys);
+        for r in &rows[1 + t.body.len()..] {
+            keys.push(match r {
+                InlineRow::Thinking => u64::MAX - 1,
+                InlineRow::Partial => u64::MAX - 2,
+                InlineRow::Loading => u64::MAX - 3,
+                InlineRow::Bottom => u64::MAX - 4,
+                _ => u64::MAX - 5,
+            });
+        }
+
+        if switched {
+            t.session = sid.to_owned();
+            self.inbox.inline_list.reset(rows.len());
+            self.inbox.inline_list.set_follow_mode(FollowMode::Tail);
+        } else if keys != t.keys {
+            let old = &t.keys;
+            let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
+            let max_suffix = old.len().min(keys.len()) - prefix;
+            let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+            self.inbox.inline_list.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+        }
+        t.rows = rows;
+        t.keys = keys;
+    }
+
+    fn render_inline_row(&self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let (row, sid, env) = {
+            let t = self.inbox.inline_cache.borrow();
+            (t.rows.get(ix).copied(), t.session.clone(), t.env.clone())
+        };
+        let Some(row) = row else { return div().into_any_element() };
+        let col = div().w_full().min_w_0().max_w(px(864.)).px(px(16.));
+        let center = |inner: Div| div().w_full().flex().justify_center().child(inner);
+        match row {
+            InlineRow::Top | InlineRow::Bottom => div().w_full().h(px(14.)).into_any_element(),
+            InlineRow::Loading => center(
+                col.child(div().py(px(40.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child("Loading…")),
+            )
+            .into_any_element(),
+            InlineRow::Older(hidden) => center(
+                col.child(
+                    div()
+                        .id("ib-older")
+                        .w_full()
+                        .py(px(8.))
+                        .flex()
+                        .justify_center()
+                        .text_size(px(12.))
+                        .text_color(theme::zinc_500())
+                        .hover(|s| s.text_color(theme::zinc_300()))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.inbox.visible_messages += 200;
+                            cx.notify();
+                        }))
+                        .child(format!("Show {} older messages ({hidden} hidden)", hidden.min(200))),
+                ),
+            )
+            .into_any_element(),
+            InlineRow::Msg(i) => {
+                let Some(c) = self.chats.get(&sid) else { return div().into_any_element() };
+                match c.messages.get(i).and_then(|m| render_message(m, &c.messages, &env, window, cx)) {
+                    Some(el) => center(col.pt(px(4.)).child(el)).into_any_element(),
+                    None => div().into_any_element(),
+                }
+            }
+            InlineRow::Thinking => {
+                let Some(c) = self.chats.get(&sid) else { return div().into_any_element() };
+                center(col.pt(px(4.)).child(thought_row(&c.partial_thinking))).into_any_element()
+            }
+            InlineRow::Partial => {
+                let Some(c) = self.chats.get(&sid) else { return div().into_any_element() };
+                center(col.pt(px(4.)).child(assistant_text(&c.partial_text, env.streaming_ctx("ib-partial"), window, cx))).into_any_element()
             }
         }
+    }
+
+    /// `InlineSession`: the session's thread, live, and its composer.
+    fn render_inline_session(&self, row: &Row, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let sid = row.session_id.clone().unwrap_or_default();
+        self.sync_inline_thread(&sid, cx);
+        let thread = list(self.inbox.inline_list.clone(), cx.processor(|this, ix, window, cx| this.render_inline_row(ix, window, cx))).size_full();
         div()
             .flex_1()
             .min_h_0()
             .flex()
             .flex_col()
-            .child(div().id("ib-session-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.inbox.detail_scroll).child(thread))
+            .child(div().id("ib-session-scroll").flex_1().min_h_0().child(thread))
             .child(div().flex_none().px(px(16.)).pb(px(14.)).child(self.render_composer(true, cx)))
     }
 
