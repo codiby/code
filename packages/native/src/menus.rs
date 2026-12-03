@@ -53,6 +53,7 @@ pub(crate) struct Draft {
     pub provider: Option<String>,
     /// Main repository when `cwd` is a worktree made or picked here: the
     /// session files under it (`group_cwd`).
+    #[allow(dead_code)]
     pub worktree_origin: Option<String>,
 }
 

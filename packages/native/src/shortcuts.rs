@@ -637,6 +637,7 @@ impl CodibyApp {
             "model": old.model,
             "permissionMode": if old.permission_mode.is_empty() { "default" } else { &old.permission_mode },
             "provider": if old.provider.is_empty() { "claude" } else { &old.provider },
+            "ungrouped": true,
         });
         cx.spawn(async move |this, cx| {
             let created = cx.background_executor().spawn(async move {

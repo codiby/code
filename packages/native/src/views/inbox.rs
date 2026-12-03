@@ -912,7 +912,7 @@ impl CodibyApp {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    api::send_json(port, "POST", "/sessions", &json!({"cwd": cwd, "provider": "claude", "permissionMode": "default"}))
+                    api::send_json(port, "POST", "/sessions", &json!({"cwd": cwd, "provider": "claude", "permissionMode": "default", "ungrouped": true}))
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

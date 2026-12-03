@@ -283,7 +283,7 @@ impl CodibyApp {
             // Always explicit: an unset mode would fall back to the host default.
             "permissionMode": self.current_mode(),
             "provider": self.draft_provider(),
-            "group_cwd": self.draft.worktree_origin,
+            "ungrouped": true,
         });
         // A remote session is created on the remote's own bridge, through its
         // tunnel; port 0 (tunnel down) fails, never local.
@@ -507,7 +507,7 @@ impl CodibyApp {
             Route::New { host, cwd, title } => {
                 let host = Some(host).filter(|h| !h.is_empty());
                 let port = self.host_port(host.as_deref());
-                let body = json!({"cwd": cwd, "name": title, "provider": if provider.is_empty() { None } else { Some(provider) }});
+                let body = json!({"cwd": cwd, "name": title, "provider": if provider.is_empty() { None } else { Some(provider) }, "ungrouped": true});
                 (host, port, Box::new(move |port| Ok(api::create_session(port, &body)?["id"].as_str().unwrap_or_default().to_owned())))
             }
             Route::Here { .. } => unreachable!(),
