@@ -42,6 +42,11 @@ pub(crate) struct SpacePalette {
     pub accent_soft: Rgba,
     pub accent_border: Rgba,
     pub shell_bg: Rgba,
+    /// Diagonal gradient stops + dual ambient corner glows matching the mockup.
+    pub shell_bg_1: Rgba,
+    pub shell_bg_2: Rgba,
+    pub shell_glow_1: Rgba,
+    pub shell_glow_2: Rgba,
     pub shell_border: Rgba,
     pub tile_bg: Rgba,
     pub tile_hover: Rgba,
@@ -105,28 +110,32 @@ pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
         .unwrap_or(0x8b7cf6);
     let accent = gpui_kit::rgb(accent_hex);
 
-    let (shell_hex, is_tinted) = match (norm, light) {
-        (Some("violet"), false) => (0x171329, true),
-        (Some("emerald"), false) => (0x0d1e1a, true),
-        (Some("amber"), false) => (0x20180e, true),
-        (Some("rose"), false) => (0x22121a, true),
-        (Some("sky"), false) => (0x0e1a28, true),
-        (Some("red"), false) => (0x211214, true),
-        (Some("slate"), false) => (0x14161d, true),
-        (Some("violet"), true) => (0xe4def7, true),
-        (Some("emerald"), true) => (0xd7eee6, true),
-        (Some("amber"), true) => (0xf4e8d6, true),
-        (Some("rose"), true) => (0xf5dfe7, true),
-        (Some("sky"), true) => (0xd9eaf8, true),
-        (Some("red"), true) => (0xf5e0e0, true),
-        (Some("slate"), true) => (0xe3e6ef, true),
-        (None, false) => (0x0f1012, false),
-        (None, true) => (0xe9e8ee, false),
-        (_, false) => (0x0f1012, false),
-        (_, true) => (0xe9e8ee, false),
+    let (bg1, bg2, glow1_hex, glow1_a, glow2_hex, glow2_a, is_tinted) = match (norm, light) {
+        (Some("violet"), false) => (0x1e1638, 0x0e0f17, 0x8b7cf6, 0.34, 0x38bdf8, 0.12, true),
+        (Some("emerald"), false) => (0x0d2821, 0x0c1314, 0x10b981, 0.30, 0x38bdf8, 0.11, true),
+        (Some("amber"), false) => (0x2c1e10, 0x131110, 0xf59e0b, 0.28, 0xfb7185, 0.11, true),
+        (Some("rose"), false) => (0x2e1420, 0x131015, 0xf43f5e, 0.28, 0xa855f7, 0.12, true),
+        (Some("sky"), false) => (0x0f253a, 0x0d1218, 0x0ea5e9, 0.32, 0x6366f1, 0.14, true),
+        (Some("red"), false) => (0x2e1416, 0x131012, 0xf87171, 0.28, 0xf59e0b, 0.10, true),
+        (Some("slate"), false) => (0x1d2029, 0x0f1015, 0x94a3b8, 0.22, 0x64748b, 0.09, true),
+        (Some("violet"), true) => (0xe0daf8, 0xedeaf6, 0x7c5cff, 0.24, 0xffffff, 0.45, true),
+        (Some("emerald"), true) => (0xd0efe4, 0xe8f2ee, 0x10b981, 0.22, 0xffffff, 0.45, true),
+        (Some("amber"), true) => (0xf7e6cb, 0xf3ede3, 0xf59e0b, 0.24, 0xffffff, 0.45, true),
+        (Some("rose"), true) => (0xf8d8e2, 0xf3e8ec, 0xf43f5e, 0.22, 0xffffff, 0.45, true),
+        (Some("sky"), true) => (0xd1e9fa, 0xe7eff6, 0x0ea5e9, 0.24, 0xffffff, 0.45, true),
+        (Some("red"), true) => (0xf8dada, 0xf3e8e8, 0xf87171, 0.22, 0xffffff, 0.45, true),
+        (Some("slate"), true) => (0xdfe2ec, 0xeceef3, 0x64748b, 0.20, 0xffffff, 0.45, true),
+        (None, false) => (0x14151b, 0x0d0e12, 0x8b7cf6, 0.10, 0x38bdf8, 0.05, false),
+        (None, true) => (0xe5e4ec, 0xeeedf2, 0x7c5cff, 0.08, 0xffffff, 0.40, false),
+        (_, false) => (0x14151b, 0x0d0e12, 0x8b7cf6, 0.10, 0x38bdf8, 0.05, false),
+        (_, true) => (0xe5e4ec, 0xeeedf2, 0x7c5cff, 0.08, 0xffffff, 0.40, false),
     };
 
-    let shell_bg = gpui_kit::rgb(shell_hex);
+    let shell_bg_1 = gpui_kit::rgb(bg1);
+    let shell_bg_2 = gpui_kit::rgb(bg2);
+    let shell_bg = shell_bg_1;
+    let shell_glow_1 = theme::alpha(gpui_kit::rgb(glow1_hex), glow1_a);
+    let shell_glow_2 = theme::alpha(gpui_kit::rgb(glow2_hex), glow2_a);
     let (tile_bg, tile_hover, row_hover, row_active, divider, shell_border) = if light {
         (
             gpui_kit::rgba(0xffffff8c),
@@ -153,6 +162,10 @@ pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
         accent_soft: theme::alpha(accent, if light { 0.14 } else { 0.17 }),
         accent_border: theme::alpha(accent, if light { 0.34 } else { 0.36 }),
         shell_bg,
+        shell_bg_1,
+        shell_bg_2,
+        shell_glow_1,
+        shell_glow_2,
         shell_border,
         tile_bg,
         tile_hover,
@@ -568,7 +581,7 @@ impl CodibyApp {
             .id("space-tint-popover")
             .occlude()
             .absolute()
-            .top(px(154.))
+            .top(px(168.))
             .left(px(12.))
             .w(px(236.))
             .p(px(12.))
@@ -592,8 +605,7 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(format!("{} tint", sec.name)))
-                    .child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child("Arc frame")),
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(format!("{} tint", sec.name))),
             )
             .child(swatches)
             .child(

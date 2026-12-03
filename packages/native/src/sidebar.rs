@@ -277,7 +277,6 @@ impl CodibyApp {
             .flex()
             .flex_col()
             .gap(px(9.))
-            .bg(pal.shell_bg)
             .opacity(openness)
             .child(sidebar_top)
             .child(cmd_pill)

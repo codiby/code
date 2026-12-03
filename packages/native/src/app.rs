@@ -77,6 +77,9 @@ pub struct CodibyApp {
     pub(crate) composer_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
     pub(crate) quotes: crate::quote_ui::Quotes,
+    /// Root focus handle so window-wide shortcuts (⌘B, ⌘K, ⌃1–9) always work
+    /// even when neither the composer nor thread holds focus.
+    pub(crate) root_focus: FocusHandle,
     /// Focused by a press in the thread, so keys reach the thread (the
     /// selection bar's R / C) instead of the composer.
     pub(crate) thread_focus: FocusHandle,
@@ -214,6 +217,7 @@ impl CodibyApp {
             spaces: Default::default(),
             composer_bounds: Default::default(),
             quotes: Default::default(),
+            root_focus: cx.focus_handle(),
             thread_focus: cx.focus_handle(),
             esc_armed: None,
             history: None,
@@ -222,6 +226,7 @@ impl CodibyApp {
         };
         app.load_spaces_state();
         crate::layout::sync_traffic_lights(window, app.layout.sidebar_anim);
+        window.focus(&app.root_focus, cx);
         app
     }
 
@@ -570,19 +575,30 @@ impl Render for CodibyApp {
             });
             window.request_animation_frame();
         }
+        // Keep root in the focus chain whenever no inner control has focus so
+        // ⌘B, ⌘K, and ⌃1–9 always reach the window handlers.
+        if window.focused(cx).is_none() {
+            window.focus(&self.root_focus, cx);
+        }
         let space_pal = self.active_space_palette();
         theme::set_space_accent(space_pal.is_tinted.then_some(space_pal.accent_hex));
         let left_pad = (1. - sidebar_open) * 8.;
+        let clear_1 = theme::alpha(space_pal.shell_glow_1, 0.);
+        let clear_2 = theme::alpha(space_pal.shell_glow_2, 0.);
         let root = self.shortcut_handlers(div(), cx);
         root
             .size_full()
             .relative()
+            .track_focus(&self.root_focus)
+            .capture_action(cx.listener(|this, _: &crate::palette::ToggleSidebar, _, cx| {
+                cx.stop_propagation();
+                this.toggle_sidebar(cx);
+            }))
             .on_action(cx.listener(|this, _: &crate::palette::TogglePalette, window, cx| {
                 this.close_space_popovers();
                 this.toggle_palette(window, cx);
                 cx.notify();
             }))
-            .on_action(cx.listener(|this, _: &crate::palette::ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &crate::quote_ui::ReplyToSelection, window, cx| this.reply_to_selection(window, cx)))
             .on_action(cx.listener(|this, _: &crate::quote_ui::CommentOnSelection, window, cx| this.comment_on_selection(window, cx)))
             .on_action(cx.listener(|this, _: &crate::quote_ui::CopySelection, window, cx| this.copy_selection(window, cx)))
@@ -599,19 +615,47 @@ impl Render for CodibyApp {
                 crate::browser::reclaim_keyboard(_window);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
-            // Outer Arc spatial shell: no outer top titlebar or bottom statusbar —
-            // full-height sidebar on the left (animated to 0px on collapse), floating rounded workspace card on the right.
-            .flex()
-            .flex_row()
-            .pt(px(8.))
-            .pr(px(8.))
-            .pb(px(8.))
-            .pl(px(left_pad))
-            .bg(space_pal.shell_bg)
+            // Outer spatial shell with diagonal gradient + dual ambient corner glows.
+            .bg(linear_gradient(
+                155.,
+                linear_color_stop(space_pal.shell_bg_1, 0.),
+                linear_color_stop(space_pal.shell_bg_2, 1.),
+            ))
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
-            .when(sidebar_open > 0.005, |d| d.child(self.render_sidebar(cx)))
-            .child(self.render_workspace(window, cx))
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(linear_gradient(
+                        135.,
+                        linear_color_stop(space_pal.shell_glow_1, 0.),
+                        linear_color_stop(clear_1, 0.48),
+                    )),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .inset_0()
+                    .bg(linear_gradient(
+                        35.,
+                        linear_color_stop(space_pal.shell_glow_2, 0.),
+                        linear_color_stop(clear_2, 0.42),
+                    )),
+            )
+            .child(
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .pt(px(8.))
+                    .pr(px(8.))
+                    .pb(px(8.))
+                    .pl(px(left_pad))
+                    .when(sidebar_open > 0.005, |d| d.child(self.render_sidebar(cx)))
+                    .child(self.render_workspace(window, cx)),
+            )
             .children(palette)
             .children(overlays)
             .children(space_overlays)
