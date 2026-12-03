@@ -205,7 +205,7 @@ mod snapshot {
             if std::env::var("CODIBY_SNAPSHOT_COLLAPSED").is_ok() {
                 let _ = cx.update(|cx| {
                     view.update(cx, |v, cx| {
-                        v.layout.sidebar_collapsed = true;
+                        v.layout.set_sidebar_collapsed_immediate(true);
                         cx.notify();
                     })
                 });

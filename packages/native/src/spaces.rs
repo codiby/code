@@ -695,7 +695,7 @@ impl CodibyApp {
             );
         }
 
-        let left_x = if self.layout.sidebar_collapsed { 112. } else { self.layout.sidebar_w + 14. };
+        let left_x = if self.layout.sidebar_collapsed { 44. } else { self.layout.sidebar_w + 14. };
         let panel = div()
             .id("space-switcher-popover")
             .occlude()

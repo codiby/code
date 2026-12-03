@@ -22,7 +22,8 @@ impl CodibyApp {
 
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.active_space_palette();
-        if self.layout.sidebar_collapsed {
+        let openness = self.layout.sidebar_anim;
+        if openness <= 0.005 {
             return div().into_any_element();
         }
         let now = now_ms();
@@ -268,7 +269,7 @@ impl CodibyApp {
         // 4. Bottom Arc Space Switcher Rail + Compact Footer.
         let footer = self.render_space_footer(&pal, cx);
 
-        div()
+        let inner = div()
             .relative()
             .w(px(self.layout.sidebar_w))
             .h_full()
@@ -277,6 +278,7 @@ impl CodibyApp {
             .flex_col()
             .gap(px(9.))
             .bg(pal.shell_bg)
+            .opacity(openness)
             .child(sidebar_top)
             .child(cmd_pill)
             .child(favorites)
@@ -284,7 +286,16 @@ impl CodibyApp {
             .child(tree_scroll)
             .child(footer)
             // Last, so it sits over the tree's scrollbar.
-            .child(self.sidebar_handle(cx))
+            .child(self.sidebar_handle(cx));
+
+        // Clip outer width smoothly during collapse/expand while keeping inner
+        // width fixed so labels never wrap mid-animation.
+        div()
+            .w(px(self.layout.sidebar_w * openness))
+            .h_full()
+            .flex_none()
+            .overflow_hidden()
+            .child(inner)
             .into_any_element()
     }
 

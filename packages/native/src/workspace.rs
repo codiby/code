@@ -88,8 +88,6 @@ impl CodibyApp {
             .w_full()
             .flex_none()
             .px(px(12.))
-            // Clear macOS traffic lights when the sidebar is collapsed to 0px.
-            .when(self.layout.sidebar_collapsed, |d| d.pl(px(76.)))
             .border_b_1()
             .border_color(theme::border())
             .bg(theme::surface())

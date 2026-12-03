@@ -221,6 +221,7 @@ impl CodibyApp {
             _subs: vec![sub, inbox_sub],
         };
         app.load_spaces_state();
+        crate::layout::sync_traffic_lights(window, app.layout.sidebar_anim);
         app
     }
 
@@ -559,8 +560,19 @@ impl Render for CodibyApp {
                 || viewer.is_some(),
         );
         self.sync_right_panel(window, cx);
+        let animating_sidebar = self.layout.tick_sidebar_anim();
+        let sidebar_open = self.layout.sidebar_anim;
+        crate::layout::sync_traffic_lights(window, sidebar_open);
+        if animating_sidebar {
+            let entity = cx.entity().downgrade();
+            window.on_next_frame(move |_window, cx| {
+                let _ = entity.update(cx, |_, cx| cx.notify());
+            });
+            window.request_animation_frame();
+        }
         let space_pal = self.active_space_palette();
         theme::set_space_accent(space_pal.is_tinted.then_some(space_pal.accent_hex));
+        let left_pad = (1. - sidebar_open) * 8.;
         let root = self.shortcut_handlers(div(), cx);
         root
             .size_full()
@@ -588,15 +600,17 @@ impl Render for CodibyApp {
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
             // Outer Arc spatial shell: no outer top titlebar or bottom statusbar —
-            // full-height sidebar on the left, floating rounded workspace card on the right.
+            // full-height sidebar on the left (animated to 0px on collapse), floating rounded workspace card on the right.
             .flex()
             .flex_row()
-            .p(px(8.))
-            .when(!self.layout.sidebar_collapsed, |d| d.pl_0())
+            .pt(px(8.))
+            .pr(px(8.))
+            .pb(px(8.))
+            .pl(px(left_pad))
             .bg(space_pal.shell_bg)
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
-            .when(!self.layout.sidebar_collapsed, |d| d.child(self.render_sidebar(cx)))
+            .when(sidebar_open > 0.005, |d| d.child(self.render_sidebar(cx)))
             .child(self.render_workspace(window, cx))
             .children(palette)
             .children(overlays)
