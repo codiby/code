@@ -27,6 +27,8 @@ pub(crate) enum Run {
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     Browser(bool),
     ToggleSidebar,
+    SelectSpace(Option<String>),
+    ClearToday,
 }
 
 /// Commands on the active session's terminal.
@@ -54,6 +56,7 @@ pub(crate) struct Palette {
 fn section_glyph(section: &str) -> (IconName, Rgba) {
     match section {
         "Navigation" => (IconName::Compass, theme::rgb(0x7c86ff)),
+        "Spaces" => (IconName::Layers, theme::rgb(0xa78bfa)),
         "Sessions" => (IconName::Layers, theme::rgb(0xffb900)),
         "Session" => (IconName::MessageSquare, theme::rgb(0xffb900)),
         "Terminal" => (IconName::SquareTerminal, theme::rgb(0x00d492)),
@@ -98,6 +101,25 @@ impl CodibyApp {
                 run: Run::ToggleSidebar,
             },
         ];
+        if self.spaces.active.is_some() {
+            out.push(Action { label: "Switch to All Spaces".into(), section: "Spaces", run: Run::SelectSpace(None) });
+            if !self.clearable_today_sessions().is_empty() {
+                out.push(Action {
+                    label: "Clear idle Today sessions in this Space".into(),
+                    section: "Spaces",
+                    run: Run::ClearToday,
+                });
+            }
+        }
+        for sec in self.space_sections() {
+            if self.spaces.active.as_deref() != Some(sec.key.as_str()) {
+                out.push(Action {
+                    label: format!("Switch to Space: {}", sec.name),
+                    section: "Spaces",
+                    run: Run::SelectSpace(Some(sec.key.clone())),
+                });
+            }
+        }
         if self.active.is_some() {
             out.push(Action { label: "Interrupt".into(), section: "Session", run: Run::Interrupt });
             for (id, label) in MODES {
@@ -159,12 +181,15 @@ impl CodibyApp {
             // Nav views show over an open chat, which stays selected.
             Run::Nav(v) => self.nav = v,
             Run::NewSession => {
-                if let Some(prev) = self.active.take() {
-                    if !self.keep_subscriptions {
-                        self.client_for(&prev).unsubscribe(&prev);
-                    }
-                }
-                self.nav = NavView::Sessions;
+                self.new_session_in_active_space(cx);
+            }
+            Run::SelectSpace(key) => {
+                self.select_space(key, cx);
+                return;
+            }
+            Run::ClearToday => {
+                self.clear_today_in_active_space(cx);
+                return;
             }
             Run::Open(id) => self.open_session(id, cx),
             Run::Interrupt => {

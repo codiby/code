@@ -34,6 +34,18 @@ actions!(
         ShowToolsCard,
         NextSession,
         PreviousSession,
+        SpaceAll,
+        Space1,
+        Space2,
+        Space3,
+        Space4,
+        Space5,
+        Space6,
+        Space7,
+        Space8,
+        Space9,
+        NextSpace,
+        PrevSpace,
         CyclePermissionMode,
         QueueMessage,
         WrapInlineCode,
@@ -135,6 +147,19 @@ pub(crate) fn bind_keys(cx: &mut App) {
         // The session switcher keys (`ChatApp.tsx`); the real Ctrl, not Cmd.
         KeyBinding::new("ctrl-tab", NextSession, None),
         KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
+        // Arc Spaces / project scope shortcuts (`⌃\`` = All Spaces, `⌃1`–`⌃9` = Space N).
+        KeyBinding::new("ctrl-`", SpaceAll, None),
+        KeyBinding::new("ctrl-1", Space1, None),
+        KeyBinding::new("ctrl-2", Space2, None),
+        KeyBinding::new("ctrl-3", Space3, None),
+        KeyBinding::new("ctrl-4", Space4, None),
+        KeyBinding::new("ctrl-5", Space5, None),
+        KeyBinding::new("ctrl-6", Space6, None),
+        KeyBinding::new("ctrl-7", Space7, None),
+        KeyBinding::new("ctrl-8", Space8, None),
+        KeyBinding::new("ctrl-9", Space9, None),
+        KeyBinding::new("ctrl-cmd-right", NextSpace, None),
+        KeyBinding::new("ctrl-cmd-left", PrevSpace, None),
         // Composer keys (`ChatComposer.tsx` handleChatKeyDown).
         KeyBinding::new("shift-tab", CyclePermissionMode, Some(IN_COMPOSER)),
         KeyBinding::new("cmd-enter", QueueMessage, Some(IN_COMPOSER)),
@@ -209,6 +234,10 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Next Session", NextSession),
             MenuItem::action("Previous Session", PreviousSession),
+            MenuItem::separator(),
+            MenuItem::action("All Spaces", SpaceAll),
+            MenuItem::action("Next Space", NextSpace),
+            MenuItem::action("Previous Space", PrevSpace),
         ]),
     ]);
 }
@@ -311,6 +340,54 @@ impl CodibyApp {
             }))
             .on_action(cx.listener(|this, _: &NextSession, _, cx| this.step_session(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousSession, _, cx| this.step_session(-1, cx)))
+            .on_action(cx.listener(|this, _: &SpaceAll, _, cx| {
+                fired("SpaceAll");
+                this.select_space_index(0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space1, _, cx| {
+                fired("Space1");
+                this.select_space_index(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space2, _, cx| {
+                fired("Space2");
+                this.select_space_index(2, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space3, _, cx| {
+                fired("Space3");
+                this.select_space_index(3, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space4, _, cx| {
+                fired("Space4");
+                this.select_space_index(4, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space5, _, cx| {
+                fired("Space5");
+                this.select_space_index(5, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space6, _, cx| {
+                fired("Space6");
+                this.select_space_index(6, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space7, _, cx| {
+                fired("Space7");
+                this.select_space_index(7, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space8, _, cx| {
+                fired("Space8");
+                this.select_space_index(8, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space9, _, cx| {
+                fired("Space9");
+                this.select_space_index(9, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextSpace, _, cx| {
+                fired("NextSpace");
+                this.step_space(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevSpace, _, cx| {
+                fired("PrevSpace");
+                this.step_space(-1, cx);
+            }))
             .on_action(cx.listener(|_, _: &Minimize, window, _| {
                 fired("Minimize");
                 window.minimize_window();

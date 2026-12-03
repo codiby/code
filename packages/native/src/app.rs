@@ -71,6 +71,8 @@ pub struct CodibyApp {
     pub(crate) remotes: crate::remotes::Remotes,
     /// Pane sizes and the drag resizing one (`layout.rs`).
     pub(crate) layout: crate::layout::Layout,
+    /// Arc Spaces state (active Space, tints, popovers, Clear undo toast).
+    pub(crate) spaces: crate::spaces::SpacesState,
     /// Where the composer's text field was last laid out (self-tests click it).
     pub(crate) composer_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
@@ -165,7 +167,7 @@ impl CodibyApp {
             }
         });
         let (inbox, inbox_sub) = crate::views::inbox::InboxState::new(window, cx);
-        Self {
+        let mut app = Self {
             client,
             connected: false,
             sessions: Vec::new(),
@@ -209,6 +211,7 @@ impl CodibyApp {
             overlays: Default::default(),
             remotes: Default::default(),
             layout: crate::layout::Layout::load(),
+            spaces: Default::default(),
             composer_bounds: Default::default(),
             quotes: Default::default(),
             thread_focus: cx.focus_handle(),
@@ -216,7 +219,9 @@ impl CodibyApp {
             history: None,
             _tasks: vec![pump, tick, models],
             _subs: vec![sub, inbox_sub],
-        }
+        };
+        app.load_spaces_state();
+        app
     }
 
     pub(crate) fn rebuild_sections(&mut self) {
@@ -332,6 +337,7 @@ impl CodibyApp {
                 self.expanded_groups.insert(g);
             }
         }
+        self.sync_space_for_session(&id);
         self.select_session(id, cx);
     }
 
@@ -539,18 +545,27 @@ impl Render for CodibyApp {
         let selection_bar = self.render_selection_bar(cx);
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
+        let space_overlays = self.render_space_overlays(cx);
         let drag_capture = self.render_drag_capture(cx);
         let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them
         // out of the way of anything drawn over the chat.
         #[cfg(target_os = "macos")]
-        crate::markdown::begin_frame(palette.is_some() || self.open_menu.is_some() || !overlays.is_empty() || viewer.is_some());
+        crate::markdown::begin_frame(
+            palette.is_some()
+                || self.open_menu.is_some()
+                || !overlays.is_empty()
+                || self.space_popover_open()
+                || viewer.is_some(),
+        );
         self.sync_right_panel(window, cx);
+        let space_pal = self.active_space_palette();
         let root = self.shortcut_handlers(div(), cx);
         root
             .size_full()
             .relative()
             .on_action(cx.listener(|this, _: &crate::palette::TogglePalette, window, cx| {
+                this.close_space_popovers();
                 this.toggle_palette(window, cx);
                 cx.notify();
             }))
@@ -573,7 +588,7 @@ impl Render for CodibyApp {
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
             .flex()
             .flex_col()
-            .bg(theme::base())
+            .bg(space_pal.shell_bg)
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
             .child(self.render_titlebar(cx))
@@ -589,6 +604,7 @@ impl Render for CodibyApp {
             .child(self.render_statusbar())
             .children(palette)
             .children(overlays)
+            .children(space_overlays)
             .children(drag_capture)
             .children(viewer)
             .children(selection_bar)

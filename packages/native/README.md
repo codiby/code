@@ -76,6 +76,7 @@ CODIBY_SNAPSHOT_STAGE_CWD=/some/repo CODIBY_SNAPSHOT_MENU=provider CODIBY_SNAPSH
 | `src/terminal/` | Terminals wired to the bridge: PTY list / lifecycle, frames, pop-out windows, tab names (`mod.rs`); pane, tabs, collapsed bar and inline chat bubble (`view.rs`). Emulation and views come from `packages/terminal` (`codiby-terminal`) |
 | `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
 | `src/layout.rs` | Resizable panes: sidebar width and collapse, right panel width, chat \| side split, card heights; drag capture; persisted in `~/.codiby/native-layout.json` under the web's localStorage keys |
+| `src/spaces.rs` | Arc-style Spaces: per-project ambient shell tinting, Pinned vs. Today split (+ Clear with Undo), cross-Space activity badges, bottom switcher rail, titlebar Space switcher, tint customizer |
 | `src/reply.rs` | Reply envelopes, inline `<codiby-quote>` tokens and quote lookup, ported from `lib/message-reply.ts`, `lib/inline-quote.ts`, `lib/quote-locate.ts` |
 | `src/selection.rs` | What the thread's text runs report about the window selection and the quotes painted over them |
 | `src/quote_ui.rs` | Selection bar (Copy · Reply · Comment), pending quotes above the composer, inline quote chips, quote highlights |
@@ -185,7 +186,7 @@ Commands from `lib/keybindings.ts` follow the overrides in
 | unbound | New session, Show Tools & MCP card | done |
 | unbound | Clear chat, Processes card, Pull Requests card | not ported: no native counterpart yet |
 | ⌃Tab / ⌃⇧Tab | Next / previous open session | done, switches at once without the switcher overlay |
-| ⌃\` / ⌃1–9 | Project scope | not applicable: no project switcher in the native sidebar yet |
+| ⌃\` / ⌃1–9 | Spaces / project scope (`⌃\`` All Spaces, `⌃1–9` Space N; `⌃⌘←/→` step) | done |
 | ↵ | Send | done |
 | ⇧↵ | New line | done |
 | ⌘↵ / ⌥↵ | Send queued, without interrupting the turn | done |

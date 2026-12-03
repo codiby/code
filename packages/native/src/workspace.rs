@@ -36,19 +36,28 @@ impl CodibyApp {
     }
 
     fn workspace_frame(&self, content: AnyElement) -> Div {
+        let pal = self.active_space_palette();
         div()
             .flex_1()
             .min_w_0()
             .h_full()
             .pr(px(8.))
+            .pb(px(4.))
             .child(
                 div()
                     .size_full()
-                    .rounded(px(8.))
+                    .rounded(px(11.))
                     .overflow_hidden()
                     .bg(theme::surface())
                     .border_1()
-                    .border_color(theme::border())
+                    .border_color(if pal.is_tinted { pal.shell_border } else { theme::border() })
+                    .shadow(vec![BoxShadow {
+                        color: hsla(0., 0., 0., if theme::is_light() { 0.08 } else { 0.34 }),
+                        offset: point(px(0.), px(6.)),
+                        blur_radius: px(20.),
+                        spread_radius: px(-6.),
+                        inset: false,
+                    }])
                     .child(content),
             )
     }

@@ -120,6 +120,12 @@ pub(crate) struct AgentState {
     started: Cell<bool>,
 }
 
+impl AgentState {
+    pub(crate) fn is_online(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| s.channels.iter().any(|c| c.status.connected))
+    }
+}
+
 /// `GET` with the bridge token, for the owner-only agent routes.
 fn get_owner_json(port: u16, path: &str) -> anyhow::Result<Value> {
     let mut req = ureq::get(format!("http://localhost:{port}{path}"));

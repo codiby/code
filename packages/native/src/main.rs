@@ -34,6 +34,7 @@ mod reply;
 mod selection;
 mod shortcuts;
 mod right_panel;
+mod spaces;
 mod theme;
 mod tree;
 mod ui;
@@ -172,6 +173,29 @@ mod snapshot {
             if let Some(nav) = named_nav {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
+            }
+            // `CODIBY_SNAPSHOT_SPACE=all|<1..9>|<key>[:tint]` selects a Space before the shot.
+            if let Ok(spec) = std::env::var("CODIBY_SNAPSHOT_SPACE") {
+                let (sel, open_tint) = match spec.strip_suffix(":tint") {
+                    Some(s) => (s, true),
+                    None => (spec.as_str(), false),
+                };
+                let _ = cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        if sel == "all" || sel == "0" {
+                            v.select_space(None, cx);
+                        } else if let Ok(n) = sel.parse::<usize>() {
+                            v.select_space_index(n, cx);
+                        } else {
+                            v.select_space(Some(sel.to_owned()), cx);
+                        }
+                        if open_tint {
+                            v.spaces.tint_popover = true;
+                        }
+                        cx.notify();
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(600)).await;
             }
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));

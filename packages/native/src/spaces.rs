@@ -1,0 +1,831 @@
+//! Arc-style Spaces for Codiby Code: each project section is a tinted Space
+//! with its own ambient chrome, Pinned vs. Today split, live cross-Space
+//! activity badges, quick Space switcher rail, and "All Spaces" triage mode.
+
+use std::collections::HashMap;
+use std::time::Duration;
+
+use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use serde_json::json;
+
+use crate::api::{self, SessionInfo};
+use crate::app::CodibyApp;
+use crate::model::NavView;
+use crate::theme;
+use crate::tree::{FolderHost, Node, Project, Section};
+use crate::ui::icon;
+use crate::views::activity::Dot;
+
+/// Persistence keys stored in `~/.codiby/native-layout.json`.
+const K_ACTIVE_SPACE: &str = "activeSpace";
+const K_SPACE_TINT_PREFIX: &str = "spaceTint:";
+const SPACE_ALL_KEY: &str = "__all__";
+
+/// Available Arc Space tint swatches: (id, label, accent hex).
+pub(crate) const SWATCHES: &[(&str, &str, u32)] = &[
+    ("violet", "Violet", 0x8b7cf6),
+    ("emerald", "Emerald", 0x10b981),
+    ("amber", "Amber", 0xf59e0b),
+    ("rose", "Rose", 0xf43f5e),
+    ("sky", "Sky", 0x38bdf8),
+    ("red", "Crimson", 0xf87171),
+    ("slate", "Slate", 0x94a3b8),
+];
+
+/// Computed visual palette for the active Space's shell and sidebar.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct SpacePalette {
+    pub accent: Rgba,
+    pub accent_soft: Rgba,
+    pub accent_border: Rgba,
+    pub shell_bg: Rgba,
+    pub shell_border: Rgba,
+    pub tile_bg: Rgba,
+    pub tile_hover: Rgba,
+    pub row_hover: Rgba,
+    pub row_active: Rgba,
+    pub divider: Rgba,
+    pub is_tinted: bool,
+}
+
+/// Cross-Space activity indicator shown on each Space pill in the switcher rail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum SpaceActivity {
+    None,
+    Working,
+    Attention,
+}
+
+/// Undo state for Arc's "Clear" button on idle Today sessions.
+#[derive(Clone, Debug)]
+pub(crate) struct ClearToast {
+    pub space_name: String,
+    pub entries: Vec<(String, u16)>,
+    pub generation: u64,
+}
+
+#[derive(Default)]
+pub(crate) struct SpacesState {
+    /// `None` = All Spaces; `Some(key)` = focused on a single Space (`Section::key`).
+    pub active: Option<String>,
+    /// Space Tint customizer popover open (from the Space header `•••` button).
+    pub tint_popover: bool,
+    /// Titlebar Space switcher dropdown open.
+    pub switcher_open: bool,
+    /// Last active session remembered per Space key (`__all__` for All Spaces).
+    pub last_session: HashMap<String, String>,
+    /// Undo toast after clicking "Clear" on Today sessions.
+    pub clear_toast: Option<ClearToast>,
+    toast_gen: u64,
+}
+
+/// Normalizes a project color name from `prefs.projects` or a custom swatch id.
+pub(crate) fn normalize_swatch(color: Option<&str>) -> Option<&'static str> {
+    match color? {
+        "violet" | "purple" | "indigo" => Some("violet"),
+        "emerald" | "green" | "teal" => Some("emerald"),
+        "amber" | "yellow" | "orange" => Some("amber"),
+        "rose" | "pink" => Some("rose"),
+        "sky" | "blue" | "cyan" => Some("sky"),
+        "red" | "crimson" => Some("red"),
+        "slate" | "gray" | "zinc" => Some("slate"),
+        _ => None,
+    }
+}
+
+/// Builds the full ambient shell palette for a swatch id (or `None` for neutral All Spaces).
+pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
+    let light = theme::is_light();
+    let norm = normalize_swatch(swatch);
+    let accent_hex = norm
+        .and_then(|id| SWATCHES.iter().find(|(k, _, _)| *k == id).map(|(_, _, h)| *h))
+        .unwrap_or(0x8b7cf6);
+    let accent = gpui_kit::rgb(accent_hex);
+
+    let (shell_hex, is_tinted) = match (norm, light) {
+        (Some("violet"), false) => (0x171329, true),
+        (Some("emerald"), false) => (0x0d1e1a, true),
+        (Some("amber"), false) => (0x20180e, true),
+        (Some("rose"), false) => (0x22121a, true),
+        (Some("sky"), false) => (0x0e1a28, true),
+        (Some("red"), false) => (0x211214, true),
+        (Some("slate"), false) => (0x14161d, true),
+        (Some("violet"), true) => (0xe4def7, true),
+        (Some("emerald"), true) => (0xd7eee6, true),
+        (Some("amber"), true) => (0xf4e8d6, true),
+        (Some("rose"), true) => (0xf5dfe7, true),
+        (Some("sky"), true) => (0xd9eaf8, true),
+        (Some("red"), true) => (0xf5e0e0, true),
+        (Some("slate"), true) => (0xe3e6ef, true),
+        (None, false) => (0x0f1012, false),
+        (None, true) => (0xe9e8ee, false),
+        (_, false) => (0x0f1012, false),
+        (_, true) => (0xe9e8ee, false),
+    };
+
+    let shell_bg = gpui_kit::rgb(shell_hex);
+    let (tile_bg, tile_hover, row_hover, row_active, divider, shell_border) = if light {
+        (
+            gpui_kit::rgba(0xffffff8c),
+            gpui_kit::rgba(0xffffffd4),
+            gpui_kit::rgba(0x18182210),
+            gpui_kit::rgba(0xffffffc8),
+            gpui_kit::rgba(0x18182218),
+            gpui_kit::rgba(0x1818221a),
+        )
+    } else {
+        (
+            gpui_kit::rgba(0xffffff11),
+            gpui_kit::rgba(0xffffff1d),
+            gpui_kit::rgba(0xffffff11),
+            gpui_kit::rgba(0xffffff1c),
+            gpui_kit::rgba(0xffffff17),
+            gpui_kit::rgba(0xffffff16),
+        )
+    };
+
+    SpacePalette {
+        accent,
+        accent_soft: theme::alpha(accent, if light { 0.14 } else { 0.17 }),
+        accent_border: theme::alpha(accent, if light { 0.34 } else { 0.36 }),
+        shell_bg,
+        shell_border,
+        tile_bg,
+        tile_hover,
+        row_hover,
+        row_active,
+        divider,
+        is_tinted,
+    }
+}
+
+/// Checks whether `session_id` lives anywhere inside `nodes` (including nested groups).
+pub(crate) fn nodes_contain(nodes: &[Node], session_id: &str) -> bool {
+    nodes.iter().any(|n| match n {
+        Node::Session { session, .. } => session.id == session_id,
+        Node::Group { children, .. } => nodes_contain(children, session_id),
+    })
+}
+
+/// Visits every session inside `nodes` recursively.
+pub(crate) fn visit_sessions<'a>(nodes: &'a [Node], f: &mut impl FnMut(&'a SessionInfo)) {
+    for n in nodes {
+        match n {
+            Node::Session { session, .. } => f(session),
+            Node::Group { children, .. } => visit_sessions(children, f),
+        }
+    }
+}
+
+/// Splits a Space's top-level nodes into Arc's **Pinned** (folders + pinned sessions)
+/// and **Today** (ephemeral unpinned root sessions).
+pub(crate) fn partition_pinned_and_today(nodes: &[Node]) -> (Vec<&Node>, Vec<&SessionInfo>) {
+    let mut pinned = Vec::new();
+    let mut today = Vec::new();
+    for n in nodes {
+        match n {
+            Node::Group { .. } => pinned.push(n),
+            Node::Session { pinned: true, .. } => pinned.push(n),
+            Node::Session { session, pinned: false, .. } => today.push(session),
+        }
+    }
+    (pinned, today)
+}
+
+/// Short initial for a Space icon pill (first uppercase letter/symbol).
+pub(crate) fn space_initial(name: &str) -> String {
+    name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())
+}
+
+impl CodibyApp {
+    /// Restores the last active Space from `native-layout.json`.
+    pub(crate) fn load_spaces_state(&mut self) {
+        let saved = self.layout.stored(K_ACTIVE_SPACE);
+        self.spaces.active = saved.filter(|s| !s.is_empty() && s != SPACE_ALL_KEY);
+    }
+
+    /// Spaces shown in the bottom rail and switcher: every project section,
+    /// plus "No project" when it has sessions (Disposables stay accessible in
+    /// All Spaces or alongside "No project").
+    pub(crate) fn space_sections(&self) -> Vec<&Section> {
+        self.sections.iter().filter(|s| s.key != "__disposables__").collect()
+    }
+
+    /// The currently active Space section, or `None` when in All Spaces mode
+    /// (or if the saved Space key no longer exists).
+    pub(crate) fn active_space_section(&self) -> Option<&Section> {
+        let key = self.spaces.active.as_deref()?;
+        self.sections.iter().find(|s| s.key == key)
+    }
+
+    /// The Project definition matching `space_key`, if it is a named project.
+    pub(crate) fn project_for_space(&self, space_key: &str) -> Option<&Project> {
+        self.prefs.as_ref()?.projects.iter().find(|p| p.id == space_key)
+    }
+
+    /// Effective swatch id for a Space: local override in `native-layout.json`
+    /// wins, otherwise the project's color from `prefs.projects`, otherwise a
+    /// deterministic swatch from the Space's index so every Space feels distinct.
+    pub(crate) fn space_swatch(&self, sec: &Section) -> &'static str {
+        if let Some(custom) = self.layout.stored(&format!("{K_SPACE_TINT_PREFIX}{}", sec.key)) {
+            if let Some(norm) = normalize_swatch(Some(&custom)) {
+                return norm;
+            }
+        }
+        if let Some(norm) = normalize_swatch(sec.color.as_deref()) {
+            return norm;
+        }
+        if sec.key == "__none__" {
+            return "slate";
+        }
+        // Stable accent fallback for projects that have no color set yet.
+        let idx = self.space_sections().iter().position(|s| s.key == sec.key).unwrap_or(0);
+        SWATCHES[idx % (SWATCHES.len() - 1)].0
+    }
+
+    /// Ambient palette for the active Space (or neutral when in All Spaces).
+    pub(crate) fn active_space_palette(&self) -> SpacePalette {
+        match self.active_space_section() {
+            Some(sec) => palette_for(Some(self.space_swatch(sec))),
+            None => palette_for(None),
+        }
+    }
+
+    /// Highest-priority live activity inside a Space, for cross-Space badges.
+    pub(crate) fn space_activity(&self, sec: &Section) -> SpaceActivity {
+        let mut best = SpaceActivity::None;
+        visit_sessions(&sec.nodes, &mut |s| {
+            let act = match self.dot_state(s) {
+                Dot::Waiting | Dot::Error => SpaceActivity::Attention,
+                Dot::Working | Dot::Starting => SpaceActivity::Working,
+                Dot::Done | Dot::Idle | Dot::Off => SpaceActivity::None,
+            };
+            if act > best {
+                best = act;
+            }
+        });
+        best
+    }
+
+    /// Switches to `key` (`None` = All Spaces, `Some(id)` = focused Space).
+    pub(crate) fn select_space(&mut self, key: Option<String>, cx: &mut Context<Self>) {
+        // Remember which session was open in the Space we're leaving.
+        if let Some(cur_sid) = self.active.clone() {
+            let prev_key = self.spaces.active.clone().unwrap_or_else(|| SPACE_ALL_KEY.into());
+            self.spaces.last_session.insert(prev_key, cur_sid);
+        }
+        // Validate target exists (if Some).
+        let target = key.filter(|k| self.sections.iter().any(|s| &s.key == k));
+        self.spaces.active = target.clone();
+        self.spaces.tint_popover = false;
+        self.spaces.switcher_open = false;
+        self.layout.store(K_ACTIVE_SPACE, target.as_deref().unwrap_or(SPACE_ALL_KEY));
+
+        // If we are on the Sessions view and switching into a specific Space,
+        // restore that Space's last active session (or open its first session)
+        // when the current active session belongs to a different Space.
+        if self.nav == NavView::Sessions {
+            if let Some(sec_key) = target.as_deref() {
+                let already_in_space = self
+                    .active
+                    .as_deref()
+                    .and_then(|sid| self.sections.iter().find(|s| s.key == sec_key).map(|sec| nodes_contain(&sec.nodes, sid)))
+                    .unwrap_or(false);
+                if !already_in_space {
+                    let remembered = self
+                        .spaces
+                        .last_session
+                        .get(sec_key)
+                        .filter(|sid| {
+                            self.sections
+                                .iter()
+                                .find(|s| s.key == sec_key)
+                                .is_some_and(|sec| nodes_contain(&sec.nodes, sid))
+                        })
+                        .cloned();
+                    let next_sid = remembered.or_else(|| {
+                        let sec = self.sections.iter().find(|s| s.key == sec_key)?;
+                        let mut first = None;
+                        visit_sessions(&sec.nodes, &mut |s| {
+                            if first.is_none() {
+                                first = Some(s.id.clone());
+                            }
+                        });
+                        first
+                    });
+                    if let Some(sid) = next_sid {
+                        self.select_session(sid, cx);
+                    } else {
+                        self.new_session_in_active_space(cx);
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Selects Space by 1-based index (`⌃1`–`⌃9`), or All Spaces for `0` (`⌃\``).
+    pub(crate) fn select_space_index(&mut self, one_based: usize, cx: &mut Context<Self>) {
+        if one_based == 0 {
+            self.select_space(None, cx);
+            return;
+        }
+        let key = self.space_sections().get(one_based - 1).map(|s| s.key.clone());
+        if key.is_some() {
+            self.select_space(key, cx);
+        }
+    }
+
+    /// Steps to the next (+1) or previous (-1) Space (including All Spaces at index 0).
+    pub(crate) fn step_space(&mut self, dir: isize, cx: &mut Context<Self>) {
+        let mut keys: Vec<Option<String>> = vec![None];
+        keys.extend(self.space_sections().into_iter().map(|s| Some(s.key.clone())));
+        if keys.len() < 2 {
+            return;
+        }
+        let cur = keys.iter().position(|k| *k == self.spaces.active).unwrap_or(0) as isize;
+        let next = (cur + dir).rem_euclid(keys.len() as isize) as usize;
+        self.select_space(keys[next].clone(), cx);
+    }
+
+    /// Ensures the active Space contains `session_id` (used when opening a
+    /// session from Inbox, Board, Command Palette, or `⌃Tab`).
+    pub(crate) fn sync_space_for_session(&mut self, session_id: &str) {
+        let Some(cur_key) = self.spaces.active.as_deref() else { return };
+        if self.sections.iter().find(|s| s.key == cur_key).is_some_and(|sec| nodes_contain(&sec.nodes, session_id)) {
+            return;
+        }
+        if let Some(owner) = self.sections.iter().find(|sec| sec.key != "__disposables__" && nodes_contain(&sec.nodes, session_id)) {
+            let key = owner.key.clone();
+            self.spaces.active = Some(key.clone());
+            self.layout.store(K_ACTIVE_SPACE, &key);
+        } else {
+            self.spaces.active = None;
+            self.layout.store(K_ACTIVE_SPACE, SPACE_ALL_KEY);
+        }
+    }
+
+    /// Opens the New Session stage pre-seeded with the active Space's first folder (and host).
+    pub(crate) fn new_session_in_active_space(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.active.take() {
+            self.activity_left(&prev);
+        }
+        self.nav = NavView::Sessions;
+        if let Some(space_key) = self.spaces.active.clone() {
+            if let Some(proj) = self.project_for_space(&space_key).cloned() {
+                if let Some(first_folder) = proj.folders.first() {
+                    self.draft.cwd = Some(first_folder.clone());
+                    self.draft.worktree_origin = None;
+                    if let Some(fh) = proj.folder_hosts.first() {
+                        let remote = self
+                            .prefs
+                            .as_ref()
+                            .and_then(|p| self.sidebar_prefs(p).hosts.remote_of(fh));
+                        match fh {
+                            FolderHost::Local => {
+                                self.draft.host = None;
+                                self.draft.host_picked = false;
+                            }
+                            _ => {
+                                if let Some(r) = remote.filter(|r| !r.starts_with("host:")) {
+                                    self.draft.host = Some(r);
+                                    self.draft.host_picked = true;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Sets the custom tint swatch for the currently active Space.
+    pub(crate) fn set_active_space_tint(&mut self, swatch: &str, cx: &mut Context<Self>) {
+        let Some(key) = self.spaces.active.clone() else { return };
+        self.layout.store(&format!("{K_SPACE_TINT_PREFIX}{key}"), swatch);
+        cx.notify();
+    }
+
+    /// Toggles pin state for a session (`pinnedSessionIds` in `PUT /preferences`).
+    pub(crate) fn toggle_pin_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        let Some(prefs) = self.prefs.as_mut() else { return };
+        if let Some(pos) = prefs.pinned.iter().position(|id| id == session_id) {
+            prefs.pinned.remove(pos);
+        } else {
+            prefs.pinned.push(session_id.to_owned());
+        }
+        let next_pinned = prefs.pinned.clone();
+        self.rebuild_sections();
+        let port = api::server_port();
+        let body = json!({ "pinnedSessionIds": next_pinned });
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = api::send_json(port, "PUT", "/preferences", &body) {
+                    eprintln!("codiby: pin session: {e}");
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// Returns idle unpinned Today sessions in the active Space that "Clear" can archive.
+    pub(crate) fn clearable_today_sessions(&self) -> Vec<(String, u16)> {
+        let Some(sec) = self.active_space_section() else { return Vec::new() };
+        let (_, today) = partition_pinned_and_today(&sec.nodes);
+        today
+            .into_iter()
+            .filter(|s| matches!(self.dot_state(s), Dot::Idle | Dot::Off | Dot::Done))
+            .map(|s| (s.id.clone(), self.port_for(&s.id)))
+            .collect()
+    }
+
+    /// Arc's "Clear" action: archives idle unpinned Today sessions in the active Space
+    /// and shows an Undo toast.
+    pub(crate) fn clear_today_in_active_space(&mut self, cx: &mut Context<Self>) {
+        let Some(space_name) = self.active_space_section().map(|s| s.name.clone()) else { return };
+        let entries = self.clearable_today_sessions();
+        if entries.is_empty() {
+            return;
+        }
+        let ids: Vec<String> = entries.iter().map(|(id, _)| id.clone()).collect();
+        // If the active session is among the cleared ones, drop back to the stage.
+        if self.active.as_deref().is_some_and(|a| ids.iter().any(|id| id == a)) {
+            if let Some(prev) = self.active.take() {
+                self.activity_left(&prev);
+            }
+        }
+        // Optimistically mark archived locally so the UI responds immediately.
+        for s in &mut self.sessions {
+            if ids.iter().any(|id| id == &s.id) {
+                s.status = "archived".into();
+            }
+        }
+        self.rebuild_sections();
+
+        let to_archive = entries.clone();
+        cx.background_executor()
+            .spawn(async move {
+                for (id, port) in to_archive {
+                    if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{id}"), &json!({"status": "archived"})) {
+                        eprintln!("codiby: clear today ({id}): {e}");
+                    }
+                }
+            })
+            .detach();
+
+        self.spaces.toast_gen += 1;
+        let generation = self.spaces.toast_gen;
+        self.spaces.clear_toast = Some(ClearToast { space_name, entries, generation });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_secs(6)).await;
+            let _ = this.update(cx, |this, cx| {
+                if this.spaces.clear_toast.as_ref().is_some_and(|t| t.generation == generation) {
+                    this.spaces.clear_toast = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Undoes the last "Clear" action, unarchiving those sessions back into Today.
+    pub(crate) fn undo_clear_today(&mut self, cx: &mut Context<Self>) {
+        let Some(toast) = self.spaces.clear_toast.take() else { return };
+        let ids: Vec<String> = toast.entries.iter().map(|(id, _)| id.clone()).collect();
+        for s in &mut self.sessions {
+            if ids.iter().any(|id| id == &s.id) {
+                s.status = "open".into();
+            }
+        }
+        self.rebuild_sections();
+        let to_restore = toast.entries;
+        cx.background_executor()
+            .spawn(async move {
+                for (id, port) in to_restore {
+                    if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{id}"), &json!({"status": "open"})) {
+                        eprintln!("codiby: undo clear ({id}): {e}");
+                    }
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// Dismisses open Space popovers (tint picker, titlebar switcher).
+    pub(crate) fn close_space_popovers(&mut self) {
+        self.spaces.tint_popover = false;
+        self.spaces.switcher_open = false;
+    }
+
+    /// Whether any Space overlay popover is open (used to hide native `cx-html` views).
+    pub(crate) fn space_popover_open(&self) -> bool {
+        self.spaces.tint_popover || self.spaces.switcher_open
+    }
+
+    /// Renders the floating overlays owned by Spaces: the Space Tint customizer,
+    /// the Titlebar Space Switcher dropdown, and the Clear-Today Undo toast.
+    pub(crate) fn render_space_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut out = Vec::new();
+        if self.spaces.tint_popover {
+            if let Some(el) = self.render_tint_popover(cx) {
+                out.push(el);
+            }
+        }
+        if self.spaces.switcher_open {
+            out.push(self.render_space_switcher_popover(cx));
+        }
+        if let Some(toast) = self.render_clear_toast(cx) {
+            out.push(toast);
+        }
+        out
+    }
+
+    fn render_tint_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sec = self.active_space_section()?;
+        let active_swatch = self.space_swatch(sec);
+        let mut swatches = div().flex().items_center().gap(px(8.));
+        for &(id, _label, hex) in SWATCHES {
+            let selected = id == active_swatch;
+            swatches = swatches.child(
+                div()
+                    .id(SharedString::from(format!("space-swatch-{id}")))
+                    .size(px(22.))
+                    .rounded_full()
+                    .bg(gpui_kit::rgb(hex))
+                    .border_2()
+                    .border_color(if selected { gpui_kit::rgb(0xffffff) } else { gpui_kit::rgba(0x00000000) })
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_active_space_tint(id, cx))),
+            );
+        }
+        let panel = div()
+            .id("space-tint-popover")
+            .occlude()
+            .absolute()
+            .top(px(166.))
+            .left(px(12.))
+            .w(px(236.))
+            .p(px(12.))
+            .rounded(px(12.))
+            .bg(theme::rgb(0x1c1d22))
+            .border_1()
+            .border_color(theme::border_light())
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.45),
+                offset: point(px(0.), px(14.)),
+                blur_radius: px(32.),
+                spread_radius: px(-8.),
+                inset: false,
+            }])
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(format!("{} tint", sec.name)))
+                    .child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child("Arc frame")),
+            )
+            .child(swatches)
+            .child(
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme::zinc_500())
+                    .child("Tints the window shell, sidebar chrome, and active Space accents."),
+            );
+        Some(
+            div()
+                .id("space-tint-scrim")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.spaces.tint_popover = false;
+                    cx.notify();
+                }))
+                .child(panel)
+                .into_any_element(),
+        )
+    }
+
+    fn render_space_switcher_popover(&self, cx: &mut Context<Self>) -> AnyElement {
+        let mut rows = div().flex().flex_col().gap(px(2.));
+        let all_active = self.spaces.active.is_none();
+        let total_open: usize = self.space_sections().iter().map(|s| s.count).sum();
+        rows = rows.child(
+            div()
+                .id("sw-space-all")
+                .h(px(30.))
+                .px(px(8.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .when(all_active, |d| d.bg(theme::surface_lighter()))
+                .hover(|s| s.bg(theme::surface_light()))
+                .cursor_pointer()
+                .on_click(cx.listener(|this, _, _, cx| this.select_space(None, cx)))
+                .child(
+                    div()
+                        .size(px(20.))
+                        .rounded(px(5.))
+                        .bg(theme::surface_lighter())
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon(IconName::Layers, 12., theme::zinc_300())),
+                )
+                .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child("All Spaces"))
+                .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(total_open.to_string()))
+                .child(crate::ui::kbd("⌃`")),
+        );
+
+        for (i, sec) in self.space_sections().into_iter().enumerate() {
+            let active = self.spaces.active.as_deref() == Some(sec.key.as_str());
+            let swatch = self.space_swatch(sec);
+            let pal = palette_for(Some(swatch));
+            let act = self.space_activity(sec);
+            let key = sec.key.clone();
+            let kbd_label = (i < 9).then(|| format!("⌃{}", i + 1));
+            rows = rows.child(
+                div()
+                    .id(SharedString::from(format!("sw-space-{}", sec.key)))
+                    .h(px(30.))
+                    .px(px(8.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .when(active, |d| d.bg(pal.accent_soft))
+                    .hover(|s| s.bg(theme::surface_light()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_space(Some(key.clone()), cx)))
+                    .child(
+                        div()
+                            .relative()
+                            .size(px(20.))
+                            .rounded(px(5.))
+                            .bg(pal.accent_soft)
+                            .border_1()
+                            .border_color(pal.accent_border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .font_family(theme::FONT_MONO)
+                            .text_size(px(10.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(pal.accent)
+                            .child(space_initial(&sec.name)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child(sec.name.clone()))
+                    .when(act != SpaceActivity::None, |d| {
+                        let c = if act == SpaceActivity::Attention { theme::dot_wait() } else { theme::dot_run() };
+                        d.child(div().size(px(6.)).rounded_full().bg(c))
+                    })
+                    .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(sec.count.to_string()))
+                    .when_some(kbd_label, |d, k| d.child(crate::ui::kbd(k))),
+            );
+        }
+
+        let panel = div()
+            .id("space-switcher-popover")
+            .occlude()
+            .absolute()
+            .top(px(38.))
+            .left(px(118.))
+            .w(px(250.))
+            .p(px(6.))
+            .rounded(px(10.))
+            .bg(theme::rgb(0x1c1d22))
+            .border_1()
+            .border_color(theme::border_light())
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.45),
+                offset: point(px(0.), px(14.)),
+                blur_radius: px(32.),
+                spread_radius: px(-8.),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(rows);
+
+        div()
+            .id("space-switcher-scrim")
+            .absolute()
+            .inset_0()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                this.spaces.switcher_open = false;
+                cx.notify();
+            }))
+            .child(panel)
+            .into_any_element()
+    }
+
+    fn render_clear_toast(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toast = self.spaces.clear_toast.as_ref()?;
+        let pal = self.active_space_palette();
+        let n = toast.entries.len();
+        let msg = format!(
+            "Archived {} idle session{} in {}",
+            n,
+            if n == 1 { "" } else { "s" },
+            toast.space_name
+        );
+        Some(
+            div()
+                .id("clear-today-toast")
+                .occlude()
+                .absolute()
+                .bottom(px(32.))
+                .left(px(16.))
+                .px(px(12.))
+                .py(px(8.))
+                .rounded(px(10.))
+                .bg(theme::rgb(0x1c1d22))
+                .border_1()
+                .border_color(theme::border_light())
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., 0.42),
+                    offset: point(px(0.), px(10.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(-6.),
+                    inset: false,
+                }])
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().text_size(px(12.)).text_color(theme::zinc_200()).child(msg))
+                .child(
+                    div()
+                        .id("clear-today-undo")
+                        .px(px(8.))
+                        .py(px(3.))
+                        .rounded(px(6.))
+                        .bg(pal.accent)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui_kit::white())
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| this.undo_clear_today(cx)))
+                        .child("Undo"),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    fn dummy_session(id: &str) -> SessionInfo {
+        serde_json::from_value(json!({"id": id, "name": id, "cwd": "/tmp"})).unwrap()
+    }
+
+    #[test]
+    fn normalizes_project_colors_to_space_swatches() {
+        assert_eq!(normalize_swatch(Some("blue")), Some("sky"));
+        assert_eq!(normalize_swatch(Some("green")), Some("emerald"));
+        assert_eq!(normalize_swatch(Some("pink")), Some("rose"));
+        assert_eq!(normalize_swatch(Some("violet")), Some("violet"));
+        assert_eq!(normalize_swatch(None), None);
+    }
+
+    #[test]
+    fn partitions_folders_and_pinned_from_today() {
+        let g = crate::tree::Group {
+            id: "g1".into(),
+            name: "rust-ui".into(),
+            color: None,
+            parent_id: None,
+            project_id: None,
+            allow_empty: false,
+            index: 0,
+        };
+        let nodes = vec![
+            Node::Group { group: g, depth: 0, children: vec![Node::Session { session: dummy_session("nested"), depth: 1, pinned: false }], count: 1 },
+            Node::Session { session: dummy_session("pin1"), depth: 0, pinned: true },
+            Node::Session { session: dummy_session("today1"), depth: 0, pinned: false },
+            Node::Session { session: dummy_session("today2"), depth: 0, pinned: false },
+        ];
+        let (pinned, today) = partition_pinned_and_today(&nodes);
+        assert_eq!(pinned.len(), 2);
+        assert_eq!(today.len(), 2);
+        assert!(nodes_contain(&nodes, "nested"));
+        assert!(nodes_contain(&nodes, "today2"));
+        assert!(!nodes_contain(&nodes, "missing"));
+    }
+
+    #[test]
+    fn space_activity_orders_attention_above_working() {
+        assert!(SpaceActivity::Attention > SpaceActivity::Working);
+        assert!(SpaceActivity::Working > SpaceActivity::None);
+    }
+}
