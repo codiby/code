@@ -201,14 +201,15 @@ impl CodibyApp {
             let t = self.thread.borrow();
             (t.rows.get(ix).copied(), t.session.clone(), t.env.clone())
         };
-        let col = div().w_full().max_w(px(864.)).mx_auto().px(px(16.));
+        let col = div().w_full().min_w_0().max_w(px(864.)).px(px(16.));
+        let center = |inner: Div| div().w_full().flex().justify_center().child(inner);
         let Some(row) = row else { return div().into_any_element() };
         let Some(c) = self.chats.get(&sid) else {
-            return col.child(loading()).into_any_element();
+            return center(col.child(loading())).into_any_element();
         };
         let el = match row {
-            Row::Top => return col.h(px(12.)).into_any_element(),
-            Row::Bottom => return col.h(px(16.)).into_any_element(),
+            Row::Top => return div().w_full().h(px(12.)).into_any_element(),
+            Row::Bottom => return div().w_full().h(px(16.)).into_any_element(),
             Row::Msg(i) => c.messages.get(i).and_then(|m| {
                 crate::selection::with_owner(m.id.clone().into(), crate::selection::order_base(i), || render_message(m, &c.messages, &env, window, cx))
             }),
@@ -233,9 +234,8 @@ impl CodibyApp {
         let is_find_match = self.chat_find.as_ref().and_then(|f| f.matches.get(f.current).copied()) == Some(ix);
         let pal = self.active_space_palette();
         match el {
-            Some(el) if is_find_match => col
-                .pt(px(4.))
-                .child(
+            Some(el) if is_find_match => center(
+                col.pt(px(4.)).child(
                     div()
                         .rounded(px(8.))
                         .pl(px(8.))
@@ -243,9 +243,10 @@ impl CodibyApp {
                         .border_color(pal.accent)
                         .bg(theme::alpha(pal.accent, 0.06))
                         .child(el),
-                )
-                .into_any_element(),
-            Some(el) => col.pt(px(4.)).child(el).into_any_element(),
+                ),
+            )
+            .into_any_element(),
+            Some(el) => center(col.pt(px(4.)).child(el)).into_any_element(),
             None => div().into_any_element(),
         }
     }
@@ -293,7 +294,14 @@ impl CodibyApp {
                     )
                     .children(self.render_drawer(cx)),
             )
-            .child(div().flex_none().w_full().min_w_0().max_w(px(896.)).mx_auto().px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx)))
+            .child(
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx))),
+            )
             .children(self.render_terminals_bar(id, cx))
     }
 

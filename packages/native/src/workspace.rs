@@ -106,6 +106,7 @@ impl CodibyApp {
                 div()
                     .flex_1()
                     .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(7.))
