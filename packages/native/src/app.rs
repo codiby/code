@@ -32,6 +32,9 @@ pub struct CodibyApp {
     /// The active thread's virtualized list and the rows it shows.
     pub(crate) chat_list: ListState,
     pub(crate) thread: std::cell::RefCell<crate::chat::ThreadCache>,
+    /// Extra virtualized list slots for the 2nd and 3rd panes in a Dia split group.
+    pub(crate) split_lists: [ListState; 2],
+    pub(crate) split_threads: [std::cell::RefCell<crate::chat::ThreadCache>; 2],
     #[cfg(feature = "snapshot")]
     pub(crate) perf_last_scroll: std::cell::Cell<f32>,
     pub(crate) right: crate::right_panel::RightPanel,
@@ -185,6 +188,8 @@ impl CodibyApp {
             composer,
             chat_list: crate::chat::new_chat_list(),
             thread: Default::default(),
+            split_lists: [crate::chat::new_chat_list(), crate::chat::new_chat_list()],
+            split_threads: [Default::default(), Default::default()],
             #[cfg(feature = "snapshot")]
             perf_last_scroll: std::cell::Cell::new(-1.),
             right: Default::default(),
@@ -251,6 +256,7 @@ impl CodibyApp {
             Event::Disconnected => self.connected = false,
             Event::Sessions(s) => {
                 self.set_local_sessions(s);
+                self.prune_splits();
                 self.rebuild_sections();
                 self.expand_to_created();
             }
@@ -279,7 +285,11 @@ impl CodibyApp {
                 chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
                 // A (re)loaded history opens at its end; new messages and
                 // streamed text then follow it while the reader stays there.
-                if self.active.as_deref() == Some(session_id.as_str()) {
+                if let Some(group) = self.active_split_group() {
+                    if let Some(slot) = group.iter().position(|sid| sid == &session_id) {
+                        self.pane_list(slot).set_follow_mode(FollowMode::Tail);
+                    }
+                } else if self.active.as_deref() == Some(session_id.as_str()) {
                     self.chat_follow();
                 }
             }
@@ -356,13 +366,25 @@ impl CodibyApp {
     }
 
     pub(crate) fn select_session(&mut self, id: String, cx: &mut Context<Self>) {
-        if let Some(prev) = self.active.take() {
-            if prev != id && !self.keep_subscriptions {
-                self.activity_left(&prev);
+        let prev_visible: Vec<String> = self
+            .active_split_group()
+            .unwrap_or_else(|| self.active.clone().into_iter().collect());
+        let next_visible: Vec<String> = self
+            .split_group_of(&id)
+            .map(|g| g.to_vec())
+            .unwrap_or_else(|| vec![id.clone()]);
+
+        if !self.keep_subscriptions {
+            for prev in &prev_visible {
+                if !next_visible.iter().any(|n| n == prev) {
+                    self.activity_left(prev);
+                }
             }
         }
-        if !crate::new_session::is_pending(&id) {
-            self.client_for(&id).subscribe(&id);
+        for sid in &next_visible {
+            if !crate::new_session::is_pending(sid) {
+                self.client_for(sid).subscribe(sid);
+            }
         }
         self.active = Some(id);
         self.refresh_git_branch(cx);

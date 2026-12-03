@@ -176,6 +176,28 @@ impl CodibyApp {
                             .text_color(theme::zinc_100())
                             .child(title),
                     )
+                    .when(self.nav == NavView::Sessions, |d| {
+                        let split_count = self.active_split_group().map(|g| g.len());
+                        d.when_some(split_count, |d, count| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .h(px(20.))
+                                    .px(px(6.))
+                                    .rounded(px(5.))
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(pal.accent)
+                                    .child(format!("{count} Split")),
+                            )
+                        })
+                    })
                     .when_some(branch.filter(|_| self.nav == NavView::Sessions), |d, b| {
                         d.child(
                             div()

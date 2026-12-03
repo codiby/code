@@ -12,11 +12,52 @@ use crate::api::SessionInfo;
 use crate::app::{CodibyApp, now_ms};
 use crate::format::short_cwd;
 use crate::model::NavView;
-use crate::spaces::{self, SpaceActivity, SpacePalette, partition_pinned_and_today, space_initial};
+use crate::spaces::{self, MAX_SPLIT_CHATS, SpaceActivity, SpacePalette, partition_pinned_and_today, space_initial};
 use crate::theme;
 use crate::tree::{self, Node, Section};
 use crate::ui::icon;
 use crate::views::activity::Dot;
+
+/// Drag payload when dragging a session row in the sidebar to group into a Dia-style split pill.
+#[derive(Clone, Debug)]
+pub(crate) struct DraggedSession {
+    pub id: String,
+    pub name: String,
+}
+
+/// Floating ghost pill shown under the cursor while dragging a sidebar session.
+struct DraggedSessionView {
+    name: String,
+}
+
+impl Render for DraggedSessionView {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let light = theme::is_light();
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .max_w(px(190.))
+            .rounded(px(8.))
+            .bg(if light { rgba(0xffffffec) } else { rgba(0x1f2128ee) })
+            .border_1()
+            .border_color(if light { rgba(0x0000001f) } else { rgba(0xffffff26) })
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., if light { 0.16 } else { 0.45 }),
+                offset: point(px(0.), px(6.)),
+                blur_radius: px(14.),
+                spread_radius: px(-2.),
+                inset: false,
+            }])
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_size(px(11.5))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme::zinc_100())
+            .child(div().size(px(6.)).flex_none().rounded_full().bg(theme::indigo_400()))
+            .child(div().min_w_0().truncate().child(self.name.clone()))
+    }
+}
 
 impl CodibyApp {
     // ── Sidebar ────────────────────────────────────────────────────────────
@@ -209,7 +250,9 @@ impl CodibyApp {
                         .child(div().font_family(theme::FONT_MONO).text_size(px(10.)).text_color(theme::zinc_600()).child(pinned_nodes.len().to_string())),
                 );
                 for node in pinned_nodes {
-                    tree_scroll = tree_scroll.child(self.render_node(node, now, &pal, cx));
+                    if let Some(el) = self.render_node(node, now, &pal, cx) {
+                        tree_scroll = tree_scroll.child(el);
+                    }
                 }
             }
 
@@ -256,7 +299,9 @@ impl CodibyApp {
                 );
             } else {
                 for s in today_sessions {
-                    tree_scroll = tree_scroll.child(self.render_session_row(s, false, now, &pal, cx));
+                    if let Some(el) = self.render_session_or_split(s, false, now, &pal, cx) {
+                        tree_scroll = tree_scroll.child(el);
+                    }
                 }
             }
         } else {
@@ -637,16 +682,18 @@ impl CodibyApp {
                 r = r.child(div().px(px(8.)).py(px(4.)).text_size(px(12.)).text_color(theme::zinc_600()).child("No open sessions"));
             }
             for node in &sec.nodes {
-                r = r.child(self.render_node(node, now, pal, cx));
+                if let Some(el) = self.render_node(node, now, pal, cx) {
+                    r = r.child(el);
+                }
             }
             body = body.child(r);
         }
         body
     }
 
-    pub(crate) fn render_node(&self, node: &Node, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn render_node(&self, node: &Node, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> Option<AnyElement> {
         match node {
-            Node::Session { session, pinned, .. } => self.render_session_row(session, *pinned, now, pal, cx).into_any_element(),
+            Node::Session { session, pinned, .. } => self.render_session_or_split(session, *pinned, now, pal, cx),
             Node::Group { group, depth, children, count } => {
                 let expanded = self.expanded_groups.contains(&group.id);
                 let gid = group.id.clone();
@@ -680,13 +727,232 @@ impl CodibyApp {
                 if expanded {
                     let mut r = rail(depth + 1, pal.divider);
                     for child in children {
-                        r = r.child(self.render_node(child, now, pal, cx));
+                        if let Some(el) = self.render_node(child, now, pal, cx) {
+                            r = r.child(el);
+                        }
                     }
                     col = col.child(r);
                 }
-                col.into_any_element()
+                Some(col.into_any_element())
             }
         }
+    }
+
+    /// Renders a session either as a standalone row, as a Dia-style grouped split
+    /// capsule (if it is the anchor of a 2–3 session split), or skips it (`None`)
+    /// if it is a secondary member already rendered inside its anchor's capsule.
+    fn render_session_or_split(&self, s: &SessionInfo, pinned: bool, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.is_split_secondary(&s.id) {
+            return None;
+        }
+        if let Some(group) = self.split_group_of(&s.id) {
+            let members: Vec<&SessionInfo> = group
+                .iter()
+                .filter_map(|id| self.sessions.iter().find(|x| x.id == *id && x.status != "archived"))
+                .collect();
+            if members.len() >= 2 {
+                return Some(self.render_split_pill(&members, pal, cx));
+            }
+        }
+        Some(self.render_session_row(s, pinned, now, pal, cx).into_any_element())
+    }
+
+    /// Dia-style grouped split pill containing 2 or 3 session tabs side by side.
+    fn render_split_pill(&self, members: &[&SessionInfo], pal: &SpacePalette, cx: &mut Context<Self>) -> AnyElement {
+        let light = theme::is_light();
+        let anchor_id = members[0].id.clone();
+        let member_ids: Vec<String> = members.iter().map(|m| m.id.clone()).collect();
+        let can_accept_more = members.len() < MAX_SPLIT_CHATS;
+        let any_active = self.nav == NavView::Sessions
+            && self.active.as_deref().is_some_and(|a| members.iter().any(|m| m.id == a));
+
+        let outer_bg = if light {
+            rgba(0xffffffd8)
+        } else if pal.is_tinted {
+            theme::alpha(pal.accent, 0.10)
+        } else {
+            rgba(0xffffff0f)
+        };
+        let outer_border = if any_active {
+            if light { rgba(0x00000024) } else if pal.is_tinted { pal.accent_border } else { rgba(0xffffff2c) }
+        } else if light {
+            rgba(0x00000016)
+        } else {
+            rgba(0xffffff1a)
+        };
+
+        let drop_target = anchor_id.clone();
+        let check_members = member_ids.clone();
+        let over_members = member_ids.clone();
+        let accent = pal.accent;
+        let accent_soft = pal.accent_soft;
+        let mut capsule = div()
+            .id(SharedString::from(format!("split-pill-{anchor_id}")))
+            .w_full()
+            .min_w_0()
+            .h(px(34.))
+            .p(px(2.5))
+            .rounded(px(10.))
+            .bg(outer_bg)
+            .border_1()
+            .border_color(outer_border)
+            .when(light, |d| {
+                d.shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., 0.08),
+                    offset: point(px(0.), px(1.)),
+                    blur_radius: px(4.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }])
+            })
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(3.))
+            .can_drop(move |val, _, _| {
+                can_accept_more
+                    && val
+                        .downcast_ref::<DraggedSession>()
+                        .is_some_and(|d| !check_members.iter().any(|m| m == &d.id))
+            })
+            .drag_over::<DraggedSession>(move |style, drag, _, _| {
+                if can_accept_more && !over_members.iter().any(|m| m == &drag.id) {
+                    style.bg(accent_soft).border_1().border_color(accent)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedSession, _, cx| {
+                this.group_session_into(&drag.id, &drop_target, cx);
+            }));
+
+        for s in members {
+            let active = self.nav == NavView::Sessions && self.active.as_deref() == Some(s.id.as_str());
+            let menu_open = self.spaces.session_menu.as_ref().is_some_and(|m| m.session_id == s.id);
+            let dot = self.dot_state(s);
+            let (dot_color, dot_filled) = match dot {
+                Dot::Working => (theme::dot_run(), true),
+                Dot::Waiting => (theme::dot_wait(), true),
+                Dot::Error => (theme::dot_err(), true),
+                Dot::Starting => (theme::dot_wait(), false),
+                Dot::Done => (theme::dot_run(), false),
+                Dot::Idle | Dot::Off => (theme::dot_idle(), false),
+            };
+
+            let sid = s.id.clone();
+            let ctx_id = s.id.clone();
+            let drag_payload = DraggedSession { id: s.id.clone(), name: s.name.clone() };
+
+            // Inline rename inside the split pill if this member is being renamed.
+            if let Some(renaming) = self.spaces.renaming.as_ref().filter(|r| r.session_id == s.id) {
+                capsule = capsule.child(
+                    div()
+                        .id(SharedString::from(format!("split-rename-{}", s.id)))
+                        .flex_1()
+                        .min_w_0()
+                        .h_full()
+                        .px(px(6.))
+                        .rounded(px(7.5))
+                        .bg(if light { rgb(0xffffff) } else { pal.row_active })
+                        .border_1()
+                        .border_color(pal.accent_border)
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                            if ev.keystroke.key == "escape" {
+                                this.spaces.renaming = None;
+                                cx.stop_propagation();
+                                cx.notify();
+                            }
+                        }))
+                        .child(div().flex_1().min_w_0().child(Input::new(&renaming.input).appearance(false).text_size(px(11.)))),
+                );
+                continue;
+            }
+
+            let tab_bg = if active || menu_open {
+                if light { rgb(0xffffff).into() } else { rgba(0xffffff22) }
+            } else if light {
+                hsla(214. / 360., 0.85, 0.56, 0.13).into()
+            } else if pal.is_tinted {
+                theme::alpha(pal.accent, 0.14)
+            } else {
+                rgba(0xffffff0b)
+            };
+            let tab_hover = if active {
+                tab_bg
+            } else if light {
+                hsla(214. / 360., 0.85, 0.56, 0.20).into()
+            } else {
+                rgba(0xffffff18)
+            };
+            let tab_fg = if active || menu_open {
+                theme::zinc_100()
+            } else if light {
+                theme::zinc_400()
+            } else {
+                theme::zinc_300()
+            };
+
+            capsule = capsule.child(
+                div()
+                    .id(SharedString::from(format!("split-tab-{}", s.id)))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .px(px(6.))
+                    .rounded(px(7.5))
+                    .bg(tab_bg)
+                    .when(active && !light, |d| {
+                        d.border_1()
+                            .border_color(if pal.is_tinted { pal.accent_border } else { rgba(0xffffff24) })
+                    })
+                    .when(active && light, |d| {
+                        d.shadow(vec![BoxShadow {
+                            color: hsla(0., 0., 0., 0.08),
+                            offset: point(px(0.), px(1.)),
+                            blur_radius: px(2.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        }])
+                    })
+                    .hover(move |st| st.bg(tab_hover))
+                    .cursor_pointer()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .text_size(px(11.))
+                    .font_weight(if active { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .text_color(tab_fg)
+                    .on_click(cx.listener(move |this, _, _, cx| this.select_session(sid.clone(), cx)))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_session_menu(ctx_id.clone(), ev.position, cx);
+                        }),
+                    )
+                    .on_drag(drag_payload, |drag, _, _, cx| {
+                        let name = drag.name.clone();
+                        cx.new(|_| DraggedSessionView { name })
+                    })
+                    .child(
+                        div()
+                            .size(px(6.))
+                            .flex_none()
+                            .rounded_full()
+                            .border_1()
+                            .border_color(dot_color)
+                            .when(dot_filled, |d| d.bg(dot_color)),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().child(s.name.clone())),
+            );
+        }
+
+        capsule.into_any_element()
     }
 
     pub(crate) fn render_session_row(&self, s: &SessionInfo, pinned: bool, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> impl IntoElement {
@@ -696,6 +962,12 @@ impl CodibyApp {
         let id = s.id.clone();
         let ctx_id = s.id.clone();
         let pin_id = s.id.clone();
+        let drop_id = s.id.clone();
+        let can_drop_id = s.id.clone();
+        let over_id = s.id.clone();
+        let accent = pal.accent;
+        let accent_soft = pal.accent_soft;
+        let drag_payload = DraggedSession { id: s.id.clone(), name: s.name.clone() };
         let age = tree::format_age(if s.last_sent_at > 0.0 { s.last_sent_at } else { s.updated_at }, now);
 
         let (dot_color, dot_filled) = match dot {
@@ -784,6 +1056,23 @@ impl CodibyApp {
                     this.open_session_menu(ctx_id.clone(), ev.position, cx);
                 }),
             )
+            .on_drag(drag_payload, |drag, _, _, cx| {
+                let name = drag.name.clone();
+                cx.new(|_| DraggedSessionView { name })
+            })
+            .can_drop(move |val, _, _| {
+                val.downcast_ref::<DraggedSession>().is_some_and(|d| d.id != can_drop_id)
+            })
+            .drag_over::<DraggedSession>(move |style, drag, _, _| {
+                if drag.id != over_id {
+                    style.bg(accent_soft).border_1().border_color(accent)
+                } else {
+                    style
+                }
+            })
+            .on_drop(cx.listener(move |this, drag: &DraggedSession, _, cx| {
+                this.group_session_into(&drag.id, &drop_id, cx);
+            }))
             .child(
                 div()
                     .size(px(7.))

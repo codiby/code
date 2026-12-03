@@ -118,12 +118,33 @@ fn row_kind(row: Row) -> u64 {
 }
 
 impl CodibyApp {
+    pub(crate) fn pane_list(&self, slot: usize) -> &ListState {
+        match slot {
+            0 => &self.chat_list,
+            1 => &self.split_lists[0],
+            _ => &self.split_lists[1],
+        }
+    }
+
+    fn pane_thread(&self, slot: usize) -> &std::cell::RefCell<ThreadCache> {
+        match slot {
+            0 => &self.thread,
+            1 => &self.split_threads[0],
+            _ => &self.split_threads[1],
+        }
+    }
+
     /// Brings the row list in step with chat `id`, splicing the list where
     /// rows came or went so the others keep their measured heights.
     fn sync_thread(&self, id: &str, cx: &mut Context<Self>) {
+        self.sync_thread_slot(0, id, cx);
+    }
+
+    fn sync_thread_slot(&self, slot: usize, id: &str, cx: &mut Context<Self>) {
         let chat = self.chats.get(id).filter(|c| c.loaded);
         let built = chat.map(|c| (c.rev, c.messages.len(), c.messages.as_ptr() as usize, c.loaded));
-        let mut t = self.thread.borrow_mut();
+        let pane_list = self.pane_list(slot);
+        let mut t = self.pane_thread(slot).borrow_mut();
         let switched = t.session != id;
         if switched || t.built != built {
             let old_explain = t.env.explain.clone();
@@ -147,7 +168,7 @@ impl CodibyApp {
             // An answer folds into an earlier explain figure: those rows
             // keep their keys but may change height.
             if !switched && *old_explain != *t.env.explain {
-                self.chat_list.remeasure();
+                pane_list.remeasure();
             }
             t.built = built;
         }
@@ -182,23 +203,27 @@ impl CodibyApp {
 
         if switched {
             t.session = id.to_owned();
-            self.chat_list.reset(rows.len());
-            self.chat_list.set_follow_mode(FollowMode::Tail);
+            pane_list.reset(rows.len());
+            pane_list.set_follow_mode(FollowMode::Tail);
         } else if keys != t.keys {
             let old = &t.keys;
             let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
             let max_suffix = old.len().min(keys.len()) - prefix;
             let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
-            self.chat_list.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+            pane_list.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
         }
         t.rows = rows;
         t.keys = keys;
     }
 
-    /// Row `ix` of the active thread, inside the thread's centred column.
+    /// Row `ix` of the thread in `slot` (`0` = primary, `1..=2` = split panes).
     fn render_chat_row(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.render_chat_row_slot(0, ix, window, cx)
+    }
+
+    fn render_chat_row_slot(&mut self, slot: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (row, sid, env) = {
-            let t = self.thread.borrow();
+            let t = self.pane_thread(slot).borrow();
             (t.rows.get(ix).copied(), t.session.clone(), t.env.clone())
         };
         let col = div().w_full().min_w_0().max_w(px(864.)).px(px(16.));
@@ -231,7 +256,8 @@ impl CodibyApp {
             }),
             Row::Loading => Some(loading().into_any_element()),
         };
-        let is_find_match = self.chat_find.as_ref().and_then(|f| f.matches.get(f.current).copied()) == Some(ix);
+        let is_find_match = self.active.as_deref() == Some(sid.as_str())
+            && self.chat_find.as_ref().and_then(|f| f.matches.get(f.current).copied()) == Some(ix);
         let pal = self.active_space_palette();
         match el {
             Some(el) if is_find_match => center(
@@ -303,6 +329,187 @@ impl CodibyApp {
                     .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx))),
             )
             .children(self.render_terminals_bar(id, cx))
+    }
+
+    /// Renders 2 or 3 Dia-grouped sessions side by side, each with its own
+    /// virtualized thread, header bar, ungroup button, and click-to-focus composer.
+    pub(crate) fn render_split_chats(&self, group: &[String], _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let pal = self.active_space_palette();
+        let n = group.len().min(3);
+        let mut row = div().size_full().min_w_0().flex().flex_row();
+
+        for (slot, sid) in group.iter().take(n).enumerate() {
+            self.sync_thread_slot(slot, sid, cx);
+            let focused = self.active.as_deref() == Some(sid.as_str());
+            let sess = self.sessions.iter().find(|s| s.id == *sid);
+            let title = sess.map(|s| s.name.clone()).unwrap_or_else(|| "Session".into());
+            let dot = sess.map(|s| self.dot_state(s)).unwrap_or(crate::views::activity::Dot::Idle);
+            let (dot_color, dot_filled) = match dot {
+                crate::views::activity::Dot::Working => (theme::dot_run(), true),
+                crate::views::activity::Dot::Waiting => (theme::dot_wait(), true),
+                crate::views::activity::Dot::Error => (theme::dot_err(), true),
+                crate::views::activity::Dot::Starting => (theme::dot_wait(), false),
+                crate::views::activity::Dot::Done => (theme::dot_run(), false),
+                crate::views::activity::Dot::Idle | crate::views::activity::Dot::Off => (theme::dot_idle(), false),
+            };
+
+            let focus_id = sid.clone();
+            let reply_id = sid.clone();
+            let ungroup_id = sid.clone();
+
+            let pane_header = div()
+                .id(SharedString::from(format!("split-hdr-{sid}")))
+                .relative()
+                .h(px(34.))
+                .flex_none()
+                .px(px(10.))
+                .border_b_1()
+                .border_color(theme::border())
+                .bg(if focused { theme::surface() } else { theme::surface_light() })
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if this.active.as_deref() != Some(focus_id.as_str()) {
+                        this.select_session(focus_id.clone(), cx);
+                    }
+                }))
+                .when(focused, |d| {
+                    d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(pal.accent))
+                })
+                .child(
+                    div()
+                        .size(px(6.5))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(dot_color)
+                        .when(dot_filled, |d| d.bg(dot_color)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(12.))
+                        .font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                        .text_color(if focused { theme::zinc_100() } else { theme::zinc_400() })
+                        .child(title.clone()),
+                )
+                .when(focused, |d| d.child(self.render_header_chips(cx)))
+                .child(
+                    div()
+                        .id(SharedString::from(format!("split-ungroup-{sid}")))
+                        .size(px(22.))
+                        .flex_none()
+                        .rounded(px(5.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(theme::surface_lighter()))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.ungroup_session(&ungroup_id, cx);
+                        }))
+                        .child(icon(IconName::X, 12., theme::zinc_500())),
+                );
+
+            let thread = list(
+                self.pane_list(slot).clone(),
+                cx.processor(move |this, ix, window, cx| this.render_chat_row_slot(slot, ix, window, cx)),
+            )
+            .size_full();
+
+            let pane_focus_id = sid.clone();
+            let scroll_box = div()
+                .id(SharedString::from(format!("split-scroll-{slot}")))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .when(focused, |d| {
+                    d.track_focus(&self.thread_focus)
+                        .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
+                })
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, _, window, cx| {
+                        if this.active.as_deref() != Some(pane_focus_id.as_str()) {
+                            this.select_session(pane_focus_id.clone(), cx);
+                        }
+                        this.thread_focus.focus(window, cx);
+                    }),
+                )
+                .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
+                .child(thread)
+                .when(focused, |d| d.children(self.render_chat_find(cx)));
+
+            let bottom: AnyElement = if focused {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx)))
+                    .into_any_element()
+            } else {
+                div()
+                    .flex_none()
+                    .w_full()
+                    .px(px(14.))
+                    .pt(px(4.))
+                    .pb(px(12.))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("split-reply-{sid}")))
+                            .w_full()
+                            .h(px(42.))
+                            .px(px(14.))
+                            .rounded(px(14.))
+                            .bg(theme::surface_light())
+                            .border_1()
+                            .border_color(theme::border())
+                            .hover(|s| s.border_color(theme::border_light()).bg(theme::surface_lighter()))
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.select_session(reply_id.clone(), cx);
+                                this.composer.update(cx, |s, cx| s.focus(window, cx));
+                            }))
+                            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme::zinc_500()).child(format!("Reply to {title}…"))),
+                    )
+                    .into_any_element()
+            };
+
+            let pane = div()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .overflow_hidden()
+                .when(slot + 1 < n, |d| d.border_r_1().border_color(theme::border()))
+                .flex()
+                .flex_col()
+                .child(pane_header)
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .child(scroll_box)
+                        .when(focused, |d| d.children(self.render_drawer(cx))),
+                )
+                .child(bottom)
+                .when(focused, |d| d.children(self.render_terminals_bar(sid, cx)));
+
+            row = row.child(pane);
+        }
+
+        row
     }
 
     /// The list row that shows message `id` of the active thread.

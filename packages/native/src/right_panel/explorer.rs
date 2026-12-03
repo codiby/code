@@ -108,7 +108,10 @@ impl CodibyApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let chat = self.render_chat(id, window, cx).into_any_element();
+        let chat = match self.active_split_group() {
+            Some(group) => self.render_split_chats(&group, window, cx).into_any_element(),
+            None => self.render_chat(id, window, cx).into_any_element(),
+        };
         // An open file takes the side over the browser / terminals, as the
         // editor tab does in the web's main panel.
         let side = match &self.right.preview {

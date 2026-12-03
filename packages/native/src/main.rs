@@ -219,6 +219,34 @@ mod snapshot {
                 });
                 cx.background_executor().timer(Duration::from_millis(200)).await;
             }
+            // `CODIBY_SNAPSHOT_SPLIT=2|3` groups the first N open sessions in the active Space for visual verification.
+            if let Some(n) = std::env::var("CODIBY_SNAPSHOT_SPLIT").ok().and_then(|s| s.parse::<usize>().ok()) {
+                let n = n.clamp(2, 3);
+                let _ = cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        let ids: Vec<String> = v
+                            .active_space_section()
+                            .map(|sec| {
+                                let (_, today) = crate::spaces::partition_pinned_and_today(&sec.nodes);
+                                today.into_iter().map(|s| s.id.clone()).collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let ids = if ids.len() >= n {
+                            ids
+                        } else {
+                            v.sessions.iter().filter(|s| s.status != "archived").take(n).map(|s| s.id.clone()).collect()
+                        };
+                        if ids.len() >= 2 {
+                            let target = ids[0].clone();
+                            for src in ids.iter().take(n).skip(1) {
+                                v.group_session_into(src, &target, cx);
+                            }
+                            v.select_session(target, cx);
+                        }
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+            }
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;

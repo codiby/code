@@ -2,7 +2,7 @@
 //! with its own ambient chrome, Pinned vs. Today split, live cross-Space
 //! activity badges, quick Space switcher rail, and "All Spaces" triage mode.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -22,7 +22,11 @@ use crate::views::activity::Dot;
 /// Persistence keys stored in `~/.codiby/native-layout.json`.
 const K_ACTIVE_SPACE: &str = "activeSpace";
 const K_SPACE_TINT_PREFIX: &str = "spaceTint:";
+const K_SPLIT_GROUPS: &str = "splitGroups";
 const SPACE_ALL_KEY: &str = "__all__";
+
+/// Maximum number of chats that can be grouped into a single Dia-style split pill.
+pub(crate) const MAX_SPLIT_CHATS: usize = 3;
 
 /// Available Arc Space tint swatches: (id, label, accent hex).
 pub(crate) const SWATCHES: &[(&str, &str, u32)] = &[
@@ -99,6 +103,9 @@ pub(crate) struct SpacesState {
     pub session_menu: Option<SessionMenu>,
     /// Inline rename state for a sidebar session row.
     pub renaming: Option<SessionRename>,
+    /// Dia-style grouped split chats (each group holds 2–3 session IDs, with
+    /// index 0 acting as the anchor position in the sidebar).
+    pub split_groups: Vec<Vec<String>>,
     /// Last active session remembered per Space key (`__all__` for All Spaces).
     pub last_session: HashMap<String, String>,
     /// Undo toast after clicking "Clear" on Today sessions.
@@ -233,11 +240,171 @@ pub(crate) fn space_initial(name: &str) -> String {
     name.trim().chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_else(|| "?".into())
 }
 
+/// Groups `source_id` into `target_id`'s Dia-style split group (creating a new
+/// 2-chat group at `target_id` or expanding a 2-chat group to 3). Returns `true`
+/// if `groups` changed. Refuses to exceed `MAX_SPLIT_CHATS` (3).
+pub(crate) fn group_into_split(groups: &mut Vec<Vec<String>>, source_id: &str, target_id: &str) -> bool {
+    if source_id.is_empty() || target_id.is_empty() || source_id == target_id {
+        return false;
+    }
+    let target_idx = groups.iter().position(|g| g.iter().any(|id| id == target_id));
+    if let Some(ti) = target_idx {
+        if groups[ti].iter().any(|id| id == source_id) {
+            return false;
+        }
+        if groups[ti].len() >= MAX_SPLIT_CHATS {
+            return false;
+        }
+    }
+    // Remove `source_id` from any previous group first.
+    for g in groups.iter_mut() {
+        g.retain(|id| id != source_id);
+    }
+    groups.retain(|g| g.len() >= 2);
+    // Re-locate `target_id` after possible compaction.
+    if let Some(g) = groups.iter_mut().find(|g| g.iter().any(|id| id == target_id)) {
+        if g.len() >= MAX_SPLIT_CHATS {
+            return false;
+        }
+        g.push(source_id.to_owned());
+    } else {
+        groups.push(vec![target_id.to_owned(), source_id.to_owned()]);
+    }
+    true
+}
+
+/// Removes `id` from its split group, dissolving the group if fewer than 2 remain.
+pub(crate) fn ungroup_from_split(groups: &mut Vec<Vec<String>>, id: &str) -> bool {
+    let before = groups.clone();
+    for g in groups.iter_mut() {
+        g.retain(|x| x != id);
+    }
+    groups.retain(|g| g.len() >= 2);
+    *groups != before
+}
+
+/// Drops archived/deleted sessions from split groups, dissolving any under 2.
+pub(crate) fn prune_split_groups(groups: &mut Vec<Vec<String>>, open_ids: &HashSet<&str>) -> bool {
+    let before = groups.clone();
+    for g in groups.iter_mut() {
+        g.retain(|id| open_ids.contains(id.as_str()));
+    }
+    groups.retain(|g| g.len() >= 2);
+    *groups != before
+}
+
 impl CodibyApp {
-    /// Restores the last active Space from `native-layout.json`.
+    /// Restores the last active Space and Dia split groups from `native-layout.json`.
     pub(crate) fn load_spaces_state(&mut self) {
         let saved = self.layout.stored(K_ACTIVE_SPACE);
         self.spaces.active = saved.filter(|s| !s.is_empty() && s != SPACE_ALL_KEY);
+        if let Some(raw) = self.layout.stored(K_SPLIT_GROUPS) {
+            if let Ok(parsed) = serde_json::from_str::<Vec<Vec<String>>>(&raw) {
+                self.spaces.split_groups = parsed
+                    .into_iter()
+                    .map(|mut g| {
+                        g.truncate(MAX_SPLIT_CHATS);
+                        g
+                    })
+                    .filter(|g| g.len() >= 2)
+                    .collect();
+            }
+        }
+    }
+
+    pub(crate) fn save_split_groups(&mut self) {
+        if let Ok(raw) = serde_json::to_string(&self.spaces.split_groups) {
+            self.layout.store(K_SPLIT_GROUPS, &raw);
+        }
+    }
+
+    /// The split group (2–3 session IDs) containing `id`, if any.
+    pub(crate) fn split_group_of(&self, id: &str) -> Option<&[String]> {
+        self.spaces
+            .split_groups
+            .iter()
+            .find(|g| g.iter().any(|x| x == id))
+            .map(Vec::as_slice)
+    }
+
+    /// True if `id` is a non-anchor member of a split group (index >= 1), so the
+    /// sidebar skips rendering it as a standalone row.
+    pub(crate) fn is_split_secondary(&self, id: &str) -> bool {
+        self.spaces
+            .split_groups
+            .iter()
+            .any(|g| g.iter().skip(1).any(|x| x == id))
+    }
+
+    /// Active split group (2–3 open session IDs) if the active session is grouped.
+    pub(crate) fn active_split_group(&self) -> Option<Vec<String>> {
+        let active = self.active.as_deref()?;
+        let group = self.split_group_of(active)?;
+        let live: Vec<String> = group
+            .iter()
+            .filter(|id| self.sessions.iter().any(|s| s.id == **id && s.status != "archived"))
+            .cloned()
+            .collect();
+        (live.len() >= 2).then_some(live)
+    }
+
+    /// Drops `source_id` onto `target_id` in the sidebar, grouping them at the
+    /// destination slot and opening all grouped sessions side by side.
+    pub(crate) fn group_session_into(&mut self, source_id: &str, target_id: &str, cx: &mut Context<Self>) {
+        if !group_into_split(&mut self.spaces.split_groups, source_id, target_id) {
+            return;
+        }
+        self.save_split_groups();
+        if let Some(group) = self.split_group_of(target_id).map(|g| g.to_vec()) {
+            for sid in &group {
+                if !crate::new_session::is_pending(sid) {
+                    self.client_for(sid).subscribe(sid);
+                }
+            }
+        }
+        self.select_session(source_id.to_owned(), cx);
+    }
+
+    /// Removes `id` from its split group back into a standalone sidebar session.
+    pub(crate) fn ungroup_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.spaces.session_menu = None;
+        let old_siblings: Vec<String> = self
+            .split_group_of(id)
+            .map(|g| g.iter().filter(|x| x.as_str() != id).cloned().collect())
+            .unwrap_or_default();
+        if !ungroup_from_split(&mut self.spaces.split_groups, id) {
+            return;
+        }
+        self.save_split_groups();
+        if !self.keep_subscriptions {
+            let still_visible: HashSet<String> = self
+                .active_split_group()
+                .unwrap_or_else(|| self.active.clone().into_iter().collect())
+                .into_iter()
+                .collect();
+            for sib in old_siblings {
+                if !still_visible.contains(&sib) {
+                    self.activity_left(&sib);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Removes archived or deleted sessions from split groups.
+    pub(crate) fn prune_splits(&mut self) {
+        if self.sessions.is_empty() {
+            return;
+        }
+        let open: HashSet<&str> = self
+            .sessions
+            .iter()
+            .filter(|s| s.status != "archived")
+            .map(|s| s.id.as_str())
+            .collect();
+        if prune_split_groups(&mut self.spaces.split_groups, &open) {
+            self.save_split_groups();
+        }
     }
 
     /// Spaces shown in the bottom rail and switcher: every project section,
@@ -650,6 +817,9 @@ impl CodibyApp {
     /// Archives a session from the sidebar (`PATCH /sessions/:id { status: "archived" }`).
     pub(crate) fn archive_session_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         self.spaces.session_menu = None;
+        if ungroup_from_split(&mut self.spaces.split_groups, id) {
+            self.save_split_groups();
+        }
         if self.active.as_deref() == Some(id) {
             if let Some(prev) = self.active.take() {
                 self.activity_left(&prev);
@@ -674,6 +844,9 @@ impl CodibyApp {
     /// Permanently deletes a session (`DELETE /sessions/:id`).
     pub(crate) fn delete_session_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         self.spaces.session_menu = None;
+        if ungroup_from_split(&mut self.spaces.split_groups, id) {
+            self.save_split_groups();
+        }
         if self.active.as_deref() == Some(id) {
             if let Some(prev) = self.active.take() {
                 self.activity_left(&prev);
@@ -718,14 +891,16 @@ impl CodibyApp {
 
     fn render_session_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.spaces.session_menu.as_ref()?;
+        let in_split = self.split_group_of(&menu.session_id).is_some();
         let vp = window.viewport_size();
         let menu_w = 164.;
-        let menu_h = 142.;
+        let menu_h = if in_split { 172. } else { 142. };
         let x = f32::from(menu.pos.x).clamp(8., (f32::from(vp.width) - menu_w - 8.).max(8.));
         let y = f32::from(menu.pos.y).clamp(8., (f32::from(vp.height) - menu_h - 8.).max(8.));
 
         let sid_rename = menu.session_id.clone();
         let sid_fork = menu.session_id.clone();
+        let sid_ungroup = menu.session_id.clone();
         let sid_archive = menu.session_id.clone();
         let sid_delete = menu.session_id.clone();
 
@@ -778,6 +953,11 @@ impl CodibyApp {
             .child(item("ctx-fork", IconName::GitFork, "Fork", false).on_click(cx.listener(move |this, _, _, cx| {
                 this.fork_session(&sid_fork, cx);
             })))
+            .when(in_split, |d| {
+                d.child(item("ctx-ungroup", IconName::Unlink, "Ungroup", false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.ungroup_session(&sid_ungroup, cx);
+                })))
+            })
             .child(item("ctx-archive", IconName::Archive, "Archive", false).on_click(cx.listener(move |this, _, _, cx| {
                 this.archive_session_by_id(&sid_archive, cx);
             })))
@@ -1087,5 +1267,34 @@ mod tests {
     fn space_activity_orders_attention_above_working() {
         assert!(SpaceActivity::Attention > SpaceActivity::Working);
         assert!(SpaceActivity::Working > SpaceActivity::None);
+    }
+
+    #[test]
+    fn split_groups_merge_up_to_three_and_ungroup() {
+        let mut groups = Vec::new();
+        assert!(!group_into_split(&mut groups, "a", "a"));
+        assert!(group_into_split(&mut groups, "b", "a"));
+        assert_eq!(groups, vec![vec!["a", "b"]]);
+        // Duplicate in same group is ignored.
+        assert!(!group_into_split(&mut groups, "a", "b"));
+        // Third session joins the group.
+        assert!(group_into_split(&mut groups, "c", "a"));
+        assert_eq!(groups, vec![vec!["a", "b", "c"]]);
+        // Fourth session is refused (max 3).
+        assert!(!group_into_split(&mut groups, "d", "a"));
+        assert_eq!(groups, vec![vec!["a", "b", "c"]]);
+        // Ungrouping one leaves a 2-session split.
+        assert!(ungroup_from_split(&mut groups, "b"));
+        assert_eq!(groups, vec![vec!["a", "c"]]);
+        // Ungrouping another dissolves the group.
+        assert!(ungroup_from_split(&mut groups, "c"));
+        assert!(groups.is_empty());
+    }
+
+    #[test]
+    fn dragging_session_out_of_one_group_into_another_moves_cleanly() {
+        let mut groups = vec![vec!["a".into(), "b".into()]];
+        assert!(group_into_split(&mut groups, "b", "c"));
+        assert_eq!(groups, vec![vec!["c", "b"]]);
     }
 }
