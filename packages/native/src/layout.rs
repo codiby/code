@@ -35,7 +35,7 @@ use crate::theme;
 
 pub(crate) const SIDEBAR_MIN: f32 = 160.;
 pub(crate) const SIDEBAR_MAX: f32 = 480.;
-pub(crate) const SIDEBAR_DEFAULT: f32 = 248.;
+pub(crate) const SIDEBAR_DEFAULT: f32 = 264.;
 /// The collapsed sidebar: an icon rail.
 pub(crate) const SIDEBAR_RAIL: f32 = 72.;
 pub(crate) const PANEL_MIN: f32 = 160.;

@@ -37,6 +37,7 @@ pub(crate) const SWATCHES: &[(&str, &str, u32)] = &[
 /// Computed visual palette for the active Space's shell and sidebar.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct SpacePalette {
+    pub accent_hex: u32,
     pub accent: Rgba,
     pub accent_soft: Rgba,
     pub accent_border: Rgba,
@@ -147,6 +148,7 @@ pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
     };
 
     SpacePalette {
+        accent_hex,
         accent,
         accent_soft: theme::alpha(accent, if light { 0.14 } else { 0.17 }),
         accent_border: theme::alpha(accent, if light { 0.34 } else { 0.36 }),
@@ -566,7 +568,7 @@ impl CodibyApp {
             .id("space-tint-popover")
             .occlude()
             .absolute()
-            .top(px(166.))
+            .top(px(154.))
             .left(px(12.))
             .w(px(236.))
             .p(px(12.))
@@ -693,12 +695,13 @@ impl CodibyApp {
             );
         }
 
+        let left_x = if self.layout.sidebar_collapsed { 112. } else { self.layout.sidebar_w + 14. };
         let panel = div()
             .id("space-switcher-popover")
             .occlude()
             .absolute()
-            .top(px(38.))
-            .left(px(118.))
+            .top(px(50.))
+            .left(px(left_x))
             .w(px(250.))
             .p(px(6.))
             .rounded(px(10.))

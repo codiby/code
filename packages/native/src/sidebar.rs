@@ -14,7 +14,7 @@ use crate::model::NavView;
 use crate::spaces::{self, SpaceActivity, SpacePalette, partition_pinned_and_today, space_initial};
 use crate::theme;
 use crate::tree::{self, Node, Section};
-use crate::ui::{icon, pill_badge};
+use crate::ui::icon;
 use crate::views::activity::Dot;
 
 impl CodibyApp {
@@ -23,11 +23,50 @@ impl CodibyApp {
     pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let pal = self.active_space_palette();
         if self.layout.sidebar_collapsed {
-            return self.render_sidebar_rail(&pal, cx).into_any_element();
+            return div().into_any_element();
         }
         let now = now_ms();
         let inbox_count = self.inbox_count();
         let agent_online = self.agent.is_online();
+
+        // 0. Arc Sidebar Top Chrome Row (clears macOS traffic lights on the left,
+        //    draggable window handle, Theme toggle + Collapse Sidebar on the right).
+        let chrome_btn = |id: &'static str, glyph: IconName| {
+            div()
+                .id(id)
+                .size(px(26.))
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(move |s| s.bg(pal.row_hover))
+                .cursor_pointer()
+                .child(icon(glyph, 14., theme::zinc_400()))
+        };
+        let sidebar_top = div()
+            .id("sidebar-top")
+            .h(px(28.))
+            .pl(px(74.))
+            .pr(px(10.))
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(2.))
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                if ev.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .child(
+                chrome_btn("sidebar-theme", if theme::is_light() { IconName::Moon } else { IconName::Sun })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+            )
+            .child(
+                chrome_btn("sidebar-collapse", IconName::PanelLeft)
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+            );
 
         // 1. Unified ⌘K Command Pill (Arc URL-bar style).
         let cmd_pill = div()
@@ -236,9 +275,9 @@ impl CodibyApp {
             .flex_none()
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .pt(px(4.))
+            .gap(px(9.))
             .bg(pal.shell_bg)
+            .child(sidebar_top)
             .child(cmd_pill)
             .child(favorites)
             .child(space_header)
@@ -482,7 +521,7 @@ impl CodibyApp {
 
         div()
             .mx(px(8.))
-            .mb(px(8.))
+            .mb(px(2.))
             .pt(px(6.))
             .border_t_1()
             .border_color(pal.divider)
@@ -512,154 +551,6 @@ impl CodibyApp {
                                 this.open_modal(crate::overlays::Modal::Settings, window, cx)
                             }))),
                     ),
-            )
-    }
-
-    /// The collapsed sidebar (`TabBar.tsx` `collapsed`): a 72px icon rail with
-    /// global nav views, Space switcher pills with live badges, and overlays.
-    fn render_sidebar_rail(&self, pal: &SpacePalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let inbox_count = self.inbox_count();
-        let btn = |id: &'static str, glyph: IconName, active: bool| {
-            div()
-                .id(id)
-                .relative()
-                .size(px(36.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(8.))
-                .when(active, |d| d.bg(pal.row_active))
-                .hover(move |s| s.bg(pal.row_hover))
-                .cursor_pointer()
-                .child(icon(glyph, 16., if active { pal.accent } else { theme::zinc_400() }))
-        };
-        let nav = |id: &'static str, glyph, view: NavView, toggles: bool| {
-            let active = self.nav == view;
-            btn(id, glyph, active).on_click(cx.listener(move |this, _, _, cx| {
-                let v = if toggles && this.nav == view { NavView::Sessions } else { view };
-                this.nav = v;
-                this.views_on_nav(v, cx);
-                cx.notify();
-            }))
-        };
-
-        let mut rail_spaces = div().flex().flex_col().items_center().gap(px(4.));
-        let all_active = self.spaces.active.is_none();
-        rail_spaces = rail_spaces.child(
-            div()
-                .id("rail-space-all")
-                .size(px(30.))
-                .rounded(px(7.))
-                .when(all_active, |d| d.bg(pal.row_active).border_1().border_color(pal.accent_border))
-                .hover(move |s| s.bg(pal.row_hover))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .justify_center()
-                .on_click(cx.listener(|this, _, _, cx| this.select_space(None, cx)))
-                .child(icon(IconName::Layers, 13., if all_active { theme::zinc_100() } else { theme::zinc_400() })),
-        );
-        for sec in self.space_sections().into_iter().take(6) {
-            let active = self.spaces.active.as_deref() == Some(sec.key.as_str());
-            let sp_pal = spaces::palette_for(Some(self.space_swatch(sec)));
-            let act = self.space_activity(sec);
-            let key = sec.key.clone();
-            rail_spaces = rail_spaces.child(
-                div()
-                    .id(SharedString::from(format!("rail-space-{}", sec.key)))
-                    .relative()
-                    .size(px(30.))
-                    .rounded(px(7.))
-                    .when(active, |d| d.bg(sp_pal.accent_soft).border_1().border_color(sp_pal.accent_border))
-                    .hover(move |s| s.bg(pal.row_hover))
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_space(Some(key.clone()), cx)))
-                    .child(
-                        div()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(if active { sp_pal.accent } else { theme::zinc_400() })
-                            .child(space_initial(&sec.name)),
-                    )
-                    .when(act != SpaceActivity::None, |d| {
-                        let dot_c = if act == SpaceActivity::Attention { theme::dot_wait() } else { theme::dot_run() };
-                        d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(5.5)).rounded_full().bg(dot_c))
-                    }),
-            );
-        }
-
-        div()
-            .w(px(crate::layout::SIDEBAR_RAIL))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pb(px(8.))
-            .bg(pal.shell_bg)
-            .child(
-                div()
-                    .id("rail-brand")
-                    .h(px(32.))
-                    .mt(px(4.))
-                    .mb(px(6.))
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-                    .child(logo_mark()),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(nav("rail-inbox", IconName::Inbox, NavView::Inbox, false).when(inbox_count > 0, |d| {
-                        d.child(
-                            div()
-                                .absolute()
-                                .top(px(-4.))
-                                .right(px(-6.))
-                                .child(pill_badge(if inbox_count > 99 { "99+".to_string() } else { inbox_count.to_string() })),
-                        )
-                    }))
-                    .child(nav("rail-board", IconName::SquareKanban, NavView::Board, true))
-                    .child(nav("rail-agent", IconName::Bot, NavView::Agent, true))
-                    .child(nav("rail-automations", IconName::Repeat, NavView::Automations, true))
-                    .child(nav("rail-overview", IconName::LayoutGrid, NavView::Overview, false))
-                    .child(div().w(px(24.)).h(px(1.)).my(px(4.)).bg(pal.divider))
-                    .child(rail_spaces)
-                    .child(div().w(px(24.)).h(px(1.)).my(px(4.)).bg(pal.divider))
-                    .child(btn("rail-new", IconName::Plus, false).on_click(cx.listener(|this, _, _, cx| {
-                        this.new_session_in_active_space(cx);
-                    })))
-                    .child(btn("rail-show", IconName::PanelLeftOpen, false).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))),
-            )
-            .child(div().flex_1())
-            .child(
-                div()
-                    .w(px(40.))
-                    .pt(px(8.))
-                    .border_t_1()
-                    .border_color(pal.divider)
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(4.))
-                    .child(btn("rail-memory", IconName::Brain, false).on_click(cx.listener(|this, _, window, cx| {
-                        this.open_modal(crate::overlays::Modal::Memory, window, cx)
-                    })))
-                    .child(btn("rail-skills", IconName::Sparkles, false).on_click(cx.listener(|this, _, window, cx| {
-                        this.open_modal(crate::overlays::Modal::Skills, window, cx)
-                    })))
-                    .child(btn("rail-settings", IconName::Settings, false).on_click(cx.listener(|this, _, window, cx| {
-                        this.open_modal(crate::overlays::Modal::Settings, window, cx)
-                    }))),
             )
     }
 
@@ -855,17 +746,6 @@ impl CodibyApp {
                 d.child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child(age))
             })
     }
-}
-
-pub(crate) fn logo_mark() -> impl IntoElement {
-    div()
-        .size(px(20.))
-        .rounded(px(5.))
-        .bg(gpui_kit::white())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(div().size(px(8.)).rounded(px(2.)).bg(theme::base()))
 }
 
 pub(crate) fn chevron(open: bool) -> impl IntoElement {

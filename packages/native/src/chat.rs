@@ -394,6 +394,8 @@ pub(crate) fn user_bubble(
         .rounded(px(16.))
         .rounded_br(px(4.))
         .bg(theme::user_bubble())
+        .border_1()
+        .border_color(theme::user_bubble_border())
         .text_size(px(13.))
         .line_height(relative(1.625))
         .text_color(theme::zinc_300())

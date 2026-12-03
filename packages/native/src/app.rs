@@ -560,6 +560,7 @@ impl Render for CodibyApp {
         );
         self.sync_right_panel(window, cx);
         let space_pal = self.active_space_palette();
+        theme::set_space_accent(space_pal.is_tinted.then_some(space_pal.accent_hex));
         let root = self.shortcut_handlers(div(), cx);
         root
             .size_full()
@@ -586,22 +587,17 @@ impl Render for CodibyApp {
                 crate::browser::reclaim_keyboard(_window);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
+            // Outer Arc spatial shell: no outer top titlebar or bottom statusbar —
+            // full-height sidebar on the left, floating rounded workspace card on the right.
             .flex()
-            .flex_col()
+            .flex_row()
+            .p(px(8.))
+            .when(!self.layout.sidebar_collapsed, |d| d.pl_0())
             .bg(space_pal.shell_bg)
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
-            .child(self.render_titlebar(cx))
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .child(self.render_sidebar(cx))
-                    .when(!self.layout.sidebar_collapsed, |d| d.child(div().w(px(2.))))
-                    .child(self.render_workspace(window, cx)),
-            )
-            .child(self.render_statusbar())
+            .when(!self.layout.sidebar_collapsed, |d| d.child(self.render_sidebar(cx)))
+            .child(self.render_workspace(window, cx))
             .children(palette)
             .children(overlays)
             .children(space_overlays)

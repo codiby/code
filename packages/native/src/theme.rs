@@ -3,16 +3,19 @@
 //! plus Tailwind's zinc ramp as it computes in the running app). Keep names in
 //! step with the CSS so a value can be traced back to its source.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use gpui_kit::Rgba;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
+/// Active Space accent RGB (`0` = neutral / All Spaces, uses default rose bubble).
+static SPACE_ACCENT: AtomicU32 = AtomicU32::new(0);
 
 /// Switches every token to its `html.light` value (global.css). The caller
 /// redraws the window and updates gpui-component's own theme mode.
 pub fn set_light(on: bool) { LIGHT.store(on, Ordering::Relaxed) }
 pub fn is_light() -> bool { LIGHT.load(Ordering::Relaxed) }
+pub fn set_space_accent(hex: Option<u32>) { SPACE_ACCENT.store(hex.unwrap_or(0), Ordering::Relaxed) }
 
 fn pick(dark: u32, light: u32) -> Rgba { gpui_kit::rgb(if is_light() { light } else { dark }) }
 fn pick_a(dark: u32, light: u32) -> Rgba { gpui_kit::rgba(if is_light() { light } else { dark }) }
@@ -86,8 +89,23 @@ pub fn dot_wait() -> Rgba { rgb(0xe3a33b) }
 pub fn dot_err() -> Rgba { rgb(0xef6b5e) }
 pub fn dot_idle() -> Rgba { pick(0x45464e, 0xc4c3cc) }
 
-/// User bubble: `bg-rose-400/15`.
-pub fn user_bubble() -> Rgba { pick_a(0xfb718526, 0xe11d4826) }
+/// User bubble: tinted by the active Space's accent when focused, else rose.
+pub fn user_bubble() -> Rgba {
+    let hex = SPACE_ACCENT.load(Ordering::Relaxed);
+    if hex != 0 {
+        alpha(gpui_kit::rgb(hex), if is_light() { 0.14 } else { 0.17 })
+    } else {
+        pick_a(0xfb718526, 0xe11d4826)
+    }
+}
+pub fn user_bubble_border() -> Rgba {
+    let hex = SPACE_ACCENT.load(Ordering::Relaxed);
+    if hex != 0 {
+        alpha(gpui_kit::rgb(hex), if is_light() { 0.30 } else { 0.34 })
+    } else {
+        pick_a(0xfb718540, 0xe11d4838)
+    }
+}
 /// Composer glass frame: `bg-[rgba(28,28,33,0.6)]`.
 pub fn composer_frame() -> Rgba { pick_a(0x1c1c2199, 0xffffffff) }
 

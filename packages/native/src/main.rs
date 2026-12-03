@@ -18,8 +18,10 @@ mod format;
 mod layout;
 mod markdown;
 mod sidebar;
+#[allow(dead_code)]
 mod statusbar;
 mod terminal;
+#[allow(dead_code)]
 mod titlebar;
 mod workspace;
 mod menus;
@@ -74,9 +76,11 @@ fn main() {
         Theme::change(ThemeMode::Dark, None, cx);
 
         let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+        let mut tb = TitleBar::title_bar_options();
+        tb.traffic_light_position = Some(point(px(14.), px(16.)));
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
+            titlebar: Some(tb),
             window_min_size: Some(size(px(900.), px(560.))),
             ..Default::default()
         };
@@ -196,6 +200,16 @@ mod snapshot {
                     })
                 });
                 cx.background_executor().timer(Duration::from_millis(600)).await;
+            }
+            // `CODIBY_SNAPSHOT_COLLAPSED=1` collapses the sidebar to 0px before the shot.
+            if std::env::var("CODIBY_SNAPSHOT_COLLAPSED").is_ok() {
+                let _ = cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.layout.sidebar_collapsed = true;
+                        cx.notify();
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(200)).await;
             }
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));
