@@ -283,7 +283,9 @@ impl CodibyApp {
             .justify_center()
             .child(
                 div()
-                    .w(px(720.))
+                    .w_full()
+                    .max_w(px(720.))
+                    .px(px(16.))
                     .flex()
                     .flex_col()
                     .gap(px(12.))

@@ -174,6 +174,7 @@ impl CodibyApp {
         let send_active = streaming || !self.pasted_images.is_empty() || !self.composer.read(cx).value().trim().is_empty();
         div()
             .w_full()
+            .min_w_0()
             .rounded(px(18.))
             .bg(theme::composer_frame())
             .shadow(vec![
@@ -216,70 +217,90 @@ impl CodibyApp {
             )
             .child(
                 div()
+                    .w_full()
+                    .min_w_0()
                     .px(px(8.))
                     .pb(px(8.))
                     .pt(px(6.))
                     .flex()
-                    .items_center()
-                    .gap(px(4.))
+                    .items_end()
+                    .gap(px(6.))
                     .child(
                         div()
-                            .size(px(28.))
-                            .rounded_full()
-                            .border_1()
-                            .border_color(theme::border_light())
+                            .flex_1()
+                            .min_w_0()
                             .flex()
+                            .flex_wrap()
                             .items_center()
-                            .justify_center()
-                            .child(icon(IconName::Plus, 14., theme::zinc_400())),
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .size(px(28.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme::border_light())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconName::Plus, 14., theme::zinc_400())),
+                            )
+                            .when(in_session, |d| {
+                                d.child(
+                                    div()
+                                        .h(px(28.))
+                                        .flex_none()
+                                        .px(px(8.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .whitespace_nowrap()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme::zinc_400())
+                                        .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(theme::rgb(0xd97757)))
+                                        .child(capitalize(session.map(|s| s.provider.as_str()).unwrap_or("claude")))
+                                        .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
+                                )
+                            })
+                            .child(self.select_chip(Menu::Model, model_label, false, cx))
+                            .child(self.select_chip(Menu::Effort, effort, false, cx))
+                            .child(self.select_chip(Menu::Mode, mode_label.into(), danger, cx)),
                     )
-                    .when(in_session, |d| {
-                        d.child(
-                            div()
-                                .h(px(28.))
-                                .px(px(8.))
-                                .flex()
-                                .items_center()
-                                .gap(px(6.))
-                                .text_size(px(12.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::zinc_400())
-                                .child(div().size(px(10.)).rounded(px(3.)).bg(theme::rgb(0xd97757)))
-                                .child(capitalize(session.map(|s| s.provider.as_str()).unwrap_or("claude")))
-                                .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
-                        )
-                    })
-                    .child(self.select_chip(Menu::Model, model_label, false, cx))
-                    .child(self.select_chip(Menu::Effort, effort, false, cx))
-                    .child(self.select_chip(Menu::Mode, mode_label.into(), danger, cx))
-                    .child(div().flex_1())
-                    .child(icon(IconName::Mic, 15., theme::zinc_500()))
                     .child(
                         div()
-                            .id("send")
-                            .ml(px(8.))
-                            .size(px(30.))
-                            .rounded_full()
+                            .flex_none()
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .bg(if send_active { theme::rgb(0x6d4ee0) } else { theme::surface_light() })
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                if streaming {
-                                    if let Some(id) = this.composer_target() {
-                                        this.client_for(&id).interrupt(&id);
-                                    }
-                                } else {
-                                    this.submit(window, cx);
-                                }
-                            }))
-                            .child(if streaming {
-                                div().size(px(10.)).rounded(px(2.)).bg(gpui_kit::white()).into_any_element()
-                            } else {
-                                icon(IconName::Send, 14., if send_active { gpui_kit::white().into() } else { Hsla::from(theme::zinc_600()) })
-                                    .into_any_element()
-                            }),
+                            .gap(px(6.))
+                            .child(icon(IconName::Mic, 15., theme::zinc_500()))
+                            .child(
+                                div()
+                                    .id("send")
+                                    .size(px(30.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(if send_active { theme::rgb(0x6d4ee0) } else { theme::surface_light() })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        if streaming {
+                                            if let Some(id) = this.composer_target() {
+                                                this.client_for(&id).interrupt(&id);
+                                            }
+                                        } else {
+                                            this.submit(window, cx);
+                                        }
+                                    }))
+                                    .child(if streaming {
+                                        div().size(px(10.)).rounded(px(2.)).bg(gpui_kit::white()).into_any_element()
+                                    } else {
+                                        icon(IconName::Send, 14., if send_active { gpui_kit::white().into() } else { Hsla::from(theme::zinc_600()) })
+                                            .into_any_element()
+                                    }),
+                            ),
                     ),
             )
     }

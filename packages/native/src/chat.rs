@@ -255,6 +255,7 @@ impl CodibyApp {
         let thread = list(self.chat_list.clone(), cx.processor(|this, ix, window, cx| this.render_chat_row(ix, window, cx))).size_full();
         div()
             .size_full()
+            .min_w_0()
             .flex()
             .flex_col()
             .child(
@@ -274,6 +275,7 @@ impl CodibyApp {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .min_w_0()
                     .flex()
                     .child(
                         div()
@@ -291,7 +293,7 @@ impl CodibyApp {
                     )
                     .children(self.render_drawer(cx)),
             )
-            .child(div().flex_none().w_full().max_w(px(896.)).mx_auto().px(px(0.)).pb(px(12.)).child(self.render_composer(true, cx)))
+            .child(div().flex_none().w_full().min_w_0().max_w(px(896.)).mx_auto().px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx)))
             .children(self.render_terminals_bar(id, cx))
     }
 
