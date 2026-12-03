@@ -81,7 +81,7 @@ fn main() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             titlebar: Some(tb),
-            window_min_size: Some(size(px(360.), px(380.))),
+            window_min_size: Some(size(px(500.), px(420.))),
             ..Default::default()
         };
         let (_window, _view) =
