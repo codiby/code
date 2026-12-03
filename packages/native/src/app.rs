@@ -586,19 +586,36 @@ impl Render for CodibyApp {
         let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them
         // out of the way of anything drawn over the chat.
+        let in_split = self.nav == NavView::Sessions && self.active_split_group().is_some();
+        let term_sheet_open = in_split
+            && self.active.as_deref().is_some_and(|sid| self.terminals.open.contains(sid));
+        let drawer_sheet_open = in_split && self.right.drawer.is_some();
         #[cfg(target_os = "macos")]
         crate::markdown::begin_frame(
             palette.is_some()
                 || self.open_menu.is_some()
                 || !overlays.is_empty()
                 || self.space_popover_open()
+                || drawer_sheet_open
+                || term_sheet_open
                 || viewer.is_some(),
         );
         self.sync_right_panel(window, cx);
+        let active_sheet = if in_split {
+            match self.right.drawer {
+                Some(crate::right_panel::Drawer::Resources) => Some("resources"),
+                Some(crate::right_panel::Drawer::Agents) => Some("agents"),
+                None if term_sheet_open => Some("terminal"),
+                None => None,
+            }
+        } else {
+            None
+        };
         let animating_sidebar = self.layout.tick_sidebar_anim();
+        let animating_sheet = self.layout.tick_sheet_anim(active_sheet);
         let sidebar_open = self.layout.sidebar_anim;
         crate::layout::sync_traffic_lights(window, sidebar_open);
-        if animating_sidebar {
+        if animating_sidebar || animating_sheet {
             let entity = cx.entity().downgrade();
             window.on_next_frame(move |_window, cx| {
                 let _ = entity.update(cx, |_, cx| cx.notify());
@@ -625,10 +642,16 @@ impl Render for CodibyApp {
                 this.toggle_sidebar(cx);
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
-                if ev.keystroke.key == "escape" && this.space_popover_open() {
-                    this.close_space_popovers();
-                    cx.stop_propagation();
-                    cx.notify();
+                if ev.keystroke.key == "escape" {
+                    if this.space_popover_open() {
+                        this.close_space_popovers();
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.right.drawer.is_some() {
+                        this.right.drawer = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &crate::palette::TogglePalette, window, cx| {

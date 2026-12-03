@@ -30,8 +30,10 @@ fn bar_bg() -> Rgba { rgb(0x121316) }
 fn term_bg() -> Rgba { rgb(codiby_terminal::Palette::default().background) }
 
 impl CodibyApp {
-    /// The pane for the chat area's side slot, when this session has it open.
-    pub(crate) fn render_terminal_pane(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// Renders the terminal pane: as a responsive bottom sheet when inside a
+    /// Dia split view (`as_sheet == true`), or as the standard side pane in
+    /// normal single-session mode (`as_sheet == false`).
+    pub(crate) fn render_terminal_pane(&mut self, sid: &str, as_sheet: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.ensure_terminals(sid, cx);
         if !self.terminals.open.contains(sid) {
             return None;
@@ -46,12 +48,13 @@ impl CodibyApp {
         }
         let focused = live_view.as_ref().is_some_and(|v| v.focus_handle(cx).contains_focused(window, cx));
 
-        let mut strip = div().id("term-tabs").flex().items_stretch().h_full().overflow_x_scroll();
+        let mut strip = div().id("term-tabs").flex_1().min_w_0().flex().items_stretch().h_full().overflow_x_scroll();
         for sh in &shells {
             strip = strip.child(self.render_term_tab(sid, sh, active.as_deref() == Some(sh.proc_id.as_str()), cx));
         }
         let sid_new = sid.to_owned();
         let sid_hide = sid.to_owned();
+        let sid_scrim = sid.to_owned();
         let pop = active.clone().filter(|_| !detached).map(|pid| {
             let sid = sid.to_owned();
             tool_button("term-pop-out", cx)
@@ -72,7 +75,7 @@ impl CodibyApp {
             .child(strip)
             .child(
                 div()
-                    .ml_auto()
+                    .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(2.))
@@ -93,12 +96,12 @@ impl CodibyApp {
                             })),
                     )
                     .children(pop)
-                    .child(div().size(px(4.)).mx(px(6.)).rounded_full().bg(theme::zinc_700()))
+                    .child(div().size(px(4.)).mx(px(4.)).rounded_full().bg(theme::zinc_700()))
                     .child(
                         tool_button("term-hide", cx)
                             .w(px(24.))
                             .justify_center()
-                            .child(icon(IconName::PanelRightClose, 13., theme::zinc_400()))
+                            .child(icon(if as_sheet { IconName::X } else { IconName::PanelRightClose }, 13., theme::zinc_400()))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.terminals.open.remove(&sid_hide);
                                 cx.notify();
@@ -143,16 +146,87 @@ impl CodibyApp {
             }
         };
 
+        if !as_sheet {
+            return Some(
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(term_bg())
+                    .border_t_2()
+                    .border_color(if focused { theme::alpha(theme::blue_400(), 0.6) } else { gpui_kit::transparent_black().into() })
+                    .child(header)
+                    .child(body)
+                    .into_any_element(),
+            );
+        }
+
+        let light = theme::is_light();
+        let p = self.layout.sheet_anim.clamp(0.05, 1.);
+        let sheet = div()
+            .id("term-bottom-sheet")
+            .w_full()
+            .min_w_0()
+            .h(relative(0.56 * p))
+            .when(p >= 0.99, |d| d.min_h(px(240.)).max_h(px(540.)))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .rounded_t(px(16.))
+            .overflow_hidden()
+            .bg(term_bg())
+            .border_t_1()
+            .border_l_1()
+            .border_r_1()
+            .border_color(if focused { theme::alpha(theme::blue_400(), 0.65) } else { theme::border_light() })
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., if light { 0.20 } else { 0.58 }),
+                offset: point(px(0.), px(-8.)),
+                blur_radius: px(24.),
+                spread_radius: px(-4.),
+                inset: false,
+            }])
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .h(px(14.))
+                    .flex_none()
+                    .w_full()
+                    .bg(theme::alpha(theme::surface(), 0.4))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().w(px(36.)).h(px(4.)).rounded_full().bg(theme::zinc_600())),
+            )
+            .child(header)
+            .child(body);
+
         Some(
             div()
-                .size_full()
+                .id("term-bottom-sheet-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
                 .flex()
                 .flex_col()
-                .bg(term_bg())
-                .border_t_2()
-                .border_color(if focused { theme::alpha(theme::blue_400(), 0.6) } else { gpui_kit::transparent_black().into() })
-                .child(header)
-                .child(body)
+                .justify_end()
+                .child(
+                    div()
+                        .id("term-bottom-sheet-scrim")
+                        .flex_1()
+                        .min_h(px(48.))
+                        .w_full()
+                        .bg(hsla(0., 0., 0., (if light { 0.20 } else { 0.44 }) * p))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.terminals.open.remove(&sid_scrim);
+                                cx.notify();
+                            }),
+                        ),
+                )
+                .child(sheet)
                 .into_any_element(),
         )
     }
@@ -321,6 +395,9 @@ impl CodibyApp {
                         .gap(px(10.))
                         .cursor_pointer()
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.active_split_group().is_some() {
+                                this.right.drawer = None;
+                            }
                             let target = this
                                 .terminals
                                 .active
@@ -350,6 +427,9 @@ impl CodibyApp {
                         .child(icon(IconName::Plus, 12., theme::zinc_300()))
                         .child("new")
                         .on_click(cx.listener(move |this, _, window, cx| {
+                            if this.active_split_group().is_some() {
+                                this.right.drawer = None;
+                            }
                             let cwd = this.sessions.iter().find(|s| s.id == sid_new).map(|s| s.cwd.clone()).unwrap_or_default();
                             this.create_terminal(sid_new.clone(), serde_json::json!({"cwd": cwd}), cx);
                             this.focus_terminal(window, cx);

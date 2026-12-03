@@ -101,15 +101,21 @@ pub(crate) fn card_header(
 impl CodibyApp {
     /// Chat (+ preview split) and the right panel, inside the workspace card.
     /// `side` is the browser preview, shown beside the chat when no file is open.
+    /// `bottom_sheet` is the Terminal bottom sheet (if open), overlaid at the
+    /// bottom of the active chat pane alongside Resources/Agents drawers.
     pub(crate) fn render_session_area(
         &self,
         id: &str,
         side: Option<AnyElement>,
+        bottom_sheet: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let chat = match self.active_split_group() {
-            Some(group) => self.render_split_chats(&group, window, cx).into_any_element(),
+            Some(group) => {
+                let sheet = self.render_drawer(true, cx).or(bottom_sheet);
+                self.render_split_chats(&group, sheet, window, cx).into_any_element()
+            }
             None => self.render_chat(id, window, cx).into_any_element(),
         };
         // An open file takes the side over the browser / terminals, as the

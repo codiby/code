@@ -247,6 +247,32 @@ mod snapshot {
                 });
                 cx.background_executor().timer(Duration::from_millis(1200)).await;
             }
+            // `CODIBY_SNAPSHOT_DRAWER=resources|agents|terminal` opens that panel before the shot.
+            if let Ok(d) = std::env::var("CODIBY_SNAPSHOT_DRAWER") {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        match d.as_str() {
+                            "resources" => {
+                                v.right.drawer = Some(crate::right_panel::Drawer::Resources);
+                                if let Some(id) = v.active.clone() {
+                                    v.load_resources(&id, cx);
+                                }
+                            }
+                            "agents" => v.right.drawer = Some(crate::right_panel::Drawer::Agents),
+                            "terminal" => {
+                                if let Some(id) = v.active.clone() {
+                                    v.terminals.open.insert(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                        v.layout.sheet_anim = 1.;
+                        let _ = window;
+                        cx.notify();
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+            }
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;

@@ -547,19 +547,24 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// ⌘J: shows the terminal pane (a new shell when the session has none)
+    /// ⌘J: shows the terminal bottom sheet (a new shell when the session has none)
     /// and focuses it, or hides it and goes back to the composer.
     pub(crate) fn toggle_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sid) = self.active.clone() else { return };
         if self.terminals.open.remove(&sid) {
             self.composer.update(cx, |s, cx| s.focus(window, cx));
-        } else if let Some(pid) = self.terminals.active.get(&sid).cloned().or_else(|| self.terminals.lists.get(&sid).and_then(|l| l.first()).map(|t| t.proc_id.clone())) {
-            self.show_terminal(&sid, &pid, cx);
-            self.focus_terminal(window, cx);
-        } else if !is_fixture(&sid) {
-            self.spawn_terminal(window, cx);
         } else {
-            self.terminals.open.insert(sid);
+            if self.active_split_group().is_some() {
+                self.right.drawer = None;
+            }
+            if let Some(pid) = self.terminals.active.get(&sid).cloned().or_else(|| self.terminals.lists.get(&sid).and_then(|l| l.first()).map(|t| t.proc_id.clone())) {
+                self.show_terminal(&sid, &pid, cx);
+                self.focus_terminal(window, cx);
+            } else if !is_fixture(&sid) {
+                self.spawn_terminal(window, cx);
+            } else {
+                self.terminals.open.insert(sid);
+            }
         }
         cx.notify();
     }

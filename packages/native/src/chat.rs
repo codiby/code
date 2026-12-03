@@ -318,7 +318,7 @@ impl CodibyApp {
                             .child(thread)
                             .children(self.render_chat_find(cx)),
                     )
-                    .children(self.render_drawer(cx)),
+                    .children(self.render_drawer(false, cx)),
             )
             .child(
                 div()
@@ -333,7 +333,13 @@ impl CodibyApp {
 
     /// Renders 2 or 3 Dia-grouped sessions side by side, each with its own
     /// virtualized thread, header bar, ungroup button, and click-to-focus composer.
-    pub(crate) fn render_split_chats(&self, group: &[String], _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_split_chats(
+        &self,
+        group: &[String],
+        mut bottom_sheet: Option<AnyElement>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let pal = self.active_space_palette();
         let n = group.len().min(3);
         let mut row = div().size_full().min_w_0().flex().flex_row();
@@ -485,7 +491,9 @@ impl CodibyApp {
                     .into_any_element()
             };
 
+            let pane_sheet = if focused { bottom_sheet.take() } else { None };
             let pane = div()
+                .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
@@ -500,11 +508,11 @@ impl CodibyApp {
                         .min_h_0()
                         .min_w_0()
                         .flex()
-                        .child(scroll_box)
-                        .when(focused, |d| d.children(self.render_drawer(cx))),
+                        .child(scroll_box),
                 )
                 .child(bottom)
-                .when(focused, |d| d.children(self.render_terminals_bar(sid, cx)));
+                .when(focused, |d| d.children(self.render_terminals_bar(sid, cx)))
+                .children(pane_sheet);
 
             row = row.child(pane);
         }

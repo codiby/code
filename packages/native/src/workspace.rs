@@ -23,12 +23,17 @@ impl CodibyApp {
             (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
             (Some(id), NavView::Sessions) => {
                 let id = id.clone();
+                let in_split = self.active_split_group().is_some();
                 #[cfg(target_os = "macos")]
                 let browser = self.session_has_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
                 #[cfg(not(target_os = "macos"))]
                 let browser = None;
-                let browser = browser.or_else(|| self.render_terminal_pane(&id, window, cx));
-                self.render_session_area(&id, browser, window, cx).into_any_element()
+                let (side, bottom_sheet) = if in_split {
+                    (browser, self.render_terminal_pane(&id, true, window, cx))
+                } else {
+                    (browser.or_else(|| self.render_terminal_pane(&id, false, window, cx)), None)
+                };
+                self.render_session_area(&id, side, bottom_sheet, window, cx).into_any_element()
             }
             (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
         };

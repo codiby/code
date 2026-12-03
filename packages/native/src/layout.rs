@@ -109,6 +109,10 @@ pub(crate) struct Layout {
     sidebar_anim_from: f32,
     sidebar_anim_to: f32,
     sidebar_anim_start: Option<Instant>,
+    /// Animated bottom-sheet openness in `0.0..=1.0` (Resources, Agents, Terminal).
+    pub sheet_anim: f32,
+    sheet_key: Option<&'static str>,
+    sheet_anim_start: Option<Instant>,
     pub panel_w: f32,
     /// `None` until the Explorer grip is first dragged: the body fills the panel.
     pub files_h: Option<f32>,
@@ -175,6 +179,9 @@ impl Layout {
             sidebar_anim_from: sidebar_anim,
             sidebar_anim_to: sidebar_anim,
             sidebar_anim_start: None,
+            sheet_anim: 1.,
+            sheet_key: None,
+            sheet_anim_start: None,
             // `Number(...) || 240`, clamped when set.
             panel_w: num(&map, K_PANEL).filter(|n| *n != 0.).map_or(PANEL_DEFAULT, |n| n.clamp(PANEL_MIN, PANEL_MAX)),
             files_h: num(&map, K_FILES).filter(|n| *n >= CARD_MIN),
@@ -281,6 +288,34 @@ impl Layout {
         self.sidebar_anim_from = v;
         self.sidebar_anim_to = v;
         self.sidebar_anim_start = None;
+    }
+
+    /// Advances the bottom-sheet slide-up animation (`180ms` cubic ease-out).
+    pub(crate) fn tick_sheet_anim(&mut self, active_sheet: Option<&'static str>) -> bool {
+        if active_sheet != self.sheet_key {
+            self.sheet_key = active_sheet;
+            if active_sheet.is_some() {
+                self.sheet_anim = 0.05;
+                self.sheet_anim_start = Some(Instant::now());
+                return true;
+            } else {
+                self.sheet_anim = 0.;
+                self.sheet_anim_start = None;
+                return false;
+            }
+        }
+        let Some(start) = self.sheet_anim_start else {
+            return false;
+        };
+        let t = (start.elapsed().as_secs_f32() / 0.18).clamp(0., 1.);
+        self.sheet_anim = ease_out_cubic(t);
+        if t >= 1. {
+            self.sheet_anim = 1.;
+            self.sheet_anim_start = None;
+            false
+        } else {
+            true
+        }
     }
 
     pub(crate) fn dragging(&self, handle: Handle) -> bool {

@@ -195,6 +195,11 @@ impl CodibyApp {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right.drawer = if this.right.drawer == Some(Drawer::Resources) { None } else { Some(Drawer::Resources) };
                         if this.right.drawer.is_some() {
+                            if this.active_split_group().is_some() {
+                                if let Some(sid) = this.active.clone() {
+                                    this.terminals.open.remove(&sid);
+                                }
+                            }
                             if let Some(id) = this.right.session.clone() {
                                 this.load_resources(&id, cx);
                             }
@@ -239,107 +244,204 @@ impl CodibyApp {
                     })
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right.drawer = if this.right.drawer == Some(Drawer::Agents) { None } else { Some(Drawer::Agents) };
+                        if this.right.drawer.is_some() && this.active_split_group().is_some() {
+                            if let Some(sid) = this.active.clone() {
+                                this.terminals.open.remove(&sid);
+                            }
+                        }
                         cx.notify();
                     })),
             )
     }
 
-    pub(crate) fn render_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let el = match self.right.drawer? {
-            Drawer::Resources => self.render_resources(cx).into_any_element(),
-            Drawer::Agents => self.render_agents(cx).into_any_element(),
+    /// Renders Resources or Agents: as a responsive bottom sheet when inside a
+    /// Dia split view (`as_sheet == true`), or as the standard 440px side drawer
+    /// in normal single-session mode (`as_sheet == false`).
+    pub(crate) fn render_drawer(&self, as_sheet: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let panel = match self.right.drawer? {
+            Drawer::Resources => self.render_resources(as_sheet, cx).into_any_element(),
+            Drawer::Agents => self.render_agents(as_sheet, cx).into_any_element(),
         };
-        Some(el)
-    }
-
-    fn drawer_shell(&self, glyph: IconName, tint: u32, title: &'static str, meta: String, cx: &mut Context<Self>) -> Div {
-        div()
-            .w(px(440.))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .bg(theme::surface())
-            .border_l_1()
-            .border_color(theme::border())
-            .child(
-                div()
-                    .h(px(48.))
-                    .flex_none()
-                    .pl(px(16.))
-                    .pr(px(12.))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(icon(glyph, 16., rgb(tint)))
-                    .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(title))
-                    .child(div().ml_auto().text_size(px(11.)).text_color(theme::zinc_600()).child(meta))
-                    .child(
-                        div()
-                            .id("drawer-close")
-                            .size(px(28.))
-                            .rounded(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .hover(|s| s.bg(theme::surface_lighter()))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
+        if !as_sheet {
+            return Some(panel);
+        }
+        let light = theme::is_light();
+        let p = self.layout.sheet_anim.clamp(0.05, 1.);
+        Some(
+            div()
+                .id("drawer-bottom-sheet-backdrop")
+                .occlude()
+                .absolute()
+                .inset_0()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .child(
+                    div()
+                        .id("drawer-bottom-sheet-scrim")
+                        .flex_1()
+                        .min_h(px(48.))
+                        .w_full()
+                        .bg(hsla(0., 0., 0., (if light { 0.20 } else { 0.44 }) * p))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                cx.stop_propagation();
                                 this.right.drawer = None;
                                 cx.notify();
-                            }))
-                            .child(icon(IconName::X, 15., theme::zinc_500())),
-                    ),
-            )
+                            }),
+                        ),
+                )
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
-    fn render_resources(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn drawer_shell(&self, as_sheet: bool, glyph: IconName, tint: u32, title: &'static str, meta: String, cx: &mut Context<Self>) -> Stateful<Div> {
+        let light = theme::is_light();
+        let p = self.layout.sheet_anim.clamp(0.05, 1.);
+        let base = if as_sheet {
+            div()
+                .id("drawer-bottom-sheet")
+                .w_full()
+                .min_w_0()
+                .h(relative(0.60 * p))
+                .when(p >= 0.99, |d| d.min_h(px(260.)).max_h(px(560.)))
+                .flex_none()
+                .flex()
+                .flex_col()
+                .rounded_t(px(16.))
+                .overflow_hidden()
+                .bg(theme::surface())
+                .border_t_1()
+                .border_l_1()
+                .border_r_1()
+                .border_color(theme::border_light())
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., if light { 0.18 } else { 0.55 }),
+                    offset: point(px(0.), px(-8.)),
+                    blur_radius: px(24.),
+                    spread_radius: px(-4.),
+                    inset: false,
+                }])
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .h(px(14.))
+                        .flex_none()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(div().w(px(36.)).h(px(4.)).rounded_full().bg(theme::border_light())),
+                )
+        } else {
+            div()
+                .id("drawer-side-panel")
+                .w(px(440.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .bg(theme::surface())
+                .border_l_1()
+                .border_color(theme::border())
+        };
+        base.child(
+            div()
+                .h(px(if as_sheet { 40. } else { 48. }))
+                .flex_none()
+                .pl(px(16.))
+                .pr(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .border_b_1()
+                .border_color(theme::border())
+                .child(icon(glyph, if as_sheet { 15. } else { 16. }, rgb(tint)))
+                .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(title))
+                .child(div().ml_auto().min_w_0().truncate().text_size(px(11.)).text_color(theme::zinc_600()).child(meta))
+                .child(
+                    div()
+                        .id("drawer-close")
+                        .size(px(28.))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(theme::surface_lighter()))
+                        .cursor_pointer()
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.right.drawer = None;
+                            cx.notify();
+                        }))
+                        .child(icon(IconName::X, 15., theme::zinc_500())),
+                ),
+        )
+    }
+
+    fn render_resources(&self, as_sheet: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let items = &self.right.resources;
         let filter = self.right.resource_filter;
         let meta = format!("{} {}", items.len(), if items.len() == 1 { "item" } else { "items" });
-        let filters = div().flex().gap(px(6.)).px(px(16.)).py(px(12.)).border_b_1().border_color(theme::border()).children(
-            [("all", "All"), ("image", "Images"), ("mockup", "Mockups"), ("file", "Files")].map(|(key, label)| {
-                let n = items.iter().filter(|r| in_filter(r, key)).count();
-                filter_btn(SharedString::from(format!("rf-{key}")), label, n, filter == key).on_click(cx.listener(move |this, _, _, cx| {
-                    this.right.resource_filter = key;
-                    cx.notify();
-                }))
-            }),
-        );
+        let filters = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(if as_sheet { 10. } else { 12. }))
+            .border_b_1()
+            .border_color(theme::border())
+            .children(
+                [("all", "All"), ("image", "Images"), ("mockup", "Mockups"), ("file", "Files")].map(|(key, label)| {
+                    let n = items.iter().filter(|r| in_filter(r, key)).count();
+                    filter_btn(SharedString::from(format!("rf-{key}")), label, n, filter == key).on_click(cx.listener(move |this, _, _, cx| {
+                        this.right.resource_filter = key;
+                        cx.notify();
+                    }))
+                }),
+            );
         let shown: Vec<&Resource> = items.iter().filter(|r| in_filter(r, filter)).collect();
         let body = if self.right.resources_loading && items.is_empty() {
             div().px(px(4.)).py(px(8.)).text_size(px(12.)).text_color(theme::zinc_600()).child("Loading…").into_any_element()
         } else if shown.is_empty() {
-            empty_state(IconName::LayoutGrid, "No resources yet.", "Images you share and mockups the agent generates show up here.", 220.)
+            empty_state(IconName::LayoutGrid, "No resources yet.", "Images you share and mockups the agent generates show up here.", 240., as_sheet)
         } else {
-            let mut grid = div().flex().flex_wrap().gap(px(14.));
+            let mut grid = div().flex().flex_wrap().gap(px(if as_sheet { 12. } else { 14. }));
             for r in shown {
-                grid = grid.child(resource_card(r));
+                grid = grid.child(resource_card(r, as_sheet));
             }
             grid.into_any_element()
         };
-        self.drawer_shell(IconName::LayoutGrid, VIOLET_300, "Resources", meta, cx)
+        self.drawer_shell(as_sheet, IconName::LayoutGrid, VIOLET_300, "Resources", meta, cx)
             .child(filters)
             .child(div().id("resources-body").flex_1().min_h_0().overflow_y_scroll().p(px(16.)).child(body))
     }
 
-    fn render_agents(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_agents(&self, as_sheet: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let (running, done) = split_tasks(self.right.session.as_ref().and_then(|s| self.right.tasks.get(s)));
         let filter = self.right.agent_filter;
         let now = now_ms();
         let meta = format!("{} running · {} done", running.len(), done.len());
-        let filters = div().flex().gap(px(6.)).px(px(16.)).py(px(12.)).border_b_1().border_color(theme::border()).children(
-            [("all", "All", running.len() + done.len()), ("running", "Running", running.len()), ("done", "Completed", done.len())].map(
-                |(key, label, n)| {
-                    filter_btn(SharedString::from(format!("af-{key}")), label, n, filter == key).on_click(cx.listener(move |this, _, _, cx| {
-                        this.right.agent_filter = key;
-                        cx.notify();
-                    }))
-                },
-            ),
-        );
+        let filters = div()
+            .flex()
+            .flex_wrap()
+            .gap(px(6.))
+            .px(px(16.))
+            .py(px(if as_sheet { 10. } else { 12. }))
+            .border_b_1()
+            .border_color(theme::border())
+            .children(
+                [("all", "All", running.len() + done.len()), ("running", "Running", running.len()), ("done", "Completed", done.len())].map(
+                    |(key, label, n)| {
+                        filter_btn(SharedString::from(format!("af-{key}")), label, n, filter == key).on_click(cx.listener(move |this, _, _, cx| {
+                            this.right.agent_filter = key;
+                            cx.notify();
+                        }))
+                    },
+                ),
+            );
         let shown: Vec<&Task> = running.iter().chain(done.iter()).collect();
         let totals = (
             shown.iter().map(|t| t.total_tokens).sum::<f64>(),
@@ -353,6 +455,7 @@ impl CodibyApp {
                 "No sub-agents yet.",
                 "When the agent delegates work to sub-agents or a workflow, they show up here live.",
                 240.,
+                as_sheet,
             ));
         } else {
             let label = |text: &'static str| {
@@ -374,13 +477,15 @@ impl CodibyApp {
                 }
             }
         }
-        self.drawer_shell(IconName::Bot, CYAN_300, "Agents", meta, cx)
+        self.drawer_shell(as_sheet, IconName::Bot, CYAN_300, "Agents", meta, cx)
             .child(filters)
             .when(!shown.is_empty(), |d| {
                 d.child(
                     div()
                         .flex()
-                        .gap(px(14.))
+                        .flex_wrap()
+                        .gap_x(px(14.))
+                        .gap_y(px(4.))
                         .px(px(16.))
                         .py(px(8.))
                         .border_b_1()
@@ -440,10 +545,11 @@ fn stat(value: String, suffix: &'static str) -> impl IntoElement {
     div().flex().child(div().text_color(theme::zinc_400()).child(value)).child(suffix)
 }
 
-fn empty_state(glyph: IconName, title: &'static str, body: &'static str, max_w: f32) -> AnyElement {
+fn empty_state(glyph: IconName, title: &'static str, body: &'static str, max_w: f32, as_sheet: bool) -> AnyElement {
     div()
-        .size_full()
-        .min_h(px(500.))
+        .w_full()
+        .when(as_sheet, |d| d.py(px(40.)))
+        .when(!as_sheet, |d| d.size_full().min_h(px(500.)))
         .flex()
         .flex_col()
         .items_center()
@@ -457,7 +563,7 @@ fn empty_state(glyph: IconName, title: &'static str, body: &'static str, max_w: 
         .into_any_element()
 }
 
-fn resource_card(r: &Resource) -> impl IntoElement {
+fn resource_card(r: &Resource, as_sheet: bool) -> impl IntoElement {
     let (glyph, tint, tag) = match r.kind.as_str() {
         "image" => (IconName::Image, Hsla::from(rgb(SKY_300)).opacity(0.7), SKY_300),
         "mockup" => (IconName::LayoutGrid, Hsla::from(rgb(VIOLET_400)).opacity(0.6), VIOLET_300),
@@ -466,7 +572,7 @@ fn resource_card(r: &Resource) -> impl IntoElement {
     };
     let ext = if r.ext.is_empty() { r.kind.clone() } else { r.ext.clone() };
     div()
-        .w(px(196.))
+        .w(px(if as_sheet { 172. } else { 196. }))
         .rounded(px(12.))
         .overflow_hidden()
         .bg(theme::surface_light())
