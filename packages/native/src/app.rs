@@ -559,7 +559,7 @@ impl Render for CodibyApp {
         let selection_bar = self.render_selection_bar(cx);
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
-        let space_overlays = self.render_space_overlays(cx);
+        let space_overlays = self.render_space_overlays(window, cx);
         let drag_capture = self.render_drag_capture(cx);
         let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them

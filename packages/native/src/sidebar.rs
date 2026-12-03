@@ -4,6 +4,7 @@
 //! rail with live cross-Space activity badges.
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::Input;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -690,8 +691,10 @@ impl CodibyApp {
 
     pub(crate) fn render_session_row(&self, s: &SessionInfo, pinned: bool, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> impl IntoElement {
         let active = self.nav == NavView::Sessions && self.active.as_deref() == Some(s.id.as_str());
+        let menu_open = self.spaces.session_menu.as_ref().is_some_and(|m| m.session_id == s.id);
         let dot = self.dot_state(s);
         let id = s.id.clone();
+        let ctx_id = s.id.clone();
         let pin_id = s.id.clone();
         let age = tree::format_age(if s.last_sent_at > 0.0 { s.last_sent_at } else { s.updated_at }, now);
 
@@ -703,6 +706,40 @@ impl CodibyApp {
             Dot::Done => (theme::dot_run(), false),
             Dot::Idle | Dot::Off => (theme::dot_idle(), false),
         };
+
+        // Inline rename input when this row is being renamed.
+        if let Some(renaming) = self.spaces.renaming.as_ref().filter(|r| r.session_id == s.id) {
+            return div()
+                .id(SharedString::from(format!("tab-rename-{}", s.id)))
+                .w_full()
+                .h(px(30.))
+                .px(px(6.))
+                .rounded(px(7.))
+                .bg(pal.row_active)
+                .border_1()
+                .border_color(pal.accent_border)
+                .flex()
+                .items_center()
+                .gap(px(6.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.spaces.renaming = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .size(px(7.))
+                        .flex_none()
+                        .rounded_full()
+                        .border_1()
+                        .border_color(dot_color)
+                        .when(dot_filled, |d| d.bg(dot_color)),
+                )
+                .child(div().flex_1().min_w_0().child(Input::new(&renaming.input).appearance(false).text_size(px(12.5))));
+        }
 
         let pin_btn = div()
             .id(SharedString::from(format!("pin-{}", s.id)))
@@ -730,8 +767,8 @@ impl CodibyApp {
             .items_center()
             .gap(px(8.))
             .text_size(px(12.5))
-            .text_color(if active { theme::zinc_100() } else { theme::zinc_400() })
-            .when(active, |d| {
+            .text_color(if active || menu_open { theme::zinc_100() } else { theme::zinc_400() })
+            .when(active || menu_open, |d| {
                 d.bg(pal.row_active)
                     .border_1()
                     .border_color(if pal.is_tinted { pal.accent_border } else { pal.shell_border })
@@ -740,6 +777,13 @@ impl CodibyApp {
             .hover(move |st| st.bg(pal.row_hover).text_color(theme::zinc_200()))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.select_session(id.clone(), cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.open_session_menu(ctx_id.clone(), ev.position, cx);
+                }),
+            )
             .child(
                 div()
                     .size(px(7.))

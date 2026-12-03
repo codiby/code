@@ -6,9 +6,10 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::api::{self, SessionInfo};
 use crate::app::CodibyApp;
@@ -72,6 +73,20 @@ pub(crate) struct ClearToast {
     pub generation: u64,
 }
 
+/// Right-click context menu on a sidebar session row.
+#[derive(Clone, Debug)]
+pub(crate) struct SessionMenu {
+    pub session_id: String,
+    pub pos: Point<Pixels>,
+}
+
+/// Active inline rename input for a sidebar session row.
+pub(crate) struct SessionRename {
+    pub session_id: String,
+    pub input: Entity<InputState>,
+    _sub: Subscription,
+}
+
 #[derive(Default)]
 pub(crate) struct SpacesState {
     /// `None` = All Spaces; `Some(key)` = focused on a single Space (`Section::key`).
@@ -80,6 +95,10 @@ pub(crate) struct SpacesState {
     pub tint_popover: bool,
     /// Titlebar Space switcher dropdown open.
     pub switcher_open: bool,
+    /// Right-click context menu on a sidebar session row.
+    pub session_menu: Option<SessionMenu>,
+    /// Inline rename state for a sidebar session row.
+    pub renaming: Option<SessionRename>,
     /// Last active session remembered per Space key (`__all__` for All Spaces).
     pub last_session: HashMap<String, String>,
     /// Undo toast after clicking "Clear" on Today sessions.
@@ -530,20 +549,155 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Dismisses open Space popovers (tint picker, titlebar switcher).
+    /// Dismisses open Space popovers (tint picker, titlebar switcher, session context menu).
     pub(crate) fn close_space_popovers(&mut self) {
         self.spaces.tint_popover = false;
         self.spaces.switcher_open = false;
+        self.spaces.session_menu = None;
     }
 
     /// Whether any Space overlay popover is open (used to hide native `cx-html` views).
     pub(crate) fn space_popover_open(&self) -> bool {
-        self.spaces.tint_popover || self.spaces.switcher_open
+        self.spaces.tint_popover || self.spaces.switcher_open || self.spaces.session_menu.is_some()
+    }
+
+    /// Opens the right-click context menu for a sidebar session row.
+    pub(crate) fn open_session_menu(&mut self, session_id: String, pos: Point<Pixels>, cx: &mut Context<Self>) {
+        self.spaces.tint_popover = false;
+        self.spaces.switcher_open = false;
+        self.spaces.session_menu = Some(SessionMenu { session_id, pos });
+        cx.notify();
+    }
+
+    /// Starts inline rename for `session_id` inside the sidebar row.
+    pub(crate) fn start_rename_session(&mut self, session_id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.spaces.session_menu = None;
+        let current_name = self
+            .sessions
+            .iter()
+            .find(|s| s.id == session_id)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let input = cx.new(|cx| {
+            let mut st = InputState::new(window, cx).placeholder("Session name");
+            st.set_value(current_name, window, cx);
+            st
+        });
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _window, cx| match ev {
+            InputEvent::PressEnter { .. } => this.commit_rename_session(cx),
+            InputEvent::Blur => {
+                this.spaces.renaming = None;
+                cx.notify();
+            }
+            _ => {}
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.spaces.renaming = Some(SessionRename { session_id, input, _sub: sub });
+        cx.notify();
+    }
+
+    /// Commits the active inline session rename (`PATCH /sessions/:id`).
+    pub(crate) fn commit_rename_session(&mut self, cx: &mut Context<Self>) {
+        let Some(r) = self.spaces.renaming.take() else { return };
+        let name = r.input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            cx.notify();
+            return;
+        }
+        let id = r.session_id;
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.name = name.clone();
+        }
+        self.rebuild_sections();
+        let port = self.port_for(&id);
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{id}"), &json!({"name": name})) {
+                    eprintln!("codiby: rename session: {e}");
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// Forks a session (`POST /sessions/:id/branch`) and opens the newly created fork.
+    pub(crate) fn fork_session(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.spaces.session_menu = None;
+        let port = self.port_for(id);
+        let sid = id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let forked = cx
+                .background_executor()
+                .spawn(async move {
+                    let res = api::send_json(port, "POST", &format!("/sessions/{sid}/branch"), &json!({}));
+                    match res {
+                        Ok(v) => v.get("id").and_then(Value::as_str).map(str::to_owned),
+                        Err(e) => {
+                            eprintln!("codiby: fork session: {e}");
+                            None
+                        }
+                    }
+                })
+                .await;
+            if let Some(new_id) = forked {
+                let _ = this.update(cx, |this, cx| this.open_session(new_id, cx));
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Archives a session from the sidebar (`PATCH /sessions/:id { status: "archived" }`).
+    pub(crate) fn archive_session_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.spaces.session_menu = None;
+        if self.active.as_deref() == Some(id) {
+            if let Some(prev) = self.active.take() {
+                self.activity_left(&prev);
+            }
+        }
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            s.status = "archived".into();
+        }
+        self.rebuild_sections();
+        let port = self.port_for(id);
+        let sid = id.to_owned();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"status": "archived"})) {
+                    eprintln!("codiby: archive session: {e}");
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    /// Permanently deletes a session (`DELETE /sessions/:id`).
+    pub(crate) fn delete_session_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.spaces.session_menu = None;
+        if self.active.as_deref() == Some(id) {
+            if let Some(prev) = self.active.take() {
+                self.activity_left(&prev);
+            }
+        }
+        self.sessions.retain(|s| s.id != id);
+        self.chats.remove(id);
+        self.rebuild_sections();
+        let port = self.port_for(id);
+        let sid = id.to_owned();
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = api::send_json(port, "DELETE", &format!("/sessions/{sid}"), &Value::Null) {
+                    eprintln!("codiby: delete session: {e}");
+                }
+            })
+            .detach();
+        cx.notify();
     }
 
     /// Renders the floating overlays owned by Spaces: the Space Tint customizer,
-    /// the Titlebar Space Switcher dropdown, and the Clear-Today Undo toast.
-    pub(crate) fn render_space_overlays(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// the Titlebar Space Switcher dropdown, the session right-click menu, and
+    /// the Clear-Today Undo toast.
+    pub(crate) fn render_space_overlays(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut out = Vec::new();
         if self.spaces.tint_popover {
             if let Some(el) = self.render_tint_popover(cx) {
@@ -553,10 +707,101 @@ impl CodibyApp {
         if self.spaces.switcher_open {
             out.push(self.render_space_switcher_popover(cx));
         }
+        if let Some(el) = self.render_session_menu(window, cx) {
+            out.push(el);
+        }
         if let Some(toast) = self.render_clear_toast(cx) {
             out.push(toast);
         }
         out
+    }
+
+    fn render_session_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.spaces.session_menu.as_ref()?;
+        let vp = window.viewport_size();
+        let menu_w = 164.;
+        let menu_h = 142.;
+        let x = f32::from(menu.pos.x).clamp(8., (f32::from(vp.width) - menu_w - 8.).max(8.));
+        let y = f32::from(menu.pos.y).clamp(8., (f32::from(vp.height) - menu_h - 8.).max(8.));
+
+        let sid_rename = menu.session_id.clone();
+        let sid_fork = menu.session_id.clone();
+        let sid_archive = menu.session_id.clone();
+        let sid_delete = menu.session_id.clone();
+
+        let item = |id: &'static str, glyph: IconName, label: &'static str, danger: bool| {
+            let fg = if danger { theme::rose_300() } else { theme::zinc_200() };
+            let ic = if danger { theme::rose_300() } else { theme::zinc_400() };
+            div()
+                .id(id)
+                .h(px(28.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .text_size(px(12.5))
+                .text_color(fg)
+                .hover(move |s| s.bg(if danger { theme::red_500_10() } else { theme::surface_lighter() }))
+                .cursor_pointer()
+                .child(icon(glyph, 13.5, ic))
+                .child(label)
+        };
+
+        let panel = div()
+            .id("session-context-menu")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(menu_w))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(theme::rgb(0x1c1d22))
+            .border_1()
+            .border_color(theme::border_light())
+            .shadow(vec![BoxShadow {
+                color: hsla(0., 0., 0., 0.5),
+                offset: point(px(0.), px(12.)),
+                blur_radius: px(28.),
+                spread_radius: px(-6.),
+                inset: false,
+            }])
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(item("ctx-rename", IconName::Pencil, "Rename", false).on_click(cx.listener(move |this, _, window, cx| {
+                this.start_rename_session(sid_rename.clone(), window, cx);
+            })))
+            .child(item("ctx-fork", IconName::GitFork, "Fork", false).on_click(cx.listener(move |this, _, _, cx| {
+                this.fork_session(&sid_fork, cx);
+            })))
+            .child(item("ctx-archive", IconName::Archive, "Archive", false).on_click(cx.listener(move |this, _, _, cx| {
+                this.archive_session_by_id(&sid_archive, cx);
+            })))
+            .child(div().h(px(1.)).my(px(3.)).mx(px(4.)).bg(theme::border()))
+            .child(item("ctx-delete", IconName::Trash, "Delete", true).on_click(cx.listener(move |this, _, _, cx| {
+                this.delete_session_by_id(&sid_delete, cx);
+            })));
+
+        Some(
+            div()
+                .id("session-menu-scrim")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.spaces.session_menu = None;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                    this.spaces.session_menu = None;
+                    cx.notify();
+                }))
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     fn render_tint_popover(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
