@@ -16,12 +16,15 @@ use crate::app::CodibyApp;
 use crate::theme;
 
 /// One entry of the virtualized thread.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub(crate) enum Row {
     /// The thread's top padding.
     Top,
     /// `messages[i]`.
     Msg(usize),
+    /// A collapsed/expandable run of consecutive collapsible tool calls (and
+    /// any interleaved thoughts), matching Electron's `ToolRunBubble`/`ToolSteps`.
+    ToolRun { indices: Rc<[usize]>, is_tail: bool },
     Perm,
     Thinking,
     Partial,
@@ -31,6 +34,166 @@ pub(crate) enum Row {
     Loading,
     /// The thread's bottom padding.
     Bottom,
+}
+
+/// Tools whose card carries direct user interaction and must never be folded
+/// into a one-line tool run summary (`NEVER_COLLAPSE` in `tool-runs.ts`).
+const NEVER_COLLAPSE_TOOLS: &[&str] = &[
+    "Agent",
+    "AskUserQuestion",
+    "ExitPlanMode",
+    "EnterPlanMode",
+    "TodoWrite",
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskGet",
+    "TaskList",
+];
+
+fn is_collapsible_tool(m: &ChatMessage) -> bool {
+    if m.is_tool_result {
+        return false;
+    }
+    let Some(name) = m.tool_name.as_deref() else {
+        return false;
+    };
+    !NEVER_COLLAPSE_TOOLS.contains(&name) && !name.ends_with("mockup_write")
+}
+
+/// Groups contiguous collapsible tool calls (plus any interleaved thinking)
+/// into `Row::ToolRun` entries while leaving regular user/assistant messages
+/// completely ungrouped.
+fn fold_tool_runs(messages: &[ChatMessage], visible: &[usize], streaming: bool, has_partial_text: bool) -> Vec<Row> {
+    let mut out = Vec::with_capacity(visible.len());
+    let mut i = 0;
+    while i < visible.len() {
+        let m = &messages[visible[i]];
+        if is_collapsible_tool(m) || m.is_thinking {
+            let mut j = i;
+            let mut tools = 0usize;
+            while j < visible.len() {
+                let cur = &messages[visible[j]];
+                if is_collapsible_tool(cur) {
+                    tools += 1;
+                    j += 1;
+                } else if cur.is_thinking {
+                    j += 1;
+                } else {
+                    break;
+                }
+            }
+            let is_tail = j == visible.len();
+            let live_tail = is_tail && streaming && !has_partial_text;
+            // Fold when 2+ items (with at least 1 tool) OR a single live tool at the tail.
+            if tools > 0 && (j - i >= 2 || live_tail) {
+                let indices: Rc<[usize]> = Rc::from(&visible[i..j]);
+                out.push(Row::ToolRun { indices, is_tail });
+                i = j;
+                continue;
+            }
+        }
+        out.push(Row::Msg(visible[i]));
+        i += 1;
+    }
+    out
+}
+
+/// Shortens `mcp__server__action_name` → `action name` (`shortToolName` in `tool-runs.ts`).
+fn short_tool_name(name: &str) -> String {
+    let action = if name.starts_with("mcp__") {
+        name.rsplit("__").next().unwrap_or(name)
+    } else {
+        name
+    };
+    action.replace('_', " ")
+}
+
+fn path_basename(path: &str) -> &str {
+    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path)
+}
+
+/// Strips leading `cd ... &&` and trailing output redirection (`shortCommand` in `tool-steps.ts`).
+fn short_command(command: &str) -> String {
+    let mut s = command.trim().lines().next().unwrap_or("").trim().to_owned();
+    loop {
+        let trimmed = s.trim_start();
+        if let Some(rest) = trimmed.strip_prefix("cd ") {
+            if let Some(pos) = rest.find("&&").or_else(|| rest.find(';')) {
+                let skip = if rest[pos..].starts_with("&&") { 2 } else { 1 };
+                s = rest[pos + skip..].trim_start().to_owned();
+                continue;
+            }
+        }
+        break;
+    }
+    for suffix in ["2>&1", "2>/dev/null"] {
+        if let Some(stripped) = s.strip_suffix(suffix) {
+            s = stripped.trim_end().to_owned();
+        }
+    }
+    if s.chars().count() > 80 {
+        format!("{}…", s.chars().take(77).collect::<String>())
+    } else {
+        s
+    }
+}
+
+/// One-line description of what a tool step is currently doing (`stepLabel` in `ToolSteps.tsx`).
+fn tool_step_label(m: &ChatMessage, running: bool) -> String {
+    if m.is_thinking {
+        return "Thinking…".into();
+    }
+    let name = m.tool_name.as_deref().unwrap_or("Tool");
+    let lower = name.to_ascii_lowercase();
+    let input = m.tool_input.as_ref();
+    let str_of = |keys: &[&str]| -> Option<&str> {
+        let v = input?;
+        keys.iter().find_map(|k| v.get(*k).and_then(Value::as_str)).filter(|s| !s.is_empty())
+    };
+    match lower.as_str() {
+        "read" => {
+            let verb = if running { "Reading" } else { "Read" };
+            match str_of(&["file_path", "filePath", "path"]) {
+                Some(p) => format!("{verb} {}", path_basename(p)),
+                None => verb.into(),
+            }
+        }
+        "grep" | "glob" => {
+            let verb = if running { "Searching" } else { "Searched" };
+            match str_of(&["pattern", "query", "path"]) {
+                Some(pat) => format!("{verb} \"{pat}\""),
+                None => verb.into(),
+            }
+        }
+        "edit" | "multiedit" | "codexedit" => {
+            let verb = if running { "Editing" } else { "Edited" };
+            match str_of(&["file_path", "filePath", "path"]) {
+                Some(p) => format!("{verb} {}", path_basename(p)),
+                None => verb.into(),
+            }
+        }
+        "write" => {
+            let verb = if running { "Creating" } else { "Created" };
+            match str_of(&["file_path", "filePath", "path"]) {
+                Some(p) => format!("{verb} {}", path_basename(p)),
+                None => verb.into(),
+            }
+        }
+        "bash" => match str_of(&["command", "description"]) {
+            Some(cmd) => short_command(cmd),
+            None => "Bash".into(),
+        },
+        _ => {
+            let short = short_tool_name(name);
+            match str_of(&["description", "query", "url", "pattern", "name", "file_path", "path", "command"]) {
+                Some(d) => {
+                    let clip = if d.chars().count() > 60 { format!("{}…", d.chars().take(57).collect::<String>()) } else { d.to_owned() };
+                    format!("{short} {clip}")
+                }
+                None => short,
+            }
+        }
+    }
 }
 
 /// Find-in-chat bar (`ChatFindWidget.tsx`): ⌘F, live matches across the active
@@ -48,8 +211,8 @@ pub(crate) struct ChatFind {
 #[derive(Default)]
 pub(crate) struct ThreadCache {
     session: String,
-    /// (rev, len, buffer address, loaded) of the messages it was built from.
-    built: Option<(u64, usize, usize, bool)>,
+    /// (rev, len, buffer address, loaded, streaming, has_partial_text) of the messages it was built from.
+    built: Option<(u64, usize, usize, bool, bool, bool)>,
     body: Vec<Row>,
     body_keys: Vec<u64>,
     rows: Vec<Row>,
@@ -98,12 +261,12 @@ fn queued_key(q: &crate::api::QueuedMessage) -> u64 {
     h.finish()
 }
 
-fn tail_key(row: Row) -> u64 {
+fn tail_key(row: &Row) -> u64 {
     // Out of the range a hash is likely to hit, one per kind.
     u64::MAX - row_kind(row)
 }
 
-fn row_kind(row: Row) -> u64 {
+fn row_kind(row: &Row) -> u64 {
     match row {
         Row::Top => 0,
         Row::Msg(_) => 1,
@@ -114,7 +277,20 @@ fn row_kind(row: Row) -> u64 {
         Row::Loading => 6,
         Row::Bottom => 7,
         Row::Queued(_) => 8,
+        Row::ToolRun { .. } => 9,
     }
+}
+
+fn tool_run_key(indices: &[usize], is_tail: bool, streaming: bool, has_partial: bool, messages: &[ChatMessage], env: &ThreadEnv) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("tool_run", indices.len(), is_tail, is_tail && streaming && !has_partial).hash(&mut h);
+    for &i in indices {
+        if let Some(m) = messages.get(i) {
+            row_key(m, env.result_of(&m.id, messages)).hash(&mut h);
+        }
+    }
+    h.finish()
 }
 
 impl CodibyApp {
@@ -142,7 +318,7 @@ impl CodibyApp {
 
     fn sync_thread_slot(&self, slot: usize, id: &str, cx: &mut Context<Self>) {
         let chat = self.chats.get(id).filter(|c| c.loaded);
-        let built = chat.map(|c| (c.rev, c.messages.len(), c.messages.as_ptr() as usize, c.loaded));
+        let built = chat.map(|c| (c.rev, c.messages.len(), c.messages.as_ptr() as usize, c.loaded, c.streaming, !c.partial_text.is_empty()));
         let pane_list = self.pane_list(slot);
         let mut t = self.pane_thread(slot).borrow_mut();
         let switched = t.session != id;
@@ -155,13 +331,27 @@ impl CodibyApp {
             t.body.clear();
             t.body_keys.clear();
             if let Some(c) = chat {
-                for (i, m) in c.messages.iter().enumerate() {
-                    if m.parent_tool_use_id.is_some() || m.is_tool_result || t.env.hidden.contains(&m.id) {
-                        continue;
-                    }
-                    let result = t.env.result_of(&m.id, &c.messages);
-                    let key = row_key(m, result);
-                    t.body.push(Row::Msg(i));
+                let visible: Vec<usize> = c
+                    .messages
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.parent_tool_use_id.is_none() && !m.is_tool_result && !t.env.hidden.contains(&m.id))
+                    .map(|(i, _)| i)
+                    .collect();
+                let has_partial = !c.partial_text.is_empty();
+                let folded = fold_tool_runs(&c.messages, &visible, c.streaming, has_partial);
+                for row in folded {
+                    let key = match &row {
+                        Row::Msg(i) => {
+                            let m = &c.messages[*i];
+                            row_key(m, t.env.result_of(&m.id, &c.messages))
+                        }
+                        Row::ToolRun { indices, is_tail } => {
+                            tool_run_key(indices, *is_tail, c.streaming, has_partial, &c.messages, &t.env)
+                        }
+                        _ => tail_key(&row),
+                    };
+                    t.body.push(row);
                     t.body_keys.push(key);
                 }
             }
@@ -172,6 +362,7 @@ impl CodibyApp {
             }
             t.built = built;
         }
+        let has_live_tool_tail = matches!(t.body.last(), Some(Row::ToolRun { is_tail: true, .. }));
         let mut rows = vec![Row::Top];
         rows.extend_from_slice(&t.body);
         match chat {
@@ -184,7 +375,7 @@ impl CodibyApp {
                 }
                 if !c.partial_text.is_empty() {
                     rows.push(Row::Partial);
-                } else if c.streaming && c.perm_request.is_none() {
+                } else if c.streaming && c.perm_request.is_none() && !has_live_tool_tail {
                     rows.push(Row::Working);
                 }
                 // After the live reply, as the web's queued bubbles are.
@@ -194,11 +385,11 @@ impl CodibyApp {
         }
         rows.push(Row::Bottom);
         let mut keys = Vec::with_capacity(rows.len());
-        keys.push(tail_key(Row::Top));
+        keys.push(tail_key(&Row::Top));
         keys.extend_from_slice(&t.body_keys);
         keys.extend(rows[1 + t.body.len()..].iter().map(|r| match (r, chat) {
             (Row::Queued(i), Some(c)) => queued_key(&c.queued[*i]),
-            _ => tail_key(*r),
+            _ => tail_key(r),
         }));
 
         if switched {
@@ -224,7 +415,7 @@ impl CodibyApp {
     fn render_chat_row_slot(&mut self, slot: usize, ix: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let (row, sid, env) = {
             let t = self.pane_thread(slot).borrow();
-            (t.rows.get(ix).copied(), t.session.clone(), t.env.clone())
+            (t.rows.get(ix).cloned(), t.session.clone(), t.env.clone())
         };
         let col = div().w_full().min_w_0().max_w(px(864.)).px(px(16.));
         let center = |inner: Div| div().w_full().flex().justify_center().child(inner);
@@ -232,16 +423,21 @@ impl CodibyApp {
         let Some(c) = self.chats.get(&sid) else {
             return center(col.child(loading())).into_any_element();
         };
+        let pane_list = self.pane_list(slot).clone();
         let el = match row {
             Row::Top => return div().w_full().h(px(12.)).into_any_element(),
             Row::Bottom => return div().w_full().h(px(16.)).into_any_element(),
             Row::Msg(i) => c.messages.get(i).and_then(|m| {
                 crate::selection::with_owner(m.id.clone().into(), crate::selection::order_base(i), || render_message(m, &c.messages, &env, window, cx))
             }),
+            Row::ToolRun { indices, is_tail } => {
+                let live = is_tail && c.streaming && c.partial_text.is_empty();
+                Some(tool_run_row(&indices, live, &c.messages, &env, pane_list, window, cx))
+            }
             Row::Perm => c.perm_request.as_ref().map(|req| self.render_permission(&sid, req, cx)),
             Row::Thinking => Some(thought_row(&c.partial_thinking).into_any_element()),
             Row::Partial => Some(assistant_text(&c.partial_text, env.streaming_ctx("partial"), window, cx).into_any_element()),
-            Row::Working => Some(div().py(px(6.)).text_size(px(12.)).text_color(theme::zinc_500()).child("Working…").into_any_element()),
+            Row::Working => Some(working_row().into_any_element()),
             Row::Queued(i) => c.queued.get(i).map(|q| {
                 let (sid2, qid) = (sid.clone(), q.id.clone());
                 let cancel: Rc<dyn Fn(&mut Window, &mut App)> = {
@@ -524,7 +720,11 @@ impl CodibyApp {
     pub(crate) fn thread_row_of(&self, id: &str) -> Option<usize> {
         let t = self.thread.borrow();
         let c = self.chats.get(&t.session)?;
-        t.rows.iter().position(|r| matches!(r, Row::Msg(i) if c.messages.get(*i).is_some_and(|m| m.id == id)))
+        t.rows.iter().position(|r| match r {
+            Row::Msg(i) => c.messages.get(*i).is_some_and(|m| m.id == id),
+            Row::ToolRun { indices, .. } => indices.iter().any(|&i| c.messages.get(i).is_some_and(|m| m.id == id)),
+            _ => false,
+        })
     }
 
     /// Follows the end of the thread again, as after opening it.
@@ -892,11 +1092,216 @@ pub(crate) fn thought_row(text: &str) -> impl IntoElement {
         .child(div().flex_1().min_w_0().truncate().italic().text_color(Hsla::from(theme::zinc_500()).opacity(0.8)).child(first))
 }
 
+/// Animated teal loader matching Electron's `ToolSteps` (`RunLine`) spinner.
+fn tool_spinner(id: impl Into<ElementId>) -> impl IntoElement {
+    div()
+        .size(px(16.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(
+            svg()
+                .path(IconName::LoaderCircle.path())
+                .size(px(13.))
+                .text_color(gpui_kit::rgb(0x2dd4bf))
+                .with_animation(
+                    id,
+                    Animation::new(std::time::Duration::from_millis(850)).repeat(),
+                    |el, delta| el.with_transformation(Transformation::rotate(percentage(delta))),
+                ),
+        )
+}
+
+/// Live fallback indicator while the model is thinking/working before emitting
+/// its first tool call or text delta.
+fn working_row() -> impl IntoElement {
+    div()
+        .w_full()
+        .py(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.))
+        .text_color(theme::zinc_500())
+        .child(tool_spinner("chat-working-spin"))
+        .child("Working…")
+}
+
+/// Collapsed/expandable run of consecutive tool calls (and interleaved
+/// thoughts), matching Electron's `ToolSteps` / `RunLine`:
+/// - Running: `◌ 🔧 <current tool label>   [N failed] ›`
+/// - Settled: `› 🔧 Used N tools           [N failed]`
+fn tool_run_row(
+    indices: &[usize],
+    live: bool,
+    all: &[ChatMessage],
+    env: &ThreadEnv,
+    pane_list: ListState,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let items: Vec<&ChatMessage> = indices.iter().filter_map(|&i| all.get(i)).collect();
+    let Some(first) = items.first() else { return div().into_any_element() };
+    let first_id = first.id.clone();
+    let key = format!("tool-run-open:{first_id}");
+    let open = markdown::state::get::<Option<bool>>(&key).unwrap_or(false);
+
+    let mut tool_count = 0usize;
+    let mut failed_count = 0usize;
+    let mut single_tool: Option<&ChatMessage> = None;
+    for m in &items {
+        if m.is_thinking {
+            continue;
+        }
+        tool_count += 1;
+        single_tool = Some(m);
+        if env.result_of(&m.id, all).is_some_and(|r| r.is_error) {
+            failed_count += 1;
+        }
+    }
+    // Only an active tail run spins; earlier turns with background/daemon tools stay settled.
+    let running = live;
+    // A lone settled tool (e.g. [thought, tool]) reads clearer as itself than "Used 1 tool".
+    if !running && tool_count == 1 {
+        if let Some(m) = single_tool {
+            return tool_row_in_list(m, env.result_of(&m.id, all), open_image(env), Some(pane_list), window, cx).into_any_element();
+        }
+    }
+    let has_history = items.len() > 1 || !running;
+
+    // Latest active item for the live running ticker line.
+    let current = items.last().copied().unwrap_or(first);
+    let current_running = if current.is_thinking {
+        running
+    } else {
+        env.result_of(&current.id, all).is_none()
+    };
+    let live_label = tool_step_label(current, current_running);
+    let settled_label = if tool_count == 1 {
+        "Used 1 tool".to_string()
+    } else {
+        format!("Used {tool_count} tools")
+    };
+
+    let list_toggle = pane_list.clone();
+    let key_toggle = key.clone();
+    let header = div()
+        .id(SharedString::from(format!("tool-run-{first_id}")))
+        .w_full()
+        .h(px(28.))
+        .pr(px(8.))
+        .rounded(px(6.))
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .text_size(px(12.5))
+        .text_color(theme::zinc_500())
+        .when(has_history, |d| {
+            d.cursor_pointer()
+                .hover(|s| s.text_color(theme::zinc_300()))
+                .on_click(move |_, window, _| {
+                    markdown::state::set(&key_toggle, Some(!open));
+                    list_toggle.remeasure();
+                    window.refresh();
+                })
+        })
+        .child(if running {
+            tool_spinner(SharedString::from(format!("tool-run-spin-{first_id}"))).into_any_element()
+        } else {
+            div()
+                .size(px(16.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 13., theme::zinc_600()))
+                .into_any_element()
+        })
+        .child(icon(IconName::Wrench, 12., theme::zinc_500()))
+        .child(if running {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(11.5))
+                .text_color(theme::zinc_500())
+                .child(live_label)
+        } else {
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .text_size(px(12.5))
+                .text_color(theme::zinc_400())
+                .child(settled_label)
+        })
+        .when(failed_count > 0, |d| {
+            d.child(
+                div()
+                    .flex_none()
+                    .px(px(7.))
+                    .h(px(18.))
+                    .rounded_full()
+                    .border_1()
+                    .border_color(theme::alpha(theme::red_400(), 0.25))
+                    .flex()
+                    .items_center()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(11.))
+                    .text_color(theme::red_400())
+                    .child(format!("{failed_count} failed")),
+            )
+        })
+        .when(running && has_history, |d| {
+            d.child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::zinc_600()))
+        });
+
+    let mut col = div().w_full().py(px(2.)).flex().flex_col().child(header);
+    if open && has_history {
+        let mut steps = div()
+            .ml(px(7.))
+            .mt(px(2.))
+            .mb(px(4.))
+            .pl(px(12.))
+            .border_l_1()
+            .border_color(theme::border())
+            .flex()
+            .flex_col()
+            .gap(px(1.));
+        for m in items {
+            // Finished reasoning doesn't clutter the expanded step list (matching Electron `ToolSteps`).
+            if m.is_thinking && !running {
+                continue;
+            }
+            if m.is_thinking {
+                steps = steps.child(thought_row(&m.text()));
+            } else {
+                steps = steps.child(tool_row_in_list(m, env.result_of(&m.id, all), open_image(env), Some(pane_list.clone()), window, cx));
+            }
+        }
+        col = col.child(steps);
+    }
+    col.into_any_element()
+}
+
 /// A tool call: one line, and on click (`MessageBubble.tsx`) its input and result.
 pub(crate) fn tool_row(
     m: &ChatMessage,
     result: Option<&ChatMessage>,
     open_image: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement {
+    tool_row_in_list(m, result, open_image, None, window, cx)
+}
+
+fn tool_row_in_list(
+    m: &ChatMessage,
+    result: Option<&ChatMessage>,
+    open_image: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
+    pane_list: Option<ListState>,
     _window: &mut Window,
     _cx: &mut App,
 ) -> impl IntoElement {
@@ -928,6 +1333,9 @@ pub(crate) fn tool_row(
         .cursor_pointer()
         .on_click(move |_, window, _| {
             markdown::state::set(&key, Some(!open));
+            if let Some(list) = &pane_list {
+                list.remeasure();
+            }
             window.refresh();
         })
         .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::zinc_600()))
@@ -1059,5 +1467,61 @@ impl CodibyApp {
         self.perf_last_scroll.set(y);
         self.chat_list.scroll_by(px(dy));
         stuck || self.chat_list.is_scrolled_to_end() == Some(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::prelude::v1::test;
+
+    fn msg(v: Value) -> ChatMessage {
+        serde_json::from_value(v).expect("test message")
+    }
+
+    #[test]
+    fn folds_consecutive_tools_and_interleaved_thoughts_without_grouping_messages() {
+        let msgs = vec![
+            msg(serde_json::json!({"id": "u1", "role": "user", "content": "hi"})),
+            msg(serde_json::json!({"id": "t1", "role": "assistant", "toolName": "Read", "toolInput": {"file_path": "/a/b.rs"}, "content": ""})),
+            msg(serde_json::json!({"id": "th", "role": "assistant", "isThinking": true, "content": "hmm"})),
+            msg(serde_json::json!({"id": "t2", "role": "assistant", "toolName": "Edit", "toolInput": {"file_path": "/a/b.rs"}, "content": ""})),
+            msg(serde_json::json!({"id": "a1", "role": "assistant", "content": "done"})),
+            msg(serde_json::json!({"id": "a2", "role": "assistant", "content": "extra note"})),
+        ];
+        let visible: Vec<usize> = (0..msgs.len()).collect();
+        let rows = fold_tool_runs(&msgs, &visible, false, false);
+        assert_eq!(rows.len(), 4);
+        assert_eq!(rows[0], Row::Msg(0));
+        assert!(matches!(&rows[1], Row::ToolRun { indices, is_tail: false } if indices.as_ref() == [1, 2, 3]));
+        // Regular assistant messages remain ungrouped.
+        assert_eq!(rows[2], Row::Msg(4));
+        assert_eq!(rows[3], Row::Msg(5));
+    }
+
+    #[test]
+    fn never_collapses_interactive_or_mockup_tools() {
+        let msgs = vec![
+            msg(serde_json::json!({"id": "t1", "role": "assistant", "toolName": "AskUserQuestion", "content": ""})),
+            msg(serde_json::json!({"id": "t2", "role": "assistant", "toolName": "mcp__codiby-code__ui_mockup_write", "content": ""})),
+            msg(serde_json::json!({"id": "t3", "role": "assistant", "toolName": "Agent", "content": ""})),
+        ];
+        let visible: Vec<usize> = (0..msgs.len()).collect();
+        let rows = fold_tool_runs(&msgs, &visible, true, false);
+        assert_eq!(rows, vec![Row::Msg(0), Row::Msg(1), Row::Msg(2)]);
+    }
+
+    #[test]
+    fn live_single_tool_at_tail_shows_loader_run() {
+        let msgs = vec![
+            msg(serde_json::json!({"id": "u1", "role": "user", "content": "run tests"})),
+            msg(serde_json::json!({"id": "t1", "role": "assistant", "toolName": "Bash", "toolInput": {"command": "cd /repo && cargo test 2>&1"}, "content": ""})),
+        ];
+        let visible = vec![0, 1];
+        let live = fold_tool_runs(&msgs, &visible, true, false);
+        assert!(matches!(&live[1], Row::ToolRun { indices, is_tail: true } if indices.as_ref() == [1]));
+        let settled = fold_tool_runs(&msgs, &visible, false, false);
+        assert_eq!(settled[1], Row::Msg(1));
+        assert_eq!(tool_step_label(&msgs[1], true), "cargo test");
     }
 }
