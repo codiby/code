@@ -49,6 +49,7 @@ pub struct CodibyApp {
     pub(crate) launch: crate::new_session::Launch,
     pub(crate) pasted_images: Vec<crate::composer::PastedImage>,
     pub(crate) palette: Option<crate::palette::Palette>,
+    pub(crate) chat_find: Option<crate::chat::ChatFind>,
     pub(crate) image_viewer: Option<crate::images::Viewer>,
     /// cwd → git branch (`/git-info`), `None` outside a repository.
     pub(crate) git_branches: HashMap<String, Option<String>>,
@@ -196,6 +197,7 @@ impl CodibyApp {
             draft: Default::default(),
             launch: Default::default(),
             palette: None,
+            chat_find: None,
             image_viewer: None,
             git_branches: HashMap::new(),
             keep_subscriptions: false,
@@ -323,6 +325,12 @@ impl CodibyApp {
             return;
         }
         if self.on_permission_frame(kind, frame) || self.on_terminal_frame(kind, frame, cx) {
+            return;
+        }
+        if kind == "keybindings" {
+            if let Some(obj) = frame.get("overrides").and_then(Value::as_object) {
+                crate::shortcuts::reload_keybindings(obj, cx);
+            }
             return;
         }
         if self.on_remotes_frame(kind, frame, cx) {
@@ -593,6 +601,13 @@ impl Render for CodibyApp {
             .capture_action(cx.listener(|this, _: &crate::palette::ToggleSidebar, _, cx| {
                 cx.stop_propagation();
                 this.toggle_sidebar(cx);
+            }))
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
+                if ev.keystroke.key == "escape" && this.space_popover_open() {
+                    this.close_space_popovers();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|this, _: &crate::palette::TogglePalette, window, cx| {
                 this.close_space_popovers();

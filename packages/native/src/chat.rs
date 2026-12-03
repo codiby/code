@@ -1,6 +1,7 @@
 //! Chat thread (`ChatThread.tsx` / `MessageBubble.tsx`).
 
 use gpui_kit::assets::IconName;
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::text::TextViewStyle;
@@ -30,6 +31,15 @@ pub(crate) enum Row {
     Loading,
     /// The thread's bottom padding.
     Bottom,
+}
+
+/// Find-in-chat bar (`ChatFindWidget.tsx`): ⌘F, live matches across the active
+/// thread, Enter / ⌘G next, ⇧Enter / ⇧⌘G previous, Esc closes.
+pub(crate) struct ChatFind {
+    pub input: Entity<InputState>,
+    pub matches: Vec<usize>,
+    pub current: usize,
+    _sub: Subscription,
 }
 
 /// What the list shows for the active chat, rebuilt only when the chat
@@ -220,7 +230,21 @@ impl CodibyApp {
             }),
             Row::Loading => Some(loading().into_any_element()),
         };
+        let is_find_match = self.chat_find.as_ref().and_then(|f| f.matches.get(f.current).copied()) == Some(ix);
+        let pal = self.active_space_palette();
         match el {
+            Some(el) if is_find_match => col
+                .pt(px(4.))
+                .child(
+                    div()
+                        .rounded(px(8.))
+                        .pl(px(8.))
+                        .border_l_2()
+                        .border_color(pal.accent)
+                        .bg(theme::alpha(pal.accent, 0.06))
+                        .child(el),
+                )
+                .into_any_element(),
             Some(el) => col.pt(px(4.)).child(el).into_any_element(),
             None => div().into_any_element(),
         }
@@ -254,6 +278,7 @@ impl CodibyApp {
                     .child(
                         div()
                             .id("chat-scroll")
+                            .relative()
                             .track_focus(&self.thread_focus)
                             .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
                             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.thread_focus.focus(window, cx)))
@@ -261,7 +286,8 @@ impl CodibyApp {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(thread),
+                            .child(thread)
+                            .children(self.render_chat_find(cx)),
                     )
                     .children(self.render_drawer(cx)),
             )
@@ -279,6 +305,143 @@ impl CodibyApp {
     /// Follows the end of the thread again, as after opening it.
     pub(crate) fn chat_follow(&self) {
         self.chat_list.set_follow_mode(FollowMode::Tail);
+    }
+
+    pub(crate) fn open_chat_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(f) = &self.chat_find {
+            f.input.update(cx, |s, cx| s.focus(window, cx));
+            return;
+        }
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Find in chat…"));
+        let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _window, cx| match ev {
+            InputEvent::Change => this.recompute_chat_find(cx),
+            InputEvent::PressEnter { shift, .. } => this.step_chat_find(if *shift { -1 } else { 1 }, cx),
+            _ => {}
+        });
+        input.update(cx, |s, cx| s.focus(window, cx));
+        self.chat_find = Some(ChatFind { input, matches: Vec::new(), current: 0, _sub: sub });
+        cx.notify();
+    }
+
+    pub(crate) fn close_chat_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_find.take().is_some() {
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+        }
+    }
+
+    fn recompute_chat_find(&mut self, cx: &mut Context<Self>) {
+        let query = self
+            .chat_find
+            .as_ref()
+            .map(|f| f.input.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let matches = if query.is_empty() {
+            Vec::new()
+        } else {
+            let t = self.thread.borrow();
+            let c = self.chats.get(&t.session);
+            t.rows
+                .iter()
+                .enumerate()
+                .filter_map(|(ix, row)| {
+                    let Row::Msg(mi) = row else { return None };
+                    let m = c?.messages.get(*mi)?;
+                    let hay = m.text().to_lowercase();
+                    hay.contains(&query).then_some(ix)
+                })
+                .collect()
+        };
+        if let Some(f) = &mut self.chat_find {
+            f.matches = matches;
+            f.current = f.matches.len().saturating_sub(1);
+            if let Some(&row_ix) = f.matches.get(f.current) {
+                self.chat_list.scroll_to_reveal_item(row_ix);
+            }
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_chat_find(&mut self, dir: isize, cx: &mut Context<Self>) {
+        let Some(f) = &mut self.chat_find else { return };
+        if f.matches.is_empty() {
+            return;
+        }
+        let n = f.matches.len() as isize;
+        f.current = ((f.current as isize + dir).rem_euclid(n)) as usize;
+        let row_ix = f.matches[f.current];
+        self.chat_list.scroll_to_reveal_item(row_ix);
+        cx.notify();
+    }
+
+    fn render_chat_find(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let f = self.chat_find.as_ref()?;
+        let pal = self.active_space_palette();
+        let query_empty = f.input.read(cx).value().trim().is_empty();
+        let count_str = if query_empty {
+            String::new()
+        } else if f.matches.is_empty() {
+            "0/0".into()
+        } else {
+            format!("{}/{}", f.current + 1, f.matches.len())
+        };
+        let btn = |id: &'static str, glyph: IconName| {
+            div()
+                .id(id)
+                .size(px(22.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(theme::surface_lighter()))
+                .cursor_pointer()
+                .child(icon(glyph, 13., theme::zinc_400()))
+        };
+        Some(
+            div()
+                .id("chat-find-bar")
+                .occlude()
+                .absolute()
+                .top(px(8.))
+                .right(px(14.))
+                .w(px(310.))
+                .h(px(34.))
+                .px(px(8.))
+                .rounded(px(9.))
+                .bg(theme::rgb(0x1c1d22))
+                .border_1()
+                .border_color(if pal.is_tinted { pal.accent_border } else { theme::border_light() })
+                .shadow(vec![BoxShadow {
+                    color: hsla(0., 0., 0., 0.42),
+                    offset: point(px(0.), px(8.)),
+                    blur_radius: px(22.),
+                    spread_radius: px(-6.),
+                    inset: false,
+                }])
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                    let m = ev.keystroke.modifiers;
+                    if ev.keystroke.key == "escape" {
+                        this.close_chat_find(window, cx);
+                        cx.stop_propagation();
+                    } else if ev.keystroke.key == "g" && m.platform && !m.control && !m.alt {
+                        this.step_chat_find(if m.shift { -1 } else { 1 }, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(icon(IconName::Search, 13., theme::zinc_500()))
+                .child(div().flex_1().min_w_0().child(Input::new(&f.input).appearance(false).text_size(px(12.))))
+                .when(!count_str.is_empty(), |d| {
+                    d.child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(count_str))
+                })
+                .child(btn("chat-find-prev", IconName::ChevronUp).on_click(cx.listener(|this, _, _, cx| this.step_chat_find(-1, cx))))
+                .child(btn("chat-find-next", IconName::ChevronDown).on_click(cx.listener(|this, _, _, cx| this.step_chat_find(1, cx))))
+                .child(btn("chat-find-close", IconName::X).on_click(cx.listener(|this, _, window, cx| this.close_chat_find(window, cx))))
+                .into_any_element(),
+        )
     }
 }
 

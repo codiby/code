@@ -286,7 +286,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    fn skills_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn skills_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.skills_dirty(cx) || self.overlays.skills.saving {
             return;
         }

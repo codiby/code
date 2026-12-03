@@ -15,11 +15,28 @@ use crate::ui::icon;
 actions!(codiby, [TogglePalette, ToggleSidebar]);
 
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PaletteMode {
+    Commands,
+    Files,
+}
+
+#[derive(Clone, Debug, serde::Deserialize)]
+pub(crate) struct FileIndexEntry {
+    pub name: String,
+    pub path: String,
+    pub rel: String,
+    #[serde(rename = "type", default)]
+    pub kind: String,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Run {
     Nav(NavView),
     NewSession,
+    ClearChat,
     Open(String),
+    OpenFile(String),
     Interrupt,
     Pick(Pick),
     Terminal(TermCmd),
@@ -29,6 +46,7 @@ pub(crate) enum Run {
     ToggleSidebar,
     SelectSpace(Option<String>),
     ClearToday,
+    OpenSettings,
 }
 
 /// Commands on the active session's terminal.
@@ -48,8 +66,11 @@ pub(crate) struct Action {
 }
 
 pub(crate) struct Palette {
+    pub mode: PaletteMode,
     pub input: Entity<InputState>,
     pub selected: usize,
+    pub files: Vec<FileIndexEntry>,
+    pub files_loading: bool,
     _sub: Subscription,
 }
 
@@ -59,18 +80,69 @@ fn section_glyph(section: &str) -> (IconName, Rgba) {
         "Spaces" => (IconName::Layers, theme::rgb(0xa78bfa)),
         "Sessions" => (IconName::Layers, theme::rgb(0xffb900)),
         "Session" => (IconName::MessageSquare, theme::rgb(0xffb900)),
+        "Files" => (IconName::FileText, theme::rgb(0x5aa6f0)),
         "Terminal" => (IconName::SquareTerminal, theme::rgb(0x00d492)),
         "Browser" => (IconName::Globe, theme::rgb(0x00bcff)),
         _ => (IconName::Command, theme::zinc_400()),
     }
 }
 
+/// Scores a file entry against a lowercase query (lower is better; `None` = no match).
+fn score_file(entry: &FileIndexEntry, q: &str) -> Option<u32> {
+    if q.is_empty() {
+        return Some(0);
+    }
+    let name = entry.name.to_lowercase();
+    let rel = entry.rel.to_lowercase();
+    if name == q {
+        return Some(1);
+    }
+    if name.starts_with(q) {
+        return Some(2);
+    }
+    if name.contains(q) {
+        return Some(3);
+    }
+    if rel.contains(q) {
+        return Some(4);
+    }
+    // Subsequence match on relative path.
+    let mut chars = q.chars();
+    let mut cur = chars.next()?;
+    for c in rel.chars() {
+        if c == cur {
+            match chars.next() {
+                Some(next) => cur = next,
+                None => return Some(5),
+            }
+        }
+    }
+    None
+}
+
 impl CodibyApp {
     pub(crate) fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.palette.take().is_some() {
+        if self.palette.as_ref().is_some_and(|p| p.mode == PaletteMode::Commands) {
+            self.palette = None;
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder("Type a command…"));
+        self.open_palette_mode(PaletteMode::Commands, window, cx);
+    }
+
+    pub(crate) fn toggle_file_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.as_ref().is_some_and(|p| p.mode == PaletteMode::Files) {
+            self.palette = None;
+            return;
+        }
+        self.open_palette_mode(PaletteMode::Files, window, cx);
+    }
+
+    fn open_palette_mode(&mut self, mode: PaletteMode, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = match mode {
+            PaletteMode::Commands => "Type a command…",
+            PaletteMode::Files => "Go to file…",
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, window, cx| match ev {
             InputEvent::Change => {
                 if let Some(p) = &mut this.palette {
@@ -82,7 +154,51 @@ impl CodibyApp {
             _ => {}
         });
         input.update(cx, |s, cx| s.focus(window, cx));
-        self.palette = Some(Palette { input, selected: 0, _sub: sub });
+        let files_loading = mode == PaletteMode::Files;
+        self.palette = Some(Palette { mode, input, selected: 0, files: Vec::new(), files_loading, _sub: sub });
+        if files_loading {
+            self.load_palette_files(cx);
+        }
+    }
+
+    fn load_palette_files(&mut self, cx: &mut Context<Self>) {
+        let root = self
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .filter(|c| !c.is_empty())
+            .or_else(|| {
+                self.spaces
+                    .active
+                    .as_deref()
+                    .and_then(|k| self.project_for_space(k))
+                    .and_then(|p| p.folders.first().cloned())
+            });
+        let Some(root) = root else {
+            if let Some(p) = &mut self.palette {
+                p.files_loading = false;
+            }
+            return;
+        };
+        let port = self.active_port();
+        let path = format!("/file-index?root={}", crate::app::urlencode(&root));
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { crate::api::get_json(port, &path) }).await;
+            let entries: Vec<FileIndexEntry> = res
+                .ok()
+                .and_then(|v| serde_json::from_value::<Vec<FileIndexEntry>>(v).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|e| e.kind != "dir")
+                .collect();
+            let _ = this.update(cx, |this, cx| {
+                if let Some(p) = &mut this.palette {
+                    p.files = entries;
+                    p.files_loading = false;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Every action, in display order.
@@ -100,6 +216,7 @@ impl CodibyApp {
                 section: "Navigation",
                 run: Run::ToggleSidebar,
             },
+            Action { label: "Open Settings".into(), section: "Navigation", run: Run::OpenSettings },
         ];
         if self.spaces.active.is_some() {
             out.push(Action { label: "Switch to All Spaces".into(), section: "Spaces", run: Run::SelectSpace(None) });
@@ -122,6 +239,7 @@ impl CodibyApp {
         }
         if self.active.is_some() {
             out.push(Action { label: "Interrupt".into(), section: "Session", run: Run::Interrupt });
+            out.push(Action { label: "Clear Chat".into(), section: "Session", run: Run::ClearChat });
             for (id, label) in MODES {
                 out.push(Action {
                     label: format!("Permission mode: {label}"),
@@ -160,7 +278,26 @@ impl CodibyApp {
     }
 
     fn palette_items(&self, cx: &App) -> Vec<Action> {
-        let q = self.palette.as_ref().map(|p| p.input.read(cx).value().to_lowercase()).unwrap_or_default();
+        let Some(p) = self.palette.as_ref() else { return Vec::new() };
+        let q = p.input.read(cx).value().trim().to_lowercase();
+        if p.mode == PaletteMode::Files {
+            let mut scored: Vec<(u32, usize, &FileIndexEntry)> = p
+                .files
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| Some((score_file(e, &q)?, i, e)))
+                .collect();
+            scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.rel.len().cmp(&b.2.rel.len())).then_with(|| a.1.cmp(&b.1)));
+            return scored
+                .into_iter()
+                .take(60)
+                .map(|(_, _, e)| Action {
+                    label: e.rel.clone(),
+                    section: "Files",
+                    run: Run::OpenFile(e.path.clone()),
+                })
+                .collect();
+        }
         let all = self.palette_actions();
         if q.is_empty() {
             return all;
@@ -182,6 +319,20 @@ impl CodibyApp {
             Run::Nav(v) => self.nav = v,
             Run::NewSession => {
                 self.new_session_in_active_space(cx);
+            }
+            Run::ClearChat => {
+                self.clear_active_chat(cx);
+                return;
+            }
+            Run::OpenFile(path) => {
+                self.right.collapsed = false;
+                self.open_file(path, cx);
+                cx.notify();
+                return;
+            }
+            Run::OpenSettings => {
+                self.open_modal(crate::overlays::Modal::Settings, window, cx);
+                return;
             }
             Run::SelectSpace(key) => {
                 self.select_space(key, cx);
@@ -244,7 +395,14 @@ impl CodibyApp {
         let count = items.len();
         let mut list = div().id("palette-list").max_h(px(300.)).overflow_y_scroll().py(px(4.)).flex().flex_col();
         if items.is_empty() {
-            list = list.child(div().py(px(24.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child("No matching commands"));
+            let msg = if p.mode == PaletteMode::Files && p.files_loading {
+                "Indexing files…"
+            } else if p.mode == PaletteMode::Files {
+                "No matching files"
+            } else {
+                "No matching commands"
+            };
+            list = list.child(div().py(px(24.)).flex().justify_center().text_size(px(12.)).text_color(theme::zinc_600()).child(msg));
         }
         let mut last = "";
         for (i, a) in items.into_iter().enumerate() {
