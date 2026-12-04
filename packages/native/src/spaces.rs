@@ -47,11 +47,9 @@ pub(crate) struct SpacePalette {
     pub accent_soft: Rgba,
     pub accent_border: Rgba,
     pub shell_bg: Rgba,
-    /// Diagonal gradient stops + dual ambient corner glows matching the mockup.
+    /// Diagonal gradient stops for the outer spatial shell.
     pub shell_bg_1: Rgba,
     pub shell_bg_2: Rgba,
-    pub shell_glow_1: Rgba,
-    pub shell_glow_2: Rgba,
     pub shell_border: Rgba,
     pub tile_bg: Rgba,
     pub tile_hover: Rgba,
@@ -127,6 +125,18 @@ pub(crate) fn normalize_swatch(color: Option<&str>) -> Option<&'static str> {
     }
 }
 
+/// Linearly blends `base` toward `tint` by `t` (`0.0..=1.0`).
+fn blend_rgb(base: u32, tint: u32, t: f32) -> Rgba {
+    let ch = |hex: u32, shift: u32| ((hex >> shift) & 0xff) as f32 / 255.;
+    let mix = |a: f32, b: f32| a + (b - a) * t.clamp(0., 1.);
+    Rgba {
+        r: mix(ch(base, 16), ch(tint, 16)),
+        g: mix(ch(base, 8), ch(tint, 8)),
+        b: mix(ch(base, 0), ch(tint, 0)),
+        a: 1.0,
+    }
+}
+
 /// Builds the full ambient shell palette for a swatch id (or `None` for neutral All Spaces).
 pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
     let light = theme::is_light();
@@ -157,11 +167,9 @@ pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
         (_, true) => (0xe5e4ec, 0xeeedf2, 0x7c5cff, 0.08, 0xffffff, 0.40, false),
     };
 
-    let shell_bg_1 = gpui_kit::rgb(bg1);
-    let shell_bg_2 = gpui_kit::rgb(bg2);
+    let shell_bg_1 = blend_rgb(bg1, glow1_hex, glow1_a * 0.45);
+    let shell_bg_2 = blend_rgb(bg2, glow2_hex, glow2_a * 0.35);
     let shell_bg = shell_bg_1;
-    let shell_glow_1 = theme::alpha(gpui_kit::rgb(glow1_hex), glow1_a);
-    let shell_glow_2 = theme::alpha(gpui_kit::rgb(glow2_hex), glow2_a);
     let (tile_bg, tile_hover, row_hover, row_active, divider, shell_border) = if light {
         (
             gpui_kit::rgba(0xffffff8c),
@@ -190,8 +198,6 @@ pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
         shell_bg,
         shell_bg_1,
         shell_bg_2,
-        shell_glow_1,
-        shell_glow_2,
         shell_border,
         tile_bg,
         tile_hover,

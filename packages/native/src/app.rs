@@ -235,7 +235,7 @@ impl CodibyApp {
             _subs: vec![sub, inbox_sub],
         };
         app.load_spaces_state();
-        crate::layout::sync_traffic_lights(window, app.layout.sidebar_anim);
+        crate::layout::sync_traffic_lights(window, app.layout.sidebar_collapsed);
         window.focus(&app.root_focus, cx);
         app
     }
@@ -642,7 +642,7 @@ impl Render for CodibyApp {
         let animating_sidebar = self.layout.tick_sidebar_anim();
         let animating_sheet = self.layout.tick_sheet_anim(active_sheet);
         let sidebar_open = self.layout.sidebar_anim;
-        crate::layout::sync_traffic_lights(window, sidebar_open);
+        crate::layout::sync_traffic_lights(window, self.layout.sidebar_collapsed);
         if animating_sidebar || animating_sheet {
             let entity = cx.entity().downgrade();
             window.on_next_frame(move |_window, cx| {
@@ -658,8 +658,6 @@ impl Render for CodibyApp {
         let space_pal = self.active_space_palette();
         theme::set_space_accent(space_pal.is_tinted.then_some(space_pal.accent_hex));
         let left_pad = (1. - sidebar_open) * 8.;
-        let clear_1 = theme::alpha(space_pal.shell_glow_1, 0.);
-        let clear_2 = theme::alpha(space_pal.shell_glow_2, 0.);
         let root = self.shortcut_handlers(div(), cx);
         root
             .size_full()
@@ -703,8 +701,7 @@ impl Render for CodibyApp {
                 crate::browser::reclaim_keyboard(_window);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
-            // Outer spatial shell with diagonal gradient + full-width vertical ambient glows
-            // (every internal edge fades to 0.0 alpha, so there are zero hard cuts anywhere).
+            // Single-pass outer spatial shell gradient (zero translucent overdraw layers).
             .bg(linear_gradient(
                 155.,
                 linear_color_stop(space_pal.shell_bg_1, 0.),
@@ -712,32 +709,6 @@ impl Render for CodibyApp {
             ))
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(480.))
-                    .bg(linear_gradient(
-                        180.,
-                        linear_color_stop(space_pal.shell_glow_1, 0.),
-                        linear_color_stop(clear_1, 1.0),
-                    )),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .bottom_0()
-                    .left_0()
-                    .w_full()
-                    .h(px(420.))
-                    .bg(linear_gradient(
-                        0.,
-                        linear_color_stop(space_pal.shell_glow_2, 0.),
-                        linear_color_stop(clear_2, 1.0),
-                    )),
-            )
             .child(
                 div()
                     .relative()

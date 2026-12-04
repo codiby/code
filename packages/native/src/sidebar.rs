@@ -316,12 +316,12 @@ impl CodibyApp {
         let inner = div()
             .relative()
             .w(px(self.layout.sidebar_w))
+            .ml(px(-self.layout.sidebar_w * (1. - openness)))
             .h_full()
             .flex_none()
             .flex()
             .flex_col()
             .gap(px(9.))
-            .opacity(openness)
             .child(sidebar_top)
             .child(cmd_pill)
             .child(favorites)
@@ -331,8 +331,7 @@ impl CodibyApp {
             // Last, so it sits over the tree's scrollbar.
             .child(self.sidebar_handle(cx));
 
-        // Clip outer width smoothly during collapse/expand while keeping inner
-        // width fixed so labels never wrap mid-animation.
+        // Slide inner off-left while clipping outer width smoothly (no per-descendant opacity pass).
         div()
             .w(px(self.layout.sidebar_w * openness))
             .h_full()

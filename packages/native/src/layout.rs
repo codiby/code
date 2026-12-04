@@ -34,7 +34,7 @@ use serde_json::{Map, Value};
 use crate::app::CodibyApp;
 use crate::theme;
 
-const SIDEBAR_ANIM_DURATION: Duration = Duration::from_millis(220);
+const SIDEBAR_ANIM_DURATION: Duration = Duration::from_millis(150);
 
 /// Smooth ease-out cubic curve (`1 - (1 - t)^3`), matching Arc's snappy drawer glide.
 pub(crate) fn ease_out_cubic(t: f32) -> f32 {
@@ -588,22 +588,20 @@ impl WhenHeld for Stateful<Div> {
     }
 }
 
-/// Fades and hides macOS window traffic lights (`Close` / `Miniaturize` / `Zoom`)
-/// in lockstep with the sidebar's animated openness (`0.0` = hidden, `1.0` = shown).
-/// Skips AppKit calls when the quantized visibility/alpha hasn't changed.
+/// Shows or hides macOS window traffic lights (`Close` / `Miniaturize` / `Zoom`)
+/// when the sidebar collapses or expands. Only touches AppKit when visibility
+/// actually changes so sidebar animations never trigger per-frame AppKit stalls.
 #[cfg(target_os = "macos")]
-pub(crate) fn sync_traffic_lights(window: &Window, openness: f32) {
+pub(crate) fn sync_traffic_lights(window: &Window, hidden: bool) {
     use std::cell::Cell;
     use objc2_app_kit::{NSView, NSWindowButton};
 
     thread_local! {
-        static LAST_STATE: Cell<Option<(usize, bool, u8)>> = const { Cell::new(None) };
+        static LAST_STATE: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
     }
 
     let Some(ns_view) = crate::browser::content_view(window) else { return };
-    let hidden = openness <= 0.02;
-    let alpha = openness.clamp(0., 1.);
-    let key = (ns_view.as_ptr() as usize, hidden, (alpha * 255.).round() as u8);
+    let key = (ns_view.as_ptr() as usize, hidden);
     if LAST_STATE.with(|c| c.get()) == Some(key) {
         return;
     }
@@ -612,17 +610,16 @@ pub(crate) fn sync_traffic_lights(window: &Window, openness: f32) {
     // SAFETY: `content_view` returns the window's live NSView on the main thread.
     let view: &NSView = unsafe { ns_view.cast().as_ref() };
     let Some(ns_win) = view.window() else { return };
-    let alpha = alpha as f64;
     for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
         if let Some(btn) = ns_win.standardWindowButton(kind) {
             btn.setHidden(hidden);
-            btn.setAlphaValue(alpha);
+            btn.setAlphaValue(if hidden { 0.0 } else { 1.0 });
         }
     }
 }
 
 #[cfg(not(target_os = "macos"))]
-pub(crate) fn sync_traffic_lights(_window: &Window, _openness: f32) {}
+pub(crate) fn sync_traffic_lights(_window: &Window, _hidden: bool) {}
 
 #[cfg(test)]
 mod tests {
