@@ -484,6 +484,24 @@ impl CodibyApp {
         let tab = self.browsers.active_tab(session_id)?;
         let title = tab.title.clone();
         let sid = session_id.to_owned();
+        let sid_open = sid.clone();
+        let go_session = div()
+            .id("b-window-session")
+            .flex_none()
+            .h(px(24.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded(px(5.))
+            .text_size(px(11.5))
+            .text_color(theme::zinc_200())
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::surface_light()))
+            .child("Session")
+            .child(icon(IconName::SquareArrowOutUpRight, 12.5, theme::zinc_500()))
+            .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(move |this, _, _, cx| this.focus_session_window(sid_open.clone(), cx)));
         let dock = div()
             .id("b-window-dock")
             .flex_none()
@@ -517,6 +535,7 @@ impl CodibyApp {
                 }
             })
             .child(div().flex_1())
+            .child(go_session)
             .child(dock);
         let toolbar = (!tab.is_mockup).then(|| browser_toolbar(tab));
         let host = browser_host(tab);

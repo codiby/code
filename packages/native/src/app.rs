@@ -63,6 +63,8 @@ pub struct CodibyApp {
     pub(crate) browsers: crate::browser::Browsers,
     #[cfg(target_os = "macos")]
     pub(crate) browser_tick: Option<Task<()>>,
+    /// Main app window handle so popped-out windows can jump back to a session.
+    pub(crate) main_window: AnyWindowHandle,
     pub(crate) board: crate::views::board::BoardState,
     pub(crate) automations: crate::views::automations::AutomationsState,
     pub(crate) agent: crate::views::agent::AgentState,
@@ -210,6 +212,7 @@ impl CodibyApp {
             browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
             #[cfg(target_os = "macos")]
             browser_tick: None,
+            main_window: window.window_handle(),
             board: crate::views::board::BoardState::new(window, cx),
             automations: Default::default(),
             agent: Default::default(),
@@ -363,6 +366,15 @@ impl CodibyApp {
         }
         self.sync_space_for_session(&id);
         self.select_session(id, cx);
+    }
+
+    /// Opens `id` in the main window and brings that window to the front.
+    pub(crate) fn focus_session_window(&mut self, id: String, cx: &mut Context<Self>) {
+        self.open_session(id, cx);
+        let main = self.main_window;
+        cx.defer(move |cx| {
+            let _ = main.update(cx, |_, window, _| window.activate_window());
+        });
     }
 
     pub(crate) fn select_session(&mut self, id: String, cx: &mut Context<Self>) {
