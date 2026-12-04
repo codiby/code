@@ -601,17 +601,19 @@ fn table(t: &mdast::Table, cx: &Cx) -> AnyElement {
             let align = t.align.get(ci).copied().unwrap_or(AlignKind::None);
             let mut cell_div = div()
                 .min_w_0()
+                .overflow_hidden()
                 .px(px(8.))
-                .py(px(4.))
+                .py(px(5.))
                 .flex()
+                .flex_col()
                 .text_color(if head { theme::zinc_400() } else { theme::zinc_300() })
                 .when(head, |d| d.font_weight(FontWeight::SEMIBOLD))
                 .map(|d| match align {
-                    AlignKind::Center => d.justify_center(),
-                    AlignKind::Right => d.justify_end(),
+                    AlignKind::Center => d.text_center(),
+                    AlignKind::Right => d.text_right(),
                     _ => d,
                 })
-                .child(cx.rich(b.finish()));
+                .child(div().w_full().min_w_0().child(cx.rich(b.finish())));
             cell_div.style().flex_grow = Some(weight[ci]);
             cell_div.style().flex_shrink = Some(1.);
             cell_div.style().flex_basis = Some(relative(0.).into());
