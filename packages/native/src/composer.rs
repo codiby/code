@@ -246,7 +246,43 @@ impl CodibyApp {
                                     .child(icon(IconName::Plus, 14., theme::zinc_400())),
                             )
                             .when(in_session, |d| {
-                                d.child(
+                                let can_switch = target.as_deref().is_some_and(|id| self.is_session_empty(id));
+                                let provider = self.composer_provider();
+                                let label = crate::new_session::provider_label(&provider);
+                                let dot = crate::new_session::provider_color(&provider);
+                                let provider_chip: AnyElement = if can_switch {
+                                    let open = self.open_menu == Some(Menu::Provider);
+                                    div()
+                                        .relative()
+                                        .child(
+                                            div()
+                                                .id("sel-provider")
+                                                .h(px(28.))
+                                                .flex_none()
+                                                .pl(px(9.))
+                                                .pr(px(8.))
+                                                .rounded(px(9.))
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .whitespace_nowrap()
+                                                .text_size(px(12.))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme::zinc_300())
+                                                .when(open, |d| d.bg(theme::surface_lighter()))
+                                                .hover(|s| s.bg(theme::surface_lighter()))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.toggle_menu(Menu::Provider);
+                                                    cx.notify();
+                                                }))
+                                                .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(dot))
+                                                .child(label)
+                                                .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
+                                        )
+                                        .when(open, |d| d.child(self.render_menu(Menu::Provider, Anchor::BottomLeft, cx)))
+                                        .into_any_element()
+                                } else {
                                     div()
                                         .h(px(28.))
                                         .flex_none()
@@ -257,11 +293,49 @@ impl CodibyApp {
                                         .whitespace_nowrap()
                                         .text_size(px(12.))
                                         .font_weight(FontWeight::MEDIUM)
-                                        .text_color(theme::zinc_400())
-                                        .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(theme::rgb(0xd97757)))
-                                        .child(capitalize(session.map(|s| s.provider.as_str()).unwrap_or("claude")))
-                                        .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
-                                )
+                                        .text_color(theme::zinc_500())
+                                        .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(dot))
+                                        .child(label)
+                                        .into_any_element()
+                                };
+                                let cwd_label = session
+                                    .map(|s| s.cwd.as_str())
+                                    .filter(|c| !c.is_empty())
+                                    .map(crate::format::short_cwd);
+                                d.child(provider_chip).when(can_switch, |d| {
+                                    let open = self.open_menu == Some(Menu::Folder);
+                                    d.child(
+                                        div()
+                                            .relative()
+                                            .child(
+                                                div()
+                                                    .id("sel-folder")
+                                                    .h(px(28.))
+                                                    .flex_none()
+                                                    .pl(px(9.))
+                                                    .pr(px(8.))
+                                                    .rounded(px(9.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .gap(px(5.))
+                                                    .whitespace_nowrap()
+                                                    .text_size(px(12.))
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .text_color(theme::zinc_400())
+                                                    .when(open, |d| d.bg(theme::surface_lighter()))
+                                                    .hover(|s| s.bg(theme::surface_lighter()))
+                                                    .cursor_pointer()
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.toggle_menu(Menu::Folder);
+                                                        cx.notify();
+                                                    }))
+                                                    .child(icon(IconName::FolderClosed, 12., theme::zinc_500()))
+                                                    .child(cwd_label.unwrap_or_else(|| "Folder".into()))
+                                                    .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
+                                            )
+                                            .when(open, |d| d.child(self.render_menu(Menu::Folder, Anchor::BottomLeft, cx))),
+                                    )
+                                })
                             })
                             .child(self.select_chip(Menu::Model, model_label, false, cx))
                             .child(self.select_chip(Menu::Effort, effort, false, cx))

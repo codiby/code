@@ -854,16 +854,31 @@ impl CodibyApp {
         }
         self.sessions.retain(|s| s.id != id);
         self.chats.remove(id);
+        if crate::new_session::is_pending(id) {
+            self.discard_pending_session(id);
+            self.refresh_session_rows();
+            cx.notify();
+            return;
+        }
+        self.launch.deleting.insert(id.to_owned());
+        self.remove_session_row(id);
         self.rebuild_sections();
         let port = self.port_for(id);
         let sid = id.to_owned();
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = api::send_json(port, "DELETE", &format!("/sessions/{sid}"), &Value::Null) {
-                    eprintln!("codiby: delete session: {e}");
-                }
-            })
-            .detach();
+        let del_sid = sid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { api::send_json(port, "DELETE", &format!("/sessions/{del_sid}"), &Value::Null) })
+                .await;
+            if let Err(e) = res {
+                eprintln!("codiby: delete session: {e}");
+            }
+            let _ = this.update(cx, |this, _| {
+                this.launch.deleting.remove(&sid);
+            });
+        })
+        .detach();
         cx.notify();
     }
 

@@ -25,18 +25,60 @@ use crate::ui::icon;
 
 /// Rows that stand for something the bridge doesn't have (yet).
 pub(crate) const PENDING_PREFIX: &str = "pending:";
+pub(crate) const INSTANT_PREFIX: &str = "pending:instant:";
 const DIRECT_PREFIX: &str = "pending:draft:direct:";
 /// `claude-ui-last-provider`, kept with the layout as the web keeps it in localStorage.
 const PROVIDER_KEY: &str = "claude-ui-last-provider";
 
-pub(crate) const PROVIDERS: &[(&str, &str)] = &[("claude", "Claude"), ("codex", "Codex"), ("opencode", "OpenCode")];
+pub(crate) const PROVIDERS: &[(&str, &str)] = &[
+    ("claude", "Claude"),
+    ("codex", "Codex"),
+    ("opencode", "OpenCode"),
+    ("antigravity", "Antigravity"),
+];
 
 pub(crate) fn is_pending(id: &str) -> bool {
     id.starts_with(PENDING_PREFIX)
 }
 
+pub(crate) fn is_instant_pending(id: &str) -> bool {
+    id.starts_with(INSTANT_PREFIX)
+}
+
 pub(crate) fn provider_label(p: &str) -> &'static str {
     PROVIDERS.iter().find(|(k, _)| *k == p).map_or("Claude", |(_, l)| l)
+}
+
+pub(crate) fn provider_color(p: &str) -> Rgba {
+    match p {
+        "codex" => theme::rgb(0x10a37f),
+        "opencode" => theme::rgb(0x60a5fa),
+        "antigravity" => theme::rgb(0xa78bfa),
+        _ => theme::rgb(0xd97757),
+    }
+}
+
+/// A message submitted to an instant in-memory session before `POST /sessions`
+/// finished creating the real session on the bridge.
+pub(crate) struct PendingSend {
+    pub msg_id: String,
+    pub text: String,
+    pub images: Value,
+    pub interrupt: Option<bool>,
+}
+
+/// Tracking state for an optimistic in-memory session (`pending:instant:…`)
+/// while its real instance is being created in the background.
+#[derive(Default)]
+pub(crate) struct InstantCreate {
+    /// Bumped whenever provider/folder changes while still pending; stale
+    /// `POST /sessions` responses whose generation no longer matches are
+    /// immediately closed & deleted on the bridge.
+    pub generation: u64,
+    pub queued_sends: Vec<PendingSend>,
+    pub pending_model: Option<String>,
+    pub pending_effort: Option<String>,
+    pub pending_mode: Option<String>,
 }
 
 /// What `/git-info` says about the draft's folder.
@@ -98,6 +140,12 @@ pub(crate) struct Launch {
     /// A session just created here: its folders unfold once the bridge files it.
     pub expand_to: Option<String>,
     pub opencode: bool,
+    pub antigravity: bool,
+    /// Optimistic instant sessions awaiting their background `POST /sessions`.
+    pub instant: HashMap<String, InstantCreate>,
+    /// Real sessions currently being deleted (kept out of `merge_sessions` so
+    /// an in-flight WS broadcast can't briefly resurrect them in the sidebar).
+    pub deleting: HashSet<String>,
     /// Model lists of the other providers (`/providers/<p>/info`).
     pub models: HashMap<String, Vec<ModelChoice>>,
     /// `host|cwd` → git info (`None` while loading).
@@ -176,8 +224,10 @@ impl DirectJob {
 impl CodibyApp {
     // ── Provider ───────────────────────────────────────────────────────────
 
-    fn usable_provider(&self, p: &str) -> bool {
-        PROVIDERS.iter().any(|(k, _)| *k == p) && (p != "opencode" || self.launch.opencode)
+    pub(crate) fn usable_provider(&self, p: &str) -> bool {
+        PROVIDERS.iter().any(|(k, _)| *k == p)
+            && (p != "opencode" || self.launch.opencode)
+            && (p != "antigravity" || self.launch.antigravity)
     }
 
     /// The draft's provider: the one picked, else the last one used.
@@ -223,21 +273,37 @@ impl CodibyApp {
     pub(crate) fn load_provider_info(&mut self, cx: &mut Context<Self>) {
         let port = api::server_port();
         cx.spawn(async move |this, cx| {
-            let (opencode, models) = cx
+            let (opencode, antigravity, models) = cx
                 .background_executor()
                 .spawn(async move {
-                    let opencode = api::get_json_within(port, "/providers/opencode/info", 4000)
-                        .ok()
-                        .is_some_and(|v| v.get("available") == Some(&Value::Bool(true)));
-                    let models: HashMap<String, Vec<ModelChoice>> = ["codex", "opencode"]
-                        .into_iter()
-                        .filter_map(|p| Some((p.to_owned(), api::fetch_models(port, p).ok()?)))
-                        .collect();
-                    (opencode, models)
+                    let parse_models = |v: &Value| -> Option<Vec<ModelChoice>> {
+                        serde_json::from_value(v.get("models")?.clone()).ok()
+                    };
+                    std::thread::scope(|s| {
+                        let oc = s.spawn(move || api::get_json_within(port, "/providers/opencode/info", 4000).ok());
+                        let ag = s.spawn(move || api::get_json_within(port, "/providers/antigravity/info", 8000).ok());
+                        let cx_m = s.spawn(move || api::fetch_models(port, "codex").ok());
+                        let oc_v = oc.join().ok().flatten();
+                        let ag_v = ag.join().ok().flatten();
+                        let opencode = oc_v.as_ref().is_some_and(|v| v.get("available") == Some(&Value::Bool(true)));
+                        let antigravity = ag_v.as_ref().is_some_and(|v| v.get("available") == Some(&Value::Bool(true)));
+                        let mut models = HashMap::new();
+                        if let Some(m) = cx_m.join().ok().flatten() {
+                            models.insert("codex".to_owned(), m);
+                        }
+                        if let Some(m) = oc_v.as_ref().and_then(parse_models) {
+                            models.insert("opencode".to_owned(), m);
+                        }
+                        if let Some(m) = ag_v.as_ref().and_then(parse_models) {
+                            models.insert("antigravity".to_owned(), m);
+                        }
+                        (opencode, antigravity, models)
+                    })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.launch.opencode = opencode;
+                this.launch.antigravity = antigravity;
                 for list in models.values() {
                     for m in list {
                         this.model_labels.entry(m.id.clone()).or_insert_with(|| m.label.clone());
@@ -248,6 +314,392 @@ impl CodibyApp {
             });
         })
         .detach();
+    }
+
+    // ── Instant in-memory session creation & empty-session switching ────────
+
+    /// True when no user/assistant/tool message has been sent in `id` yet, so
+    /// switching provider or folder can safely close & delete it and start fresh.
+    pub(crate) fn is_session_empty(&self, id: &str) -> bool {
+        if is_instant_pending(id) {
+            return self.launch.instant.get(id).is_none_or(|st| st.queued_sends.is_empty());
+        }
+        if is_pending(id) {
+            return false;
+        }
+        let Some(chat) = self.chats.get(id) else {
+            return false;
+        };
+        chat_is_empty(chat.loaded, chat.streaming, !chat.queued.is_empty(), &chat.messages)
+    }
+
+    /// Creates a new session instantly in memory, selects it right away, and
+    /// spawns the real provider instance on the bridge in the background.
+    pub(crate) fn create_instant_session(&mut self, cx: &mut Context<Self>) {
+        self.launch.error = None;
+        let (cwd, host) = self.initial_session_target();
+        let provider = self.draft_provider();
+        let mode = self.default_mode_for_host(host.as_deref());
+        self.spawn_instant_session(cwd, host, provider, mode, None, cx);
+    }
+
+    /// Picks the initial `(cwd, remote_host)` for an instant session from the
+    /// active Space, falling back to the most recent folder or `$HOME`.
+    fn initial_session_target(&self) -> (String, Option<String>) {
+        if let Some(space_key) = self.spaces.active.as_deref() {
+            if let Some(proj) = self.project_for_space(space_key) {
+                if let Some(first_folder) = proj.folders.first() {
+                    let host = proj.folder_hosts.first().and_then(|fh| {
+                        if matches!(fh, crate::tree::FolderHost::Local) {
+                            return None;
+                        }
+                        self.prefs
+                            .as_ref()
+                            .and_then(|p| self.sidebar_prefs(p).hosts.remote_of(fh))
+                            .filter(|r| !r.starts_with("host:"))
+                    });
+                    return (first_folder.clone(), host);
+                }
+            }
+        }
+        let cwd = self
+            .recent_folders_for(None)
+            .into_iter()
+            .next()
+            .or_else(|| std::env::var("HOME").ok().filter(|h| !h.is_empty()))
+            .unwrap_or_else(|| "/".into());
+        (cwd, None)
+    }
+
+    fn default_mode_for_host(&self, host: Option<&str>) -> String {
+        self.host_default_mode_for(host)
+            .filter(|m| !m.is_empty())
+            .unwrap_or_else(|| "default".into())
+    }
+
+    /// Inserts an instant in-memory placeholder, opens it immediately, and
+    /// kicks off `POST /sessions` in the background. When `replace_id` is set,
+    /// the placeholder takes its slot in split groups and removes it locally.
+    fn spawn_instant_session(
+        &mut self,
+        cwd: String,
+        host: Option<String>,
+        provider: String,
+        mode: String,
+        replace_id: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let pid = format!("{INSTANT_PREFIX}{}", new_message_id());
+        let now = crate::app::now_ms();
+        let placeholder: SessionInfo = serde_json::from_value(json!({
+            "id": pid,
+            "name": "New Session",
+            "cwd": cwd,
+            "status": "open",
+            "runtime_status": "idle",
+            "provider": provider,
+            "permission_mode": mode,
+            "created_at": now,
+            "updated_at": now,
+            "last_sent_at": now,
+            "remoteId": host,
+        }))
+        .expect("instant placeholder session");
+
+        if let Some(old_id) = replace_id {
+            replace_id_in_splits(&mut self.spaces.split_groups, old_id, &pid);
+            self.launch.deleting.insert(old_id.to_owned());
+            self.remove_session_row(old_id);
+            self.chats.remove(old_id);
+            self.quotes.pending.remove(old_id);
+        }
+
+        self.launch.pending.push(placeholder);
+        self.launch.instant.insert(pid.clone(), InstantCreate { generation: 1, ..Default::default() });
+        let chat = self.chats.entry(pid.clone()).or_default();
+        chat.loaded = true;
+        self.refresh_session_rows();
+        self.select_pending(&pid);
+        self.refresh_git_branch(cx);
+        self.spawn_instant_backend(pid, 1, cwd, host, provider, mode, cx);
+        cx.notify();
+    }
+
+    fn spawn_instant_backend(
+        &mut self,
+        pid: String,
+        generation: u64,
+        cwd: String,
+        host: Option<String>,
+        provider: String,
+        mode: String,
+        cx: &mut Context<Self>,
+    ) {
+        let port = self.host_port(host.as_deref());
+        let body = json!({
+            "cwd": cwd,
+            "provider": provider,
+            "permissionMode": mode,
+            "ungrouped": true,
+        });
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api::create_session(port, &body) }).await;
+            let _ = this.update(cx, |this, cx| {
+                let is_current = this.launch.instant.get(&pid).is_some_and(|st| st.generation == generation);
+                if !is_current {
+                    // Stale creation (provider/folder switched or session deleted before POST finished):
+                    // close & purge the created instance on the bridge so nothing leaks.
+                    if let Ok(v) = res {
+                        if let Some(stale_id) = v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                            let stale_id = stale_id.to_owned();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = api::send_json(port, "DELETE", &format!("/sessions/{stale_id}?purge=1"), &Value::Null);
+                                })
+                                .detach();
+                        }
+                    }
+                    return;
+                }
+
+                let state = this.launch.instant.remove(&pid).unwrap_or_default();
+                this.launch.pending.retain(|s| s.id != pid);
+                match res {
+                    Ok(v) => {
+                        let real_id = v["id"].as_str().unwrap_or_default().to_owned();
+                        if real_id.is_empty() {
+                            this.chats.remove(&pid);
+                            this.refresh_session_rows();
+                            cx.notify();
+                            return;
+                        }
+                        // Upsert the real session locally so it never flickers out while
+                        // waiting for the bridge's WS `sessions` broadcast.
+                        if let Ok(mut real_sess) = serde_json::from_value::<SessionInfo>(v) {
+                            if real_sess.remote_id.is_none() {
+                                real_sess.remote_id = host.clone();
+                            }
+                            if let Some(m) = &state.pending_model {
+                                real_sess.model = Some(m.clone()).filter(|s| !s.is_empty());
+                            }
+                            if let Some(e) = &state.pending_effort {
+                                real_sess.effort = Some(e.clone()).filter(|s| !s.is_empty());
+                            }
+                            if let Some(pm) = &state.pending_mode {
+                                real_sess.permission_mode = pm.clone();
+                            }
+                            this.upsert_session_row(host.as_deref(), real_sess);
+                        }
+                        this.note_session_host(&real_id, host.as_deref());
+                        if let Some(from) = this.chats.remove(&pid) {
+                            let chat = this.chats.entry(real_id.clone()).or_default();
+                            if chat.messages.is_empty() && !from.messages.is_empty() {
+                                chat.messages = from.messages;
+                                chat.rev += 1;
+                            }
+                            if from.streaming {
+                                chat.streaming = true;
+                            }
+                            chat.loaded = true;
+                        } else {
+                            this.chats.entry(real_id.clone()).or_default().loaded = true;
+                        }
+                        if let Some(q) = this.quotes.pending.remove(&pid) {
+                            this.quotes.pending.insert(real_id.clone(), q);
+                        }
+                        if replace_id_in_splits(&mut this.spaces.split_groups, &pid, &real_id) {
+                            this.save_split_groups();
+                        }
+                        this.refresh_session_rows();
+
+                        if this.active.as_deref() == Some(pid.as_str()) {
+                            this.active = None;
+                            this.select_session(real_id.clone(), cx);
+                        } else {
+                            this.client_for(&real_id).subscribe(&real_id);
+                        }
+
+                        // Apply settings changed while still in-memory.
+                        let client = this.client_for(&real_id).clone();
+                        if let Some(m) = state.pending_model {
+                            client.send(json!({"type": "set_model", "sessionId": real_id, "model": m}));
+                        }
+                        if let Some(e) = state.pending_effort {
+                            client.send(json!({"type": "set_effort", "sessionId": real_id, "effort": e}));
+                        }
+                        if let Some(pm) = state.pending_mode {
+                            client.send(json!({"type": "set_permission_mode", "sessionId": real_id, "mode": pm}));
+                            let sid_patch = real_id.clone();
+                            cx.background_executor()
+                                .spawn(async move {
+                                    let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid_patch}"), &json!({"permissionMode": pm}));
+                                })
+                                .detach();
+                        }
+                        // Flush any messages submitted before the bridge answered.
+                        for send in state.queued_sends {
+                            client.send_message_opts(&real_id, &send.text, send.images, Some(&send.msg_id), send.interrupt);
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("codiby: could not create instant session in {cwd}: {e}");
+                        this.launch.error = Some(e);
+                        this.chats.remove(&pid);
+                        if crate::spaces::ungroup_from_split(&mut this.spaces.split_groups, &pid) {
+                            this.save_split_groups();
+                        }
+                        if this.active.as_deref() == Some(pid.as_str()) {
+                            this.active = None;
+                        }
+                        this.refresh_session_rows();
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Switches provider and/or folder on a session that has no messages yet.
+    /// Closes and deletes the previous instance on the bridge (or discards an
+    /// in-flight creation) and spawns a fresh one in the background while
+    /// updating the UI immediately.
+    pub(crate) fn switch_empty_session(
+        &mut self,
+        sid: String,
+        new_provider: Option<String>,
+        new_cwd: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.is_session_empty(&sid) {
+            return;
+        }
+        let Some(sess) = self.sessions.iter().find(|s| s.id == sid).cloned() else {
+            return;
+        };
+        let cur_provider = if sess.provider.is_empty() { "claude".to_owned() } else { sess.provider.clone() };
+        let target_provider = new_provider.unwrap_or_else(|| cur_provider.clone());
+        let target_cwd = new_cwd.unwrap_or_else(|| sess.cwd.clone());
+        let provider_changed = target_provider != cur_provider;
+        let cwd_changed = target_cwd != sess.cwd;
+        if !provider_changed && !cwd_changed {
+            return;
+        }
+        if provider_changed {
+            self.layout.store(PROVIDER_KEY, &target_provider);
+        }
+        let host = sess.remote_id.clone();
+        let mode = if sess.permission_mode.is_empty() {
+            self.default_mode_for_host(host.as_deref())
+        } else {
+            sess.permission_mode.clone()
+        };
+
+        if is_instant_pending(&sid) {
+            let next_gen = {
+                let st = self.launch.instant.entry(sid.clone()).or_default();
+                st.generation += 1;
+                if provider_changed {
+                    st.pending_model = None;
+                    st.pending_effort = None;
+                }
+                st.generation
+            };
+            if let Some(p) = self.launch.pending.iter_mut().find(|s| s.id == sid) {
+                p.provider = target_provider.clone();
+                p.cwd = target_cwd.clone();
+                if provider_changed {
+                    p.model = None;
+                    p.effort = None;
+                }
+            }
+            self.refresh_session_rows();
+            self.refresh_git_branch(cx);
+            self.spawn_instant_backend(sid, next_gen, target_cwd, host, target_provider, mode, cx);
+            cx.notify();
+            return;
+        }
+
+        // Real empty session on the bridge: close & delete it in the background
+        // and immediately present a fresh instant session for the new config.
+        let old_port = self.port_for(&sid);
+        self.activity_left(&sid);
+        self.spawn_instant_session(target_cwd, host, target_provider, mode, Some(&sid), cx);
+        let old_id = sid;
+        let del_id = old_id.clone();
+        cx.spawn(async move |this, cx| {
+            let _ = cx
+                .background_executor()
+                .spawn(async move { api::send_json(old_port, "DELETE", &format!("/sessions/{del_id}?purge=1"), &Value::Null) })
+                .await;
+            let _ = this.update(cx, |this, _| {
+                this.launch.deleting.remove(&old_id);
+            });
+        })
+        .detach();
+    }
+
+    /// Queues a message submitted to an instant in-memory session while its
+    /// background `POST /sessions` is still running, showing the user's bubble
+    /// immediately.
+    pub(crate) fn queue_instant_send(
+        &mut self,
+        pid: &str,
+        msg_id: String,
+        text: String,
+        images: Value,
+        wire_images: Vec<WireImage>,
+    ) {
+        let chat = self.chats.entry(pid.to_owned()).or_default();
+        chat.push_local(local_user_message(&msg_id, &text, wire_images));
+        chat.streaming = true;
+        if let Some(st) = self.launch.instant.get_mut(pid) {
+            st.queued_sends.push(PendingSend { msg_id, text, images, interrupt: None });
+        }
+        if self.active.as_deref() == Some(pid) {
+            self.chat_follow();
+        }
+    }
+
+    /// Applies model/effort/mode picks to a still-pending instant session and
+    /// remembers them so they are forwarded once `POST /sessions` resolves.
+    pub(crate) fn update_pending_settings(
+        &mut self,
+        pid: &str,
+        model: Option<String>,
+        effort: Option<String>,
+        mode: Option<String>,
+    ) {
+        if let Some(p) = self.launch.pending.iter_mut().find(|s| s.id == pid) {
+            if let Some(m) = &model {
+                p.model = Some(m.clone()).filter(|s| !s.is_empty());
+            }
+            if let Some(e) = &effort {
+                p.effort = Some(e.clone()).filter(|s| !s.is_empty());
+            }
+            if let Some(pm) = &mode {
+                p.permission_mode = pm.clone();
+            }
+        }
+        if let Some(st) = self.launch.instant.get_mut(pid) {
+            if model.is_some() {
+                st.pending_model = model;
+            }
+            if effort.is_some() {
+                st.pending_effort = effort;
+            }
+            if mode.is_some() {
+                st.pending_mode = mode;
+            }
+        }
+        self.refresh_session_rows();
+    }
+
+    /// Discards an instant pending session deleted from the sidebar before its
+    /// background `POST /sessions` finishes.
+    pub(crate) fn discard_pending_session(&mut self, pid: &str) {
+        self.launch.instant.remove(pid);
+        self.launch.pending.retain(|s| s.id != pid);
     }
 
     // ── Sending ────────────────────────────────────────────────────────────
@@ -833,6 +1285,32 @@ impl CodibyApp {
     }
 }
 
+/// Pure emptiness predicate for a loaded chat thread: only true when loaded,
+/// idle, nothing queued, and no user/assistant/tool messages exist yet.
+pub(crate) fn chat_is_empty(loaded: bool, streaming: bool, has_queued: bool, messages: &[crate::api::ChatMessage]) -> bool {
+    if !loaded || streaming || has_queued {
+        return false;
+    }
+    !messages
+        .iter()
+        .any(|m| matches!(m.role.as_str(), "user" | "assistant") || m.tool_name.is_some())
+}
+
+/// Replaces `from` with `to` inside any Dia split group so an instant session
+/// promoted to a real id (or replaced on provider switch) keeps its pane slot.
+pub(crate) fn replace_id_in_splits(groups: &mut [Vec<String>], from: &str, to: &str) -> bool {
+    let mut changed = false;
+    for g in groups.iter_mut() {
+        for slot in g.iter_mut() {
+            if slot == from {
+                *slot = to.to_owned();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -840,7 +1318,30 @@ mod tests {
     #[::core::prelude::v1::test]
     fn placeholder_ids_are_pending() {
         assert!(is_pending(&format!("{DIRECT_PREFIX}x")));
+        assert!(is_pending(&format!("{INSTANT_PREFIX}x")));
+        assert!(is_instant_pending(&format!("{INSTANT_PREFIX}x")));
+        assert!(!is_instant_pending(&format!("{DIRECT_PREFIX}x")));
         assert!(!is_pending("0b5f0c8e-1"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn chat_is_empty_blocks_unloaded_streaming_or_messaged_threads() {
+        let sys: crate::api::ChatMessage = serde_json::from_value(json!({"id": "s1", "role": "system", "content": "Connected"})).unwrap();
+        let usr: crate::api::ChatMessage = serde_json::from_value(json!({"id": "u1", "role": "user", "content": "hi"})).unwrap();
+        assert!(!chat_is_empty(false, false, false, &[]));
+        assert!(!chat_is_empty(true, true, false, &[]));
+        assert!(!chat_is_empty(true, false, true, &[]));
+        assert!(chat_is_empty(true, false, false, &[]));
+        assert!(chat_is_empty(true, false, false, std::slice::from_ref(&sys)));
+        assert!(!chat_is_empty(true, false, false, &[sys, usr]));
+    }
+
+    #[::core::prelude::v1::test]
+    fn replace_id_in_splits_preserves_slot_position() {
+        let mut groups = vec![vec!["a".to_owned(), "pending:instant:1".to_owned(), "c".to_owned()]];
+        assert!(replace_id_in_splits(&mut groups, "pending:instant:1", "real-42"));
+        assert_eq!(groups[0], vec!["a", "real-42", "c"]);
+        assert!(!replace_id_in_splits(&mut groups, "missing", "x"));
     }
 
     #[::core::prelude::v1::test]

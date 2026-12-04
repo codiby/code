@@ -165,9 +165,40 @@ impl CodibyApp {
 
     /// `defaultPermissionModeByHost[host]`.
     pub(crate) fn host_default_mode(&self) -> Option<String> {
-        match self.composer_host() {
+        self.host_default_mode_for(self.composer_host().as_deref())
+    }
+
+    pub(crate) fn host_default_mode_for(&self, host: Option<&str>) -> Option<String> {
+        match host {
             None => self.default_permission_mode.clone(),
             Some(rid) => self.remotes.list.iter().find(|r| r.id == rid)?.default_mode.clone(),
+        }
+    }
+
+    /// Inserts a freshly created session into its owner list if the WS broadcast
+    /// has not delivered it yet, avoiding any flicker when replacing a placeholder.
+    pub(crate) fn upsert_session_row(&mut self, host: Option<&str>, sess: SessionInfo) {
+        match host {
+            None => {
+                if !self.remotes.local_sessions.iter().any(|s| s.id == sess.id) {
+                    self.remotes.local_sessions.push(sess);
+                }
+            }
+            Some(rid) => {
+                if let Some(r) = self.remotes.list.iter_mut().find(|r| r.id == rid) {
+                    if !r.sessions.iter().any(|s| s.id == sess.id) {
+                        r.sessions.push(sess);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Removes a session from every owner list immediately (e.g. while DELETE is in flight).
+    pub(crate) fn remove_session_row(&mut self, id: &str) {
+        self.remotes.local_sessions.retain(|s| s.id != id);
+        for r in &mut self.remotes.list {
+            r.sessions.retain(|s| s.id != id);
         }
     }
 
@@ -423,11 +454,17 @@ impl CodibyApp {
 
     /// `mergeSessionsByOwner`: one row per id, the owner's.
     pub(crate) fn merge_sessions(&mut self) {
-        let mut out = self.remotes.local_sessions.clone();
+        let mut out: Vec<SessionInfo> = self
+            .remotes
+            .local_sessions
+            .iter()
+            .filter(|s| !self.launch.deleting.contains(&s.id))
+            .cloned()
+            .collect();
         let mut seen: HashSet<String> = out.iter().map(|s| s.id.clone()).collect();
         for r in &self.remotes.list {
             for s in &r.sessions {
-                if seen.insert(s.id.clone()) {
+                if !self.launch.deleting.contains(&s.id) && seen.insert(s.id.clone()) {
                     out.push(s.clone());
                 }
             }

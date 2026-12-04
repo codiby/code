@@ -456,8 +456,12 @@ impl CodibyApp {
             }
             return;
         }
-        // A placeholder has nothing behind it on any bridge yet.
-        if target.as_deref().is_some_and(crate::new_session::is_pending) {
+        // Direct-chat placeholders aren't ready for follow-up sends, whereas
+        // instant in-memory sessions buffer messages until POST /sessions returns.
+        if target
+            .as_deref()
+            .is_some_and(|id| crate::new_session::is_pending(id) && !crate::new_session::is_instant_pending(id))
+        {
             return;
         }
         let replies = target.as_deref().map(|id| self.pending_replies(id, cx)).unwrap_or_default();
@@ -477,7 +481,19 @@ impl CodibyApp {
         let images = if pasted.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&pasted) };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         if let Some(id) = target {
-            self.send_to_session(&id, text, images, &pasted, queue);
+            if crate::new_session::is_instant_pending(&id) {
+                let msg_id = new_message_id();
+                for (i, p) in pasted.iter().enumerate() {
+                    crate::images::remember(&crate::images::key(&msg_id, i), p.thumb.clone());
+                }
+                let wire_images: Vec<api::WireImage> = pasted
+                    .iter()
+                    .map(|p| api::WireImage { media_type: p.media_type.to_owned(), data: p.data.clone() })
+                    .collect();
+                self.queue_instant_send(&id, msg_id, text, images, wire_images);
+            } else {
+                self.send_to_session(&id, text, images, &pasted, queue);
+            }
         }
         cx.notify();
     }

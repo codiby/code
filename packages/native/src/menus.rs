@@ -99,8 +99,12 @@ impl CodibyApp {
 
     /// Folders of open sessions, most recently used first, then project folders.
     pub(crate) fn recent_folders(&self) -> Vec<String> {
-        // Only the draft host's folders: `/Users/…` means nothing on a remote.
-        let host = self.draft.host.as_deref();
+        let host = self.composer_session().map(|s| s.remote_id.as_deref()).unwrap_or(self.draft.host.as_deref());
+        self.recent_folders_for(host)
+    }
+
+    pub(crate) fn recent_folders_for(&self, host: Option<&str>) -> Vec<String> {
+        // Only the target host's folders: `/Users/…` means nothing on a remote.
         let mut by_recent: Vec<_> = self
             .sessions
             .iter()
@@ -126,7 +130,7 @@ impl CodibyApp {
         self.open_menu = if self.open_menu == Some(m) { None } else { Some(m) };
     }
 
-    pub(crate) fn apply_pick(&mut self, pick: Pick) {
+    pub(crate) fn apply_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         self.open_menu = None;
         let Some(sid) = self.composer_target() else {
             match pick {
@@ -153,6 +157,29 @@ impl CodibyApp {
             }
             return;
         };
+        if crate::new_session::is_instant_pending(&sid) {
+            match pick {
+                Pick::Model(m) => self.update_pending_settings(&sid, Some(m), None, None),
+                Pick::Effort(e) => self.update_pending_settings(&sid, None, Some(e), None),
+                Pick::Mode(m) => self.update_pending_settings(&sid, None, None, Some(m)),
+                Pick::Provider(p) => self.switch_empty_session(sid, Some(p), None, cx),
+                Pick::Folder(f) => self.switch_empty_session(sid, None, Some(f), cx),
+                Pick::Host(_) => {}
+            }
+            return;
+        }
+        match pick {
+            Pick::Provider(p) => {
+                self.switch_empty_session(sid, Some(p), None, cx);
+                return;
+            }
+            Pick::Folder(f) => {
+                self.switch_empty_session(sid, None, Some(f), cx);
+                return;
+            }
+            Pick::Host(_) => return,
+            _ => {}
+        }
         let client = self.client_for(&sid).clone();
         let port = self.port_for(&sid);
         let session = self.sessions.iter_mut().find(|s| s.id == sid);
@@ -253,7 +280,11 @@ impl CodibyApp {
                 MODES.iter().map(|(id, l)| (l.to_string(), None, *id == current, Pick::Mode(id.to_string()))).collect()
             }
             Menu::Folder => {
-                let current = self.draft_cwd().unwrap_or_default();
+                let current = self
+                    .composer_session()
+                    .map(|s| s.cwd.clone())
+                    .or_else(|| self.draft_cwd())
+                    .unwrap_or_default();
                 self.recent_folders()
                     .into_iter()
                     .map(|f| {
@@ -264,10 +295,10 @@ impl CodibyApp {
                     .collect()
             }
             Menu::Provider => {
-                let current = self.draft_provider();
+                let current = self.composer_provider();
                 crate::new_session::PROVIDERS
                     .iter()
-                    .filter(|(k, _)| *k != "opencode" || self.launch.opencode)
+                    .filter(|(k, _)| self.usable_provider(k))
                     .map(|(k, l)| (l.to_string(), None, *k == current, Pick::Provider(k.to_string())))
                     .collect()
             }
@@ -315,7 +346,7 @@ impl CodibyApp {
                     .cursor_pointer()
                     .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, _, cx| {
                         cx.stop_propagation();
-                        this.apply_pick(pick.clone());
+                        this.apply_pick(pick.clone(), cx);
                         cx.notify();
                     }))
                     .child(

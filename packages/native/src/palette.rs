@@ -318,7 +318,8 @@ impl CodibyApp {
             // Nav views show over an open chat, which stays selected.
             Run::Nav(v) => self.nav = v,
             Run::NewSession => {
-                self.new_session_in_active_space(cx);
+                self.create_instant_session(cx);
+                self.composer.update(cx, |s, cx| s.focus(window, cx));
             }
             Run::ClearChat => {
                 self.clear_active_chat(cx);
@@ -348,7 +349,7 @@ impl CodibyApp {
                     self.client_for(id).interrupt(id);
                 }
             }
-            Run::Pick(p) => self.apply_pick(p),
+            Run::Pick(p) => self.apply_pick(p, cx),
             Run::ToggleSidebar => self.toggle_sidebar(cx),
             #[cfg(target_os = "macos")]
             Run::Browser(pop) => {

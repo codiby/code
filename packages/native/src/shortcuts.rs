@@ -713,7 +713,7 @@ impl CodibyApp {
     /// Shift+Tab in the composer: default → acceptEdits → plan → bypass.
     fn cycle_permission_mode(&mut self, cx: &mut Context<Self>) {
         let next = next_mode(&self.current_mode()).to_owned();
-        self.apply_pick(crate::menus::Pick::Mode(next));
+        self.apply_pick(crate::menus::Pick::Mode(next), cx);
         cx.notify();
     }
 

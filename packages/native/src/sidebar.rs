@@ -473,7 +473,10 @@ impl CodibyApp {
             .when(active, |d| d.bg(pal.row_active))
             .hover(move |s| s.bg(pal.row_hover).text_color(theme::zinc_100()))
             .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| this.new_session_in_active_space(cx)))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.create_instant_session(cx);
+                this.composer.update(cx, |s, cx| s.focus(window, cx));
+            }))
             .child(icon(IconName::Plus, 14., if active { pal.accent } else { theme::zinc_500() }))
             .child("New Session")
     }
