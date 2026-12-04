@@ -474,8 +474,38 @@ impl CodibyApp {
     }
 
     pub(crate) fn render_chat(&self, id: &str, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_thread(id, cx);
         let is_empty = self.is_session_empty(id);
+        if is_empty {
+            return div()
+                .size_full()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(32.))
+                        .flex_none()
+                        .border_b_1()
+                        .border_color(theme::border())
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .px(px(8.))
+                        .gap(px(2.))
+                        .child(self.render_header_chips(cx)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .flex()
+                        .child(div().flex_1().min_w_0().h_full().child(self.render_stage_body(cx)))
+                        .children(self.render_drawer(false, cx)),
+                )
+                .children(self.render_terminals_bar(id, cx));
+        }
+        self.sync_thread(id, cx);
         let thread = list(self.chat_list.clone(), cx.processor(|this, ix, window, cx| this.render_chat_row(ix, window, cx))).size_full();
         div()
             .size_full()
@@ -512,11 +542,7 @@ impl CodibyApp {
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(if is_empty {
-                                self.render_empty_session_hero(id).into_any_element()
-                            } else {
-                                thread.into_any_element()
-                            })
+                            .child(thread)
                             .children(self.render_chat_find(cx)),
                     )
                     .children(self.render_drawer(false, cx)),
@@ -530,70 +556,6 @@ impl CodibyApp {
                     .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx))),
             )
             .children(self.render_terminals_bar(id, cx))
-    }
-
-    fn render_empty_session_hero(&self, id: &str) -> impl IntoElement {
-        let sess = self.sessions.iter().find(|s| s.id == id);
-        let provider = sess
-            .map(|s| s.provider.as_str())
-            .filter(|p| !p.is_empty())
-            .unwrap_or("claude");
-        let label = crate::new_session::provider_label(provider);
-        let dot = crate::new_session::provider_color(provider);
-        let folder = sess
-            .map(|s| s.cwd.as_str())
-            .filter(|c| !c.is_empty())
-            .map(crate::format::home_relative)
-            .map(|r| if r.is_empty() { "~".to_owned() } else if r.starts_with('/') { r } else { format!("~/{r}") })
-            .unwrap_or_default();
-        let pending = crate::new_session::is_instant_pending(id);
-        let err = self.launch.error.clone();
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            .px(px(24.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .text_size(px(18.))
-                    .font_weight(FontWeight::LIGHT)
-                    .text_color(theme::zinc_300())
-                    .child(div().size(px(10.)).rounded(px(3.)).bg(dot))
-                    .child(format!("New {label} session")),
-            )
-            .when(!folder.is_empty(), |d| {
-                d.child(
-                    div()
-                        .font_family(theme::FONT_MONO)
-                        .text_size(px(11.5))
-                        .text_color(theme::zinc_500())
-                        .child(folder),
-                )
-            })
-            .child(
-                div()
-                    .mt(px(2.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .text_size(px(11.5))
-                    .text_color(theme::zinc_600())
-                    .when(pending, |d| d.child(tool_spinner("instant-session-spin")))
-                    .child(if pending {
-                        "Starting instance in background — you can type now or switch provider below"
-                    } else {
-                        "Ready — switch provider or folder below before sending your first message"
-                    }),
-            )
-            .when_some(err, |d, e| {
-                d.child(div().mt(px(4.)).text_size(px(11.5)).text_color(theme::red_400()).child(e))
-            })
     }
 
     /// Renders 2 or 3 Dia-grouped sessions side by side, each with its own

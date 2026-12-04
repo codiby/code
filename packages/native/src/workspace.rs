@@ -24,6 +24,9 @@ impl CodibyApp {
             (Some(id), NavView::Sessions) => {
                 let id = id.clone();
                 let in_split = self.active_split_group().is_some();
+                if !in_split && self.is_session_empty(&id) {
+                    self.ensure_stage_git(cx);
+                }
                 #[cfg(target_os = "macos")]
                 let browser = self.session_has_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
                 #[cfg(not(target_os = "macos"))]
@@ -304,6 +307,12 @@ impl CodibyApp {
 
     pub(crate) fn render_new_session_stage(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_stage_git(cx);
+        self.render_stage_body(cx)
+    }
+
+    /// Centered composer with host, folder, provider, model/effort/mode, and
+    /// worktree/git controls — shown for both a draft and an active empty session.
+    pub(crate) fn render_stage_body(&self, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .size_full()
             .flex()
@@ -341,9 +350,9 @@ impl CodibyApp {
 }
 
 impl CodibyApp {
-    /// "New session in … folder": the folder of the draft, with its menu.
+    /// "New session in … folder": the folder of the draft or active empty session, with its menu.
     fn render_folder_select(&self, cx: &mut Context<Self>) -> AnyElement {
-        let cwd = self.draft_cwd();
+        let cwd = self.stage_cwd();
         let open = self.open_menu == Some(Menu::Folder);
         div()
             .relative()

@@ -543,8 +543,11 @@ impl CodibyApp {
     /// picked, then the host's name in its colour (`GroupComposer`).
     pub(crate) fn render_host_chip(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::menus::Menu;
-        let host = self.draft.host.as_deref().and_then(|rid| self.remotes.list.iter().find(|r| r.id == rid));
-        let picked = self.draft.host_picked;
+        let (host_id, picked) = match self.composer_session() {
+            Some(s) => (s.remote_id.as_deref(), true),
+            None => (self.draft.host.as_deref(), self.draft.host_picked),
+        };
+        let host = host_id.and_then(|rid| self.remotes.list.iter().find(|r| r.id == rid));
         let (label, accent) = match (picked, host) {
             (false, _) => ("Host".to_owned(), LOCAL_ACCENT),
             (true, None) => ("Local".to_owned(), LOCAL_ACCENT),
@@ -590,8 +593,10 @@ impl CodibyApp {
 
     /// Menu rows for the host picker: `(label, sub, selected, host)`.
     pub(crate) fn host_menu_items(&self) -> Vec<(String, Option<String>, bool, Option<String>)> {
-        let current = self.draft.host.clone();
-        let picked = self.draft.host_picked;
+        let (current, picked) = match self.composer_session() {
+            Some(s) => (s.remote_id.clone(), true),
+            None => (self.draft.host.clone(), self.draft.host_picked),
+        };
         let mut v = vec![("Local".to_owned(), None, picked && current.is_none(), None)];
         for r in &self.remotes.list {
             let sub = match r.tunnel.as_str() {

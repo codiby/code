@@ -162,22 +162,25 @@ impl CodibyApp {
                 Pick::Model(m) => self.update_pending_settings(&sid, Some(m), None, None),
                 Pick::Effort(e) => self.update_pending_settings(&sid, None, Some(e), None),
                 Pick::Mode(m) => self.update_pending_settings(&sid, None, None, Some(m)),
-                Pick::Provider(p) => self.switch_empty_session(sid, Some(p), None, cx),
-                Pick::Folder(f) => self.switch_empty_session(sid, None, Some(f), cx),
-                Pick::Host(_) => {}
+                Pick::Provider(p) => self.switch_empty_session(sid, Some(p), None, None, cx),
+                Pick::Folder(f) => self.switch_empty_session(sid, None, Some(f), None, cx),
+                Pick::Host(h) => self.switch_empty_session(sid, None, None, Some(h), cx),
             }
             return;
         }
         match pick {
             Pick::Provider(p) => {
-                self.switch_empty_session(sid, Some(p), None, cx);
+                self.switch_empty_session(sid, Some(p), None, None, cx);
                 return;
             }
             Pick::Folder(f) => {
-                self.switch_empty_session(sid, None, Some(f), cx);
+                self.switch_empty_session(sid, None, Some(f), None, cx);
                 return;
             }
-            Pick::Host(_) => return,
+            Pick::Host(h) => {
+                self.switch_empty_session(sid, None, None, Some(h), cx);
+                return;
+            }
             _ => {}
         }
         let client = self.client_for(&sid).clone();

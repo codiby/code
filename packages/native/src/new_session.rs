@@ -560,15 +560,16 @@ impl CodibyApp {
         .detach();
     }
 
-    /// Switches provider and/or folder on a session that has no messages yet.
-    /// Closes and deletes the previous instance on the bridge (or discards an
-    /// in-flight creation) and spawns a fresh one in the background while
+    /// Switches provider, folder, and/or host on a session that has no messages
+    /// yet. Closes and deletes the previous instance on the bridge (or discards
+    /// an in-flight creation) and spawns a fresh one in the background while
     /// updating the UI immediately.
     pub(crate) fn switch_empty_session(
         &mut self,
         sid: String,
         new_provider: Option<String>,
         new_cwd: Option<String>,
+        new_host: Option<Option<String>>,
         cx: &mut Context<Self>,
     ) {
         if !self.is_session_empty(&sid) {
@@ -579,18 +580,30 @@ impl CodibyApp {
         };
         let cur_provider = if sess.provider.is_empty() { "claude".to_owned() } else { sess.provider.clone() };
         let target_provider = new_provider.unwrap_or_else(|| cur_provider.clone());
-        let target_cwd = new_cwd.unwrap_or_else(|| sess.cwd.clone());
+        let target_host = new_host.unwrap_or_else(|| sess.remote_id.clone());
+        let host_changed = target_host != sess.remote_id;
+        let target_cwd = match new_cwd {
+            Some(c) => c,
+            None if host_changed => self
+                .recent_folders_for(target_host.as_deref())
+                .into_iter()
+                .next()
+                .unwrap_or_else(|| sess.cwd.clone()),
+            None => sess.cwd.clone(),
+        };
         let provider_changed = target_provider != cur_provider;
         let cwd_changed = target_cwd != sess.cwd;
-        if !provider_changed && !cwd_changed {
+        if !provider_changed && !cwd_changed && !host_changed {
             return;
         }
         if provider_changed {
             self.layout.store(PROVIDER_KEY, &target_provider);
         }
-        let host = sess.remote_id.clone();
-        let mode = if sess.permission_mode.is_empty() {
-            self.default_mode_for_host(host.as_deref())
+        self.launch.worktree = None;
+        let mode = if host_changed {
+            self.default_mode_for_host(target_host.as_deref())
+        } else if sess.permission_mode.is_empty() {
+            self.default_mode_for_host(target_host.as_deref())
         } else {
             sess.permission_mode.clone()
         };
@@ -603,11 +616,16 @@ impl CodibyApp {
                     st.pending_model = None;
                     st.pending_effort = None;
                 }
+                if host_changed {
+                    st.pending_mode = Some(mode.clone());
+                }
                 st.generation
             };
             if let Some(p) = self.launch.pending.iter_mut().find(|s| s.id == sid) {
                 p.provider = target_provider.clone();
                 p.cwd = target_cwd.clone();
+                p.remote_id = target_host.clone();
+                p.permission_mode = mode.clone();
                 if provider_changed {
                     p.model = None;
                     p.effort = None;
@@ -615,7 +633,7 @@ impl CodibyApp {
             }
             self.refresh_session_rows();
             self.refresh_git_branch(cx);
-            self.spawn_instant_backend(sid, next_gen, target_cwd, host, target_provider, mode, cx);
+            self.spawn_instant_backend(sid, next_gen, target_cwd, target_host, target_provider, mode, cx);
             cx.notify();
             return;
         }
@@ -624,7 +642,7 @@ impl CodibyApp {
         // and immediately present a fresh instant session for the new config.
         let old_port = self.port_for(&sid);
         self.activity_left(&sid);
-        self.spawn_instant_session(target_cwd, host, target_provider, mode, Some(&sid), cx);
+        self.spawn_instant_session(target_cwd, target_host, target_provider, mode, Some(&sid), cx);
         let old_id = sid;
         let del_id = old_id.clone();
         cx.spawn(async move |this, cx| {
@@ -991,24 +1009,40 @@ impl CodibyApp {
 
     // ── Git and the Worktree form ──────────────────────────────────────────
 
+    /// Folder shown on the centered stage: the active empty session's cwd, else the draft's.
+    pub(crate) fn stage_cwd(&self) -> Option<String> {
+        self.composer_session()
+            .map(|s| s.cwd.clone())
+            .filter(|c| !c.is_empty())
+            .or_else(|| self.draft.cwd.clone())
+    }
+
+    /// Host shown on the centered stage: the active empty session's remote, else the draft's.
+    pub(crate) fn stage_host(&self) -> Option<String> {
+        match self.composer_session() {
+            Some(s) => s.remote_id.clone(),
+            None => self.draft.host.clone(),
+        }
+    }
+
     fn stage_git_key(&self) -> Option<String> {
-        let cwd = self.draft.cwd.as_deref()?;
-        Some(format!("{}|{cwd}", self.draft.host.as_deref().unwrap_or("")))
+        let cwd = self.stage_cwd()?;
+        Some(format!("{}|{cwd}", self.stage_host().as_deref().unwrap_or("")))
     }
 
     pub(crate) fn stage_git(&self) -> Option<&GitInfo> {
         self.launch.git.get(&self.stage_git_key()?)?.as_ref()
     }
 
-    /// Reads `/git-info` for the draft's folder, once per host and folder.
+    /// Reads `/git-info` for the stage's folder, once per host and folder.
     pub(crate) fn ensure_stage_git(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.stage_git_key() else { return };
         if self.launch.git.contains_key(&key) {
             return;
         }
         self.launch.git.insert(key.clone(), None);
-        let cwd = self.draft.cwd.clone().unwrap_or_default();
-        let port = self.host_port(self.draft.host.as_deref());
+        let cwd = self.stage_cwd().unwrap_or_default();
+        let port = self.host_port(self.stage_host().as_deref());
         cx.spawn(async move |this, cx| {
             let path = format!("/git-info?path={}", crate::app::urlencode(&cwd));
             let info = cx.background_executor().spawn(async move { api::get_json_within(port, &path, 6000) }).await;
@@ -1041,9 +1075,12 @@ impl CodibyApp {
         self.launch.worktree = Some(WorktreeForm { branch, running: false, log: None, error: None, _sub: sub });
     }
 
-    /// Point the draft at a worktree of the folder's repository; the session
-    /// files under the main repo (`group_cwd`).
-    fn use_worktree(&mut self, path: String) {
+    /// Point the draft (or active empty session) at a worktree of the repository.
+    fn use_worktree(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(sid) = self.active.clone().filter(|id| self.is_session_empty(id)) {
+            self.switch_empty_session(sid, None, Some(path), None, cx);
+            return;
+        }
         let main = self.stage_git().and_then(|g| g.worktrees.first().map(|w| w.0.clone()).or_else(|| g.top_level.clone()));
         self.draft.worktree_origin = main.filter(|m| *m != path);
         self.draft.cwd = Some(path);
@@ -1073,7 +1110,7 @@ impl CodibyApp {
             "package_manager": pm,
             "pull_source": false,
         });
-        let port = self.host_port(self.draft.host.as_deref());
+        let port = self.host_port(self.stage_host().as_deref());
         let (tx, rx) = async_channel::unbounded::<Result<String, String>>();
         let (log_tx, log_rx) = async_channel::unbounded::<String>();
         std::thread::spawn(move || {
@@ -1095,9 +1132,13 @@ impl CodibyApp {
             let _ = this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(path) => {
-                        this.draft.worktree_origin = Some(repo);
-                        this.draft.cwd = Some(path);
-                        this.launch.worktree = None;
+                        if let Some(sid) = this.active.clone().filter(|id| this.is_session_empty(id)) {
+                            this.switch_empty_session(sid, None, Some(path), None, cx);
+                        } else {
+                            this.draft.worktree_origin = Some(repo);
+                            this.draft.cwd = Some(path);
+                            this.launch.worktree = None;
+                        }
                         this.composer.update(cx, |s, cx| s.focus(window, cx));
                     }
                     Err(e) => {
@@ -1115,9 +1156,10 @@ impl CodibyApp {
 
     // ── Rendering ──────────────────────────────────────────────────────────
 
-    /// "with [Claude ▾]": the provider of the session about to be created.
+    /// "with [Claude ▾]": the provider of the session about to be created (or active empty session).
     pub(crate) fn render_provider_select(&self, cx: &mut Context<Self>) -> AnyElement {
         let open = self.open_menu == Some(Menu::Provider);
+        let provider = self.composer_provider();
         div()
             .relative()
             .child(
@@ -1137,8 +1179,8 @@ impl CodibyApp {
                         this.toggle_menu(Menu::Provider);
                         cx.notify();
                     }))
-                    .child(icon(IconName::Bot, 18., theme::zinc_500()))
-                    .child(provider_label(&self.draft_provider()))
+                    .child(div().size(px(12.)).rounded(px(3.5)).bg(provider_color(&provider)))
+                    .child(provider_label(&provider))
                     .child(icon(IconName::ChevronDown, 16., theme::zinc_600())),
             )
             .when(open, |d| d.child(self.render_menu(Menu::Provider, Anchor::TopLeft, cx)))
@@ -1218,7 +1260,7 @@ impl CodibyApp {
                     .hover(|s| s.bg(theme::surface_light()))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.use_worktree(p.clone());
+                        this.use_worktree(p.clone(), cx);
                         this.composer.update(cx, |s, cx| s.focus(window, cx));
                         cx.notify();
                     }))
