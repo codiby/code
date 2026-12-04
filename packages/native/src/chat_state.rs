@@ -17,6 +17,14 @@ pub(crate) struct Chat {
     pub(crate) partial_thinking: String,
     pub(crate) streaming: bool,
     pub(crate) loaded: bool,
+    /// Total messages the bridge reports for this session (including older pages).
+    pub(crate) total_messages: usize,
+    /// True when the bridge holds messages older than our earliest loaded message.
+    pub(crate) has_more: bool,
+    /// An older-history page fetch (`GET /sessions/:id/messages?before_seq=…`) is in flight.
+    pub(crate) loading_older: bool,
+    /// Number of automatic backfill pages fetched when a folded tail is sparse.
+    pub(crate) auto_pages: u8,
     pub(crate) perm_request: Option<crate::permission::PermRequest>,
     /// User messages waiting in the bridge's turn queue, shown after the
     /// live reply until they ship.
@@ -26,27 +34,65 @@ pub(crate) struct Chat {
 }
 
 impl Chat {
-    /// A full `session_state`: the bridge's history plus whatever this client
-    /// sent that the bridge has not echoed yet.
+    /// A full `session_state`: the bridge's history plus any earlier pages
+    /// already paged in here and whatever this client sent that hasn't echoed.
     pub(crate) fn apply_state(
         &mut self,
         messages: Vec<ChatMessage>,
+        total_messages: usize,
         partial_text: String,
         partial_thinking: String,
         streaming: bool,
         queued: Vec<QueuedMessage>,
     ) {
         let server: HashSet<&str> = messages.iter().map(|m| m.id.as_str()).collect();
+        let min_incoming_seq = messages.iter().filter_map(|m| m.seq).min();
+        // Keep older history pages we already fetched before this tail snapshot.
+        let mut merged: Vec<ChatMessage> = match min_incoming_seq {
+            Some(min_seq) => self
+                .messages
+                .iter()
+                .filter(|m| !m.local && !server.contains(m.id.as_str()) && m.seq.is_some_and(|s| s < min_seq))
+                .cloned()
+                .collect(),
+            None => Vec::new(),
+        };
         let local: Vec<ChatMessage> = self.messages.iter().filter(|m| m.local && !server.contains(m.id.as_str())).cloned().collect();
-        let mut merged = messages;
+        merged.extend(messages);
         merged.extend(local);
+        let server_count = merged.iter().filter(|m| !m.local).count();
         self.messages = merged;
+        self.total_messages = total_messages.max(server_count);
+        self.has_more = self.total_messages > server_count && self.oldest_seq().is_some();
         self.rev += 1;
         self.partial_text = partial_text;
         self.partial_thinking = partial_thinking;
         self.streaming = streaming;
         self.queued = queued;
         self.loaded = true;
+    }
+
+    /// Lowest `seq` among server-committed messages currently loaded.
+    pub(crate) fn oldest_seq(&self) -> Option<u64> {
+        self.messages.iter().filter(|m| !m.local).filter_map(|m| m.seq).min()
+    }
+
+    /// Prepends a page of older messages fetched via `/sessions/:id/messages?before_seq=…`.
+    pub(crate) fn prepend_older(&mut self, older: Vec<ChatMessage>, has_more: bool) -> usize {
+        self.loading_older = false;
+        let have: HashSet<&str> = self.messages.iter().map(|m| m.id.as_str()).collect();
+        let fresh: Vec<ChatMessage> = older.into_iter().filter(|m| !have.contains(m.id.as_str())).collect();
+        let added = fresh.len();
+        if added > 0 {
+            let mut next = fresh;
+            next.append(&mut self.messages);
+            self.messages = next;
+            let server_count = self.messages.iter().filter(|m| !m.local).count();
+            self.total_messages = self.total_messages.max(server_count);
+            self.rev += 1;
+        }
+        self.has_more = has_more && added > 0;
+        added
     }
 
     /// A `message` frame.
@@ -314,10 +360,11 @@ mod tests {
     fn session_state_keeps_unechoed_local_messages() {
         let mut c = Chat::default();
         c.push_local(msg(json!({"id": "u", "role": "user", "content": "x"})));
-        c.apply_state(vec![msg(json!({"id": "a", "role": "assistant", "content": "y", "seq": 1}))], String::new(), String::new(), true, vec![]);
+        c.apply_state(vec![msg(json!({"id": "a", "role": "assistant", "content": "y", "seq": 1}))], 1, String::new(), String::new(), true, vec![]);
         assert_eq!(ids(&c), ["a", "u"]);
         c.apply_state(
             vec![msg(json!({"id": "a", "role": "assistant", "content": "y", "seq": 1})), msg(json!({"id": "u", "role": "user", "content": "x", "seq": 2}))],
+            2,
             String::new(),
             String::new(),
             true,
@@ -325,6 +372,52 @@ mod tests {
         );
         assert_eq!(ids(&c), ["a", "u"]);
         assert_eq!(c.queued.len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn prepend_older_dedupes_and_survives_subsequent_session_state() {
+        let mut c = Chat::default();
+        c.apply_state(
+            vec![
+                msg(json!({"id": "m3", "role": "assistant", "content": "c", "seq": 30})),
+                msg(json!({"id": "m4", "role": "assistant", "content": "d", "seq": 31})),
+            ],
+            4,
+            String::new(),
+            String::new(),
+            false,
+            vec![],
+        );
+        assert!(c.has_more);
+        assert_eq!(c.oldest_seq(), Some(30));
+
+        let added = c.prepend_older(
+            vec![
+                msg(json!({"id": "m1", "role": "user", "content": "a", "seq": 10})),
+                msg(json!({"id": "m2", "role": "assistant", "content": "b", "seq": 20})),
+                msg(json!({"id": "m3", "role": "assistant", "content": "c", "seq": 30})),
+            ],
+            false,
+        );
+        assert_eq!(added, 2);
+        assert!(!c.has_more);
+        assert_eq!(ids(&c), ["m1", "m2", "m3", "m4"]);
+
+        // A later tail snapshot must not drop already-loaded earlier history.
+        c.apply_state(
+            vec![
+                msg(json!({"id": "m3", "role": "assistant", "content": "c", "seq": 30})),
+                msg(json!({"id": "m4", "role": "assistant", "content": "d", "seq": 31})),
+                msg(json!({"id": "m5", "role": "assistant", "content": "e", "seq": 32})),
+            ],
+            5,
+            String::new(),
+            String::new(),
+            false,
+            vec![],
+        );
+        assert_eq!(ids(&c), ["m1", "m2", "m3", "m4", "m5"]);
+        assert!(!c.has_more);
     }
 
     #[::core::prelude::v1::test]

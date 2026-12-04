@@ -281,19 +281,25 @@ impl CodibyApp {
                 self.rebuild_sections();
                 self.expand_to_created();
             }
-            Event::SessionState { session_id, messages, partial_text, partial_thinking, streaming, perm_request, interrupted, queued } => {
+            Event::SessionState { session_id, messages, total_messages, partial_text, partial_thinking, streaming, perm_request, interrupted, queued } => {
                 self.activity_snapshot(&session_id, perm_request.is_some(), interrupted);
                 let chat = self.chats.entry(session_id.clone()).or_default();
-                chat.apply_state(messages, partial_text, partial_thinking, streaming, queued);
+                chat.apply_state(messages, total_messages, partial_text, partial_thinking, streaming, queued);
                 chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
                 // A (re)loaded history opens at its end; new messages and
                 // streamed text then follow it while the reader stays there.
+                let mut visible = false;
                 if let Some(group) = self.active_split_group() {
                     if let Some(slot) = group.iter().position(|sid| sid == &session_id) {
                         self.pane_list(slot).set_follow_mode(FollowMode::Tail);
+                        visible = true;
                     }
                 } else if self.active.as_deref() == Some(session_id.as_str()) {
                     self.chat_follow();
+                    visible = true;
+                }
+                if visible {
+                    self.maybe_backfill_history(&session_id, cx);
                 }
             }
             Event::Message { session_id, message } => {
@@ -396,6 +402,7 @@ impl CodibyApp {
         for sid in &next_visible {
             if !crate::new_session::is_pending(sid) {
                 self.client_for(sid).subscribe(sid);
+                self.maybe_backfill_history(sid, cx);
             }
         }
         self.active = Some(id);

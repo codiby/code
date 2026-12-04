@@ -226,6 +226,9 @@ pub struct ChatMessage {
     pub role: String,
     #[serde(default)]
     pub content: Value,
+    /// Monotonic per-session sequence number used for older-history pagination.
+    #[serde(default)]
+    pub seq: Option<u64>,
     #[serde(default)]
     pub timestamp: f64,
     #[serde(default, rename = "toolName")]
@@ -321,6 +324,7 @@ pub enum Event {
     SessionState {
         session_id: String,
         messages: Vec<ChatMessage>,
+        total_messages: usize,
         partial_text: String,
         partial_thinking: String,
         streaming: bool,
@@ -413,6 +417,27 @@ impl Client {
     }
 }
 
+/// `GET /sessions/<id>/messages?before_seq=<n>&limit=<k>` → `(messages, has_more)`.
+/// Blocking: call from a background executor.
+pub fn fetch_older_messages(port: u16, session_id: &str, before_seq: u64, limit: usize) -> anyhow::Result<(Vec<ChatMessage>, bool)> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let path = format!("/sessions/{session_id}/messages?before_seq={before_seq}&limit={limit}");
+    let mut res = lenient_agent(Some(Duration::from_secs(30))).get(url(port, &path)).call()?;
+    if !res.status().is_success() {
+        anyhow::bail!("HTTP {}", res.status().as_u16());
+    }
+    // Tool-heavy sessions can easily exceed ureq's 10 MB default body cap.
+    let v: Value = res.body_mut().with_config().limit(128 * 1024 * 1024).read_json()?;
+    let messages: Vec<ChatMessage> = v
+        .get("messages")
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default();
+    let has_more = v.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
+    Ok((messages, has_more))
+}
+
 /// Starts the socket thread. It reconnects with the same backoff as
 /// `packages/ui/src/lib/conn.ts` (2 s doubling, capped at 15 s) and replays
 /// the subscriptions it has seen go out.
@@ -462,8 +487,11 @@ fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel
                     };
                     let _ = write(&mut ws, &frame);
                 }
-                if pump(&mut ws, &out_rx, &ev_tx, &mut subscribed).is_err() && ev_tx.is_closed() {
-                    return;
+                if let Err(err) = pump(&mut ws, &out_rx, &ev_tx, &mut subscribed) {
+                    if ev_tx.is_closed() {
+                        return;
+                    }
+                    eprintln!("codiby: ws pump on {p} ended: {err}");
                 }
                 let _ = ev_tx.send_blocking(Event::Disconnected);
             }
@@ -485,7 +513,10 @@ fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel
 fn open(port: u16) -> anyhow::Result<WebSocket<MaybeTlsStream<TcpStream>>> {
     let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_nodelay(true)?;
-    let (ws, _) = tungstenite::client(format!("ws://localhost:{port}/ws"), MaybeTlsStream::Plain(stream))
+    let mut cfg = tungstenite::protocol::WebSocketConfig::default();
+    cfg.max_message_size = None;
+    cfg.max_frame_size = None;
+    let (ws, _) = tungstenite::client::client_with_config(format!("ws://localhost:{port}/ws"), MaybeTlsStream::Plain(stream), Some(cfg))
         .map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
     if let MaybeTlsStream::Plain(s) = ws.get_ref() {
         s.set_read_timeout(Some(Duration::from_millis(30)))?;
@@ -564,12 +595,19 @@ fn parse(text: &str) -> Option<Event> {
         }
         "session_state" => {
             let st = v.get("state")?;
+            let messages: Vec<ChatMessage> = st
+                .get("messages")
+                .and_then(|m| serde_json::from_value(m.clone()).ok())
+                .unwrap_or_default();
+            let total_messages = st
+                .get("totalMessages")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(messages.len());
             Event::SessionState {
                 session_id: sid(),
-                messages: st
-                    .get("messages")
-                    .and_then(|m| serde_json::from_value(m.clone()).ok())
-                    .unwrap_or_default(),
+                messages,
+                total_messages,
                 partial_text: st.get("partialText").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 partial_thinking: st.get("partialThinking").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 streaming: st.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),

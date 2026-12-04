@@ -20,6 +20,8 @@ use crate::theme;
 pub(crate) enum Row {
     /// The thread's top padding.
     Top,
+    /// Load-older-history banner/button when the bridge holds earlier pages.
+    Older,
     /// `messages[i]`.
     Msg(usize),
     /// A collapsed/expandable run of consecutive collapsible tool calls (and
@@ -278,7 +280,15 @@ fn row_kind(row: &Row) -> u64 {
         Row::Bottom => 7,
         Row::Queued(_) => 8,
         Row::ToolRun { .. } => 9,
+        Row::Older => 10,
     }
+}
+
+fn older_key(has_more: bool, loading: bool, loaded_len: usize, total: usize) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    ("older", has_more, loading, loaded_len, total).hash(&mut h);
+    h.finish()
 }
 
 fn tool_run_key(indices: &[usize], is_tail: bool, streaming: bool, has_partial: bool, messages: &[ChatMessage], env: &ThreadEnv) -> u64 {
@@ -363,7 +373,11 @@ impl CodibyApp {
             t.built = built;
         }
         let has_live_tool_tail = matches!(t.body.last(), Some(Row::ToolRun { is_tail: true, .. }));
+        let show_older = chat.is_some_and(|c| c.has_more || c.loading_older);
         let mut rows = vec![Row::Top];
+        if show_older {
+            rows.push(Row::Older);
+        }
         rows.extend_from_slice(&t.body);
         match chat {
             Some(c) => {
@@ -386,8 +400,13 @@ impl CodibyApp {
         rows.push(Row::Bottom);
         let mut keys = Vec::with_capacity(rows.len());
         keys.push(tail_key(&Row::Top));
+        if show_older {
+            let c = chat.unwrap();
+            keys.push(older_key(c.has_more, c.loading_older, c.messages.len(), c.total_messages));
+        }
         keys.extend_from_slice(&t.body_keys);
-        keys.extend(rows[1 + t.body.len()..].iter().map(|r| match (r, chat) {
+        let tail_start = 1 + usize::from(show_older) + t.body.len();
+        keys.extend(rows[tail_start..].iter().map(|r| match (r, chat) {
             (Row::Queued(i), Some(c)) => queued_key(&c.queued[*i]),
             _ => tail_key(r),
         }));
@@ -405,6 +424,78 @@ impl CodibyApp {
         }
         t.rows = rows;
         t.keys = keys;
+    }
+
+    /// Counts how many visible rows `chat` produces after tool-run folding.
+    fn folded_row_count(c: &crate::chat_state::Chat) -> usize {
+        let visible: Vec<usize> = c
+            .messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.parent_tool_use_id.is_none() && !m.is_tool_result)
+            .map(|(i, _)| i)
+            .collect();
+        fold_tool_runs(&c.messages, &visible, c.streaming, !c.partial_text.is_empty()).len()
+    }
+
+    /// When tool folding compresses the initial tail window into just a few
+    /// rows (e.g. a long streak of tool calls), automatically backfill older
+    /// pages so the thread opens with real conversation context visible.
+    pub(crate) fn maybe_backfill_history(&mut self, sid: &str, cx: &mut Context<Self>) {
+        let should_fetch = self.chats.get(sid).is_some_and(|c| {
+            c.loaded && c.has_more && !c.loading_older && c.auto_pages < 5 && Self::folded_row_count(c) < 6
+        });
+        if should_fetch {
+            self.load_older_messages(sid.to_owned(), true, cx);
+        }
+    }
+
+    /// Fetches the next page of older history (`before_seq`) from the session's
+    /// host bridge and prepends it to the thread.
+    pub(crate) fn load_older_messages(&mut self, sid: String, auto: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.chats.get_mut(&sid) else { return };
+        if chat.loading_older || !chat.has_more {
+            return;
+        }
+        let Some(before_seq) = chat.oldest_seq() else {
+            chat.has_more = false;
+            return;
+        };
+        if auto && chat.auto_pages >= 5 {
+            return;
+        }
+        if auto {
+            chat.auto_pages += 1;
+        }
+        chat.loading_older = true;
+        let port = self.port_for(&sid);
+        let sid_req = sid.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { crate::api::fetch_older_messages(port, &sid_req, before_seq, 300) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let mut ok_added = false;
+                if let Some(chat) = this.chats.get_mut(&sid) {
+                    match res {
+                        Ok((older, has_more)) => {
+                            ok_added = chat.prepend_older(older, has_more) > 0;
+                        }
+                        Err(e) => {
+                            eprintln!("codiby: load older messages for {sid}: {e}");
+                            chat.loading_older = false;
+                        }
+                    }
+                }
+                if auto && ok_added {
+                    this.maybe_backfill_history(&sid, cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Row `ix` of the thread in `slot` (`0` = primary, `1..=2` = split panes).
@@ -426,6 +517,49 @@ impl CodibyApp {
         let pane_list = self.pane_list(slot).clone();
         let el = match row {
             Row::Top => return div().w_full().h(px(12.)).into_any_element(),
+            Row::Older => {
+                let loading = c.loading_older;
+                let remaining = c.total_messages.saturating_sub(c.messages.iter().filter(|m| !m.local).count());
+                let sid_older = sid.clone();
+                let label = if loading {
+                    "Loading older messages…".to_owned()
+                } else if remaining > 0 {
+                    format!("Load older messages ({remaining} earlier)")
+                } else {
+                    "Load older messages".to_owned()
+                };
+                return div()
+                    .w_full()
+                    .py(px(8.))
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("load-older-{sid}")))
+                            .h(px(28.))
+                            .px(px(12.))
+                            .rounded_full()
+                            .border_1()
+                            .border_color(theme::border())
+                            .bg(theme::surface_light())
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_size(px(11.5))
+                            .text_color(theme::zinc_400())
+                            .when(!loading, |d| {
+                                d.cursor_pointer()
+                                    .hover(|s| s.bg(theme::surface_lighter()).text_color(theme::zinc_200()))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.load_older_messages(sid_older.clone(), false, cx);
+                                    }))
+                            })
+                            .when(loading, |d| d.child(tool_spinner(SharedString::from(format!("older-spin-{sid}")))))
+                            .when(!loading, |d| d.child(icon(IconName::ChevronUp, 12., theme::zinc_500())))
+                            .child(label),
+                    )
+                    .into_any_element();
+            }
             Row::Bottom => return div().w_full().h(px(16.)).into_any_element(),
             Row::Msg(i) => c.messages.get(i).and_then(|m| {
                 crate::selection::with_owner(m.id.clone().into(), crate::selection::order_base(i), || render_message(m, &c.messages, &env, window, cx))
