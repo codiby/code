@@ -305,6 +305,89 @@ impl CodibyApp {
         self.browsers.open_panels.contains(session_id) && self.browsers.tabs_for(session_id).next().is_some()
     }
 
+    /// True when the session has a browser panel docked inside the main window.
+    pub(crate) fn session_has_docked_browser(&self, session_id: &str) -> bool {
+        self.session_has_browser(session_id) && !self.browsers.detached.contains_key(session_id)
+    }
+
+    /// Compact header pill shown while the active session's browser/mockup is
+    /// popped out in an external window — frees the side pane back to the chat.
+    pub(crate) fn render_detached_browser_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.nav != crate::model::NavView::Sessions {
+            return None;
+        }
+        let sid = self.active.as_deref()?;
+        if !self.session_has_browser(sid) || !self.browsers.detached.contains_key(sid) {
+            return None;
+        }
+        let tab = self.browsers.active_tab(sid)?;
+        let title = if tab.title.is_empty() {
+            if tab.is_mockup { "Preview".to_owned() } else { "Browser".to_owned() }
+        } else {
+            tab.title.clone()
+        };
+        let is_mockup = tab.is_mockup;
+        let pal = self.active_space_palette();
+        let accent = if is_mockup { theme::rgb(0xa78bfa) } else { pal.accent };
+        let soft = if is_mockup { theme::alpha(accent, 0.14) } else { pal.accent_soft };
+        let border = if is_mockup { theme::alpha(accent, 0.34) } else { pal.accent_border };
+        let (sid_show, sid_dock) = (sid.to_owned(), sid.to_owned());
+        Some(
+            div()
+                .flex_none()
+                .h(px(26.))
+                .rounded(px(7.))
+                .border_1()
+                .border_color(border)
+                .bg(soft)
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .child(
+                    div()
+                        .id("canvas-ext-browser")
+                        .h_full()
+                        .pl(px(8.))
+                        .pr(px(7.))
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .hover(|s| s.bg(theme::surface_lighter()))
+                        .cursor_pointer()
+                        .tooltip(|window, cx| Tooltip::new("Show external window").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid_show, cx)))
+                        .child(icon(if is_mockup { IconName::LayoutGrid } else { IconName::Globe }, 12., accent))
+                        .child(
+                            div()
+                                .max_w(px(140.))
+                                .truncate()
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::zinc_200())
+                                .child(title),
+                        )
+                        .child(icon(IconName::SquareArrowOutUpRight, 11.5, accent)),
+                )
+                .child(div().w(px(1.)).h(px(14.)).bg(border))
+                .child(
+                    div()
+                        .id("canvas-ext-browser-dock")
+                        .h_full()
+                        .px(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .hover(|s| s.bg(theme::surface_lighter()))
+                        .cursor_pointer()
+                        .tooltip(|window, cx| Tooltip::new("Dock here").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.dock_browser(&sid_dock, cx)))
+                        .child(icon(IconName::ArrowDownToLine, 12., theme::zinc_400())),
+                )
+                .into_any_element(),
+        )
+    }
+
     /// Shows only the web views that are on screen; everything else stays
     /// hidden (but alive, so the agent can keep driving it). A popped-out
     /// browser shows its front tab whatever the main window is doing.
@@ -359,7 +442,7 @@ impl CodibyApp {
 
     pub(crate) fn render_browser_panel(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         if self.browsers.detached.contains_key(session_id) {
-            return self.render_browser_placeholder(session_id, cx);
+            return div().into_any_element();
         }
         self.ensure_url_inputs(session_id, window, cx);
         let Some(tab) = self.browsers.active_tab(session_id) else {
@@ -390,35 +473,6 @@ impl CodibyApp {
             .child(strip)
             .children(toolbar)
             .child(host)
-            .into_any_element()
-    }
-
-    /// The side pane while the session's browser is in a window of its own.
-    fn render_browser_placeholder(&self, session_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let title = self.browsers.active_tab(session_id).map(|t| t.title.clone()).unwrap_or_default();
-        let (sid_show, sid_dock) = (session_id.to_owned(), session_id.to_owned());
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(12.))
-            .bg(theme::surface())
-            .child(icon(IconName::AppWindow, 22., theme::zinc_600()))
-            .child(div().text_size(px(12.)).text_color(theme::zinc_500()).child("This browser is open in its own window."))
-            .child(div().max_w(px(320.)).truncate().text_size(px(11.5)).text_color(theme::zinc_600()).child(title))
-            .child(
-                div()
-                    .flex()
-                    .gap(px(8.))
-                    .child(pill_button("b-show-window", IconName::SquareArrowOutUpRight, "Show window").on_click(cx.listener(
-                        move |this, _, _, cx| this.detach_browser(&sid_show, cx),
-                    )))
-                    .child(pill_button("b-dock-here", IconName::ArrowDownToLine, "Dock here").on_click(cx.listener(
-                        move |this, _, _, cx| this.dock_browser(&sid_dock, cx),
-                    ))),
-            )
             .into_any_element()
     }
 
@@ -603,27 +657,6 @@ fn browser_host(tab: &BrowserTab) -> Div {
     )
     .size_full();
     div().flex_1().min_h_0().bg(gpui_kit::white()).child(canvas)
-}
-
-/// The outlined button of the pane's placeholder.
-fn pill_button(id: &'static str, glyph: IconName, label: &'static str) -> Stateful<Div> {
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(6.))
-        .px(px(10.))
-        .py(px(4.))
-        .rounded(px(6.))
-        .border_1()
-        .border_color(theme::border_light())
-        .bg(theme::surface_light())
-        .text_size(px(11.5))
-        .text_color(theme::zinc_200())
-        .cursor_pointer()
-        .hover(|s| s.bg(theme::surface_lighter()))
-        .child(icon(glyph, 12., theme::zinc_400()))
-        .child(label)
 }
 
 /// One `browser_request`. Result shapes follow `cdp.ts` so the bridge's text

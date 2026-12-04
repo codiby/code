@@ -28,7 +28,7 @@ impl CodibyApp {
                     self.ensure_stage_git(cx);
                 }
                 #[cfg(target_os = "macos")]
-                let browser = self.session_has_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
+                let browser = self.session_has_docked_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
                 #[cfg(not(target_os = "macos"))]
                 let browser = None;
                 let (side, bottom_sheet) = if in_split {
@@ -63,7 +63,7 @@ impl CodibyApp {
 
         let term_open = self.active.as_deref().is_some_and(|sid| self.terminals.open.contains(sid));
         #[cfg(target_os = "macos")]
-        let browser_open = self.active.as_deref().is_some_and(|sid| self.session_has_browser(sid));
+        let browser_open = self.active.as_deref().is_some_and(|sid| self.session_has_docked_browser(sid));
         #[cfg(not(target_os = "macos"))]
         let browser_open = false;
         let split_open = term_open || browser_open;
@@ -246,6 +246,16 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .gap(px(6.))
+                    .children({
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.render_detached_browser_chip(cx)
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            None::<AnyElement>
+                        }
+                    })
                     .children(self.render_remote_status())
                     .child(
                         div()
