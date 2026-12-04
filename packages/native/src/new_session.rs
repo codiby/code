@@ -146,6 +146,8 @@ pub(crate) struct Launch {
     /// Real sessions currently being deleted (kept out of `merge_sessions` so
     /// an in-flight WS broadcast can't briefly resurrect them in the sidebar).
     pub deleting: HashSet<String>,
+    /// Session id currently switching provider in place (`POST /sessions/:id/provider`).
+    pub switching_provider: Option<String>,
     /// Model lists of the other providers (`/providers/<p>/info`).
     pub models: HashMap<String, Vec<ModelChoice>>,
     /// `host|cwd` → git info (`None` while loading).
@@ -269,24 +271,28 @@ impl CodibyApp {
         self.draft.provider = Some(p);
     }
 
-    /// Which providers exist here and their model lists, loaded once.
+    /// Which providers exist here and their model lists, loaded on connect.
     pub(crate) fn load_provider_info(&mut self, cx: &mut Context<Self>) {
         let port = api::server_port();
         cx.spawn(async move |this, cx| {
-            let (opencode, antigravity, models) = cx
+            let (claude_models, opencode, antigravity, models) = cx
                 .background_executor()
                 .spawn(async move {
                     let parse_models = |v: &Value| -> Option<Vec<ModelChoice>> {
                         serde_json::from_value(v.get("models")?.clone()).ok()
                     };
                     std::thread::scope(|s| {
-                        let oc = s.spawn(move || api::get_json_within(port, "/providers/opencode/info", 4000).ok());
-                        let ag = s.spawn(move || api::get_json_within(port, "/providers/antigravity/info", 8000).ok());
+                        let cl = s.spawn(move || api::fetch_models(port, "claude").ok());
+                        let oc = s.spawn(move || api::get_json_within(port, "/providers/opencode/info", 5000).ok());
+                        let ag = s.spawn(move || api::get_json_within(port, "/providers/antigravity/info", 25_000).ok());
                         let cx_m = s.spawn(move || api::fetch_models(port, "codex").ok());
+                        let claude_models = cl.join().ok().flatten();
                         let oc_v = oc.join().ok().flatten();
                         let ag_v = ag.join().ok().flatten();
                         let opencode = oc_v.as_ref().is_some_and(|v| v.get("available") == Some(&Value::Bool(true)));
-                        let antigravity = ag_v.as_ref().is_some_and(|v| v.get("available") == Some(&Value::Bool(true)));
+                        let antigravity = ag_v.as_ref().is_some_and(|v| {
+                            v.get("available") == Some(&Value::Bool(true)) || v.get("installed") == Some(&Value::Bool(true))
+                        });
                         let mut models = HashMap::new();
                         if let Some(m) = cx_m.join().ok().flatten() {
                             models.insert("codex".to_owned(), m);
@@ -297,11 +303,17 @@ impl CodibyApp {
                         if let Some(m) = ag_v.as_ref().and_then(parse_models) {
                             models.insert("antigravity".to_owned(), m);
                         }
-                        (opencode, antigravity, models)
+                        (claude_models, opencode, antigravity, models)
                     })
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
+                if let Some(list) = claude_models {
+                    for m in &list {
+                        this.model_labels.insert(m.id.clone(), m.label.clone());
+                    }
+                    this.model_choices = list;
+                }
                 this.launch.opencode = opencode;
                 this.launch.antigravity = antigravity;
                 for list in models.values() {
@@ -314,6 +326,69 @@ impl CodibyApp {
             });
         })
         .detach();
+    }
+
+    /// Switches an active (non-empty) session's provider in place via
+    /// `POST /sessions/:id/provider`, preserving conversation history.
+    pub(crate) fn switch_active_session_provider(&mut self, sid: String, provider: String, cx: &mut Context<Self>) {
+        if self.launch.switching_provider.is_some() {
+            return;
+        }
+        let cur = self
+            .sessions
+            .iter()
+            .find(|s| s.id == sid)
+            .map(|s| if s.provider.is_empty() { "claude".to_owned() } else { s.provider.clone() })
+            .unwrap_or_else(|| "claude".to_owned());
+        if cur == provider {
+            return;
+        }
+        let port = self.port_for(&sid);
+        self.launch.switching_provider = Some(sid.clone());
+        let sid_req = sid.clone();
+        let prov_req = provider.clone();
+        cx.spawn(async move |this, cx| {
+            let res = cx
+                .background_executor()
+                .spawn(async move { api::switch_session_provider(port, &sid_req, &prov_req) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.launch.switching_provider = None;
+                match res {
+                    Ok(v) => {
+                        this.layout.store(PROVIDER_KEY, &provider);
+                        let next_provider = v.get("provider").and_then(Value::as_str).unwrap_or(&provider).to_owned();
+                        let next_model = v.get("model").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+                        let next_effort = v.get("effort").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+                        let next_default = v.get("provider_default_model").and_then(Value::as_str).filter(|s| !s.is_empty()).map(str::to_owned);
+                        let next_status = v.get("runtime_status").and_then(Value::as_str).map(str::to_owned);
+                        this.patch_session_row(&sid, |s| {
+                            s.provider = next_provider.clone();
+                            s.model = next_model.clone();
+                            s.effort = next_effort.clone();
+                            s.provider_default_model = next_default.clone();
+                            if let Some(st) = &next_status {
+                                s.runtime_status = st.clone();
+                            }
+                        });
+                    }
+                    Err(e) => {
+                        eprintln!("codiby: switch provider for {sid}: {e}");
+                        let msg: crate::api::ChatMessage = serde_json::from_value(json!({
+                            "id": new_message_id(),
+                            "role": "system",
+                            "content": format!("Could not switch provider: {e}"),
+                            "timestamp": crate::app::now_ms(),
+                        }))
+                        .expect("system message");
+                        this.chats.entry(sid.clone()).or_default().apply_message(msg);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
     }
 
     // ── Instant in-memory session creation & empty-session switching ────────

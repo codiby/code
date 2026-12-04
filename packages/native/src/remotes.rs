@@ -202,6 +202,22 @@ impl CodibyApp {
         }
     }
 
+    /// Updates a session across `self.sessions` and its owner list so a subsequent
+    /// `merge_sessions` never reverts a local model/effort/mode/provider pick.
+    pub(crate) fn patch_session_row(&mut self, id: &str, mut f: impl FnMut(&mut SessionInfo)) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            f(s);
+        }
+        if let Some(s) = self.remotes.local_sessions.iter_mut().find(|s| s.id == id) {
+            f(s);
+        }
+        for r in &mut self.remotes.list {
+            if let Some(s) = r.sessions.iter_mut().find(|s| s.id == id) {
+                f(s);
+            }
+        }
+    }
+
     /// Records where a freshly created session lives (`createSession`).
     pub(crate) fn note_session_host(&mut self, session_id: &str, host: Option<&str>) {
         if let Some(rid) = host {

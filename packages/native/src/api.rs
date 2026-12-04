@@ -109,6 +109,24 @@ pub fn create_session(port: u16, body: &Value) -> Result<Value, String> {
     Ok(v)
 }
 
+/// `POST /sessions/:id/provider` (`switchProvider`): switches a live session's
+/// provider in place, returning the updated session payload. Blocking.
+pub fn switch_session_provider(port: u16, session_id: &str, provider: &str) -> Result<Value, String> {
+    if port == 0 {
+        return Err("That host is unreachable — its tunnel could not be opened".into());
+    }
+    let mut res = lenient_agent(Some(Duration::from_secs(60)))
+        .post(url(port, &format!("/sessions/{session_id}/provider")))
+        .send_json(&serde_json::json!({ "provider": provider }))
+        .map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(refusal(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| e.to_string())
+}
+
 /// `POST /worktree` (`createWorktree`): follows the server's event stream,
 /// handing each `log` line to `on_log`, and returns the new worktree's path.
 pub fn create_worktree(port: u16, body: &Value, mut on_log: impl FnMut(String)) -> Result<String, String> {

@@ -170,7 +170,11 @@ impl CodibyApp {
         }
         match pick {
             Pick::Provider(p) => {
-                self.switch_empty_session(sid, Some(p), None, None, cx);
+                if self.is_session_empty(&sid) {
+                    self.switch_empty_session(sid, Some(p), None, None, cx);
+                } else {
+                    self.switch_active_session_provider(sid, p, cx);
+                }
                 return;
             }
             Pick::Folder(f) => {
@@ -185,25 +189,20 @@ impl CodibyApp {
         }
         let client = self.client_for(&sid).clone();
         let port = self.port_for(&sid);
-        let session = self.sessions.iter_mut().find(|s| s.id == sid);
         match pick {
             Pick::Model(m) => {
                 client.send(json!({"type": "set_model", "sessionId": sid, "model": m}));
-                if let Some(s) = session {
-                    s.model = Some(m).filter(|m| !m.is_empty());
-                }
+                let next = Some(m).filter(|m| !m.is_empty());
+                self.patch_session_row(&sid, |s| s.model = next.clone());
             }
             Pick::Effort(e) => {
                 client.send(json!({"type": "set_effort", "sessionId": sid, "effort": e}));
-                if let Some(s) = session {
-                    s.effort = Some(e).filter(|e| !e.is_empty());
-                }
+                let next = Some(e).filter(|e| !e.is_empty());
+                self.patch_session_row(&sid, |s| s.effort = next.clone());
             }
             Pick::Mode(m) => {
                 client.send(json!({"type": "set_permission_mode", "sessionId": sid, "mode": m}));
-                if let Some(s) = session {
-                    s.permission_mode = m.clone();
-                }
+                self.patch_session_row(&sid, |s| s.permission_mode = m.clone());
                 std::thread::spawn(move || {
                     let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": m}));
                 });
@@ -336,6 +335,10 @@ impl CodibyApp {
                 cx.notify();
             }));
         for (i, (label, sub, selected, pick)) in items.into_iter().enumerate() {
+            let dot = match &pick {
+                Pick::Provider(p) => Some(crate::new_session::provider_color(p)),
+                _ => None,
+            };
             list = list.child(
                 div()
                     .id(("menu-item", i))
@@ -352,6 +355,7 @@ impl CodibyApp {
                         this.apply_pick(pick.clone(), cx);
                         cx.notify();
                     }))
+                    .when_some(dot, |d, c| d.child(div().size(px(9.)).flex_none().rounded(px(2.5)).bg(c)))
                     .child(
                         div()
                             .flex_1()
