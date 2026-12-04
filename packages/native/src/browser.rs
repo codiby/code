@@ -37,6 +37,8 @@ pub(crate) struct BrowserTab {
     pub session_id: String,
     pub name: String,
     pub title: String,
+    /// HTML mockup rendered via `open_mockup` (no URL bar / navigation toolbar).
+    pub is_mockup: bool,
     pub view: Rc<WebView>,
     /// The URL bar, made in the window that shows the tab (an input belongs
     /// to one window, so popping out or docking makes a new one).
@@ -46,6 +48,12 @@ pub(crate) struct BrowserTab {
     /// and for docking back at the old size.
     pub host: Rc<Cell<Option<Bounds<Pixels>>>>,
     _sub: Option<Subscription>,
+}
+
+pub(crate) const MOCKUP_TAB_PREFIX: &str = "mockup:";
+
+pub(crate) fn mockup_tab_name(name: &str) -> String {
+    format!("{MOCKUP_TAB_PREFIX}{name}")
 }
 
 impl BrowserTab {
@@ -115,6 +123,13 @@ impl CodibyApp {
         let sid = s(frame, "sessionId");
         let name = s(frame, "name");
         match kind {
+            "open_mockup" => {
+                let html = s(frame, "html");
+                if !name.is_empty() {
+                    self.open_mockup(&sid, &name, &html, cx);
+                }
+                true
+            }
             "open_browser" => {
                 let url = s(frame, "url");
                 if let Some(i) = self.browsers.find(&sid, &name) {
@@ -130,6 +145,7 @@ impl CodibyApp {
                                 session_id: sid.clone(),
                                 name: name.clone(),
                                 title: frame.get("title").and_then(Value::as_str).unwrap_or(&name).to_owned(),
+                                is_mockup: false,
                                 view: Rc::new(view),
                                 url_input: None,
                                 last_url: url,
@@ -202,6 +218,49 @@ impl CodibyApp {
         }
     }
 
+    /// Opens or live-reloads an HTML mockup inside the embedded browser panel
+    /// without a URL bar. Called by `open_mockup` WS frames (`ui_mockup_write` /
+    /// `ui_mockup_edit`) and when reopening a mockup from chat or Resources.
+    pub(crate) fn open_mockup(&mut self, session_id: &str, name: &str, html: &str, cx: &mut Context<Self>) {
+        let tab_key = mockup_tab_name(name);
+        if let Some(i) = self.browsers.find(session_id, &tab_key) {
+            let tab = &mut self.browsers.tabs[i];
+            tab.title = name.to_owned();
+            let _ = tab.view.load_html(html);
+        } else if let Some(parent) = self.browsers.parent_for(session_id) {
+            let frame_rect = Rect { x: 0., y: 0., width: 1024., height: 768. };
+            match unsafe { WebView::with_jar(parent, frame_rect, Some("mockups")) } {
+                Ok(view) => {
+                    view.set_visible(false);
+                    let _ = view.load_html(html);
+                    self.browsers.tabs.push(BrowserTab {
+                        session_id: session_id.to_owned(),
+                        name: tab_key.clone(),
+                        title: name.to_owned(),
+                        is_mockup: true,
+                        view: Rc::new(view),
+                        url_input: None,
+                        last_url: String::new(),
+                        host: Rc::default(),
+                        _sub: None,
+                    });
+                }
+                Err(e) => eprintln!("codiby: mockup {name}: {e}"),
+            }
+        }
+        self.browsers.active.insert(session_id.to_owned(), tab_key);
+        self.browsers.open_panels.insert(session_id.to_owned());
+        if self.active.as_deref() == Some(session_id) {
+            // Reveal the mockup panel if a file preview was covering the side pane.
+            self.right.preview = None;
+        }
+        if self.right.session.as_deref() == Some(session_id) {
+            self.load_resources(session_id, cx);
+        }
+        self.ensure_browser_tick(cx);
+        cx.notify();
+    }
+
     /// Keeps tab titles and URL bars in step with the pages while any exist.
     fn ensure_browser_tick(&mut self, cx: &mut Context<Self>) {
         if self.browser_tick.is_some() {
@@ -213,6 +272,9 @@ impl CodibyApp {
                 .update(cx, |this, cx| {
                     let mut changed = false;
                     for t in &mut this.browsers.tabs {
+                        if t.is_mockup {
+                            continue;
+                        }
                         if let Some(title) = t.view.title().filter(|t| !t.is_empty()) {
                             if title != t.title {
                                 t.title = title;
@@ -259,11 +321,11 @@ impl CodibyApp {
         }
     }
 
-    /// URL bars for the session's tabs, made in `window` (lazily: they need
+    /// URL bars for the session's web tabs, made in `window` (lazily: they need
     /// one) and kept in step with the pages while they are not being edited.
     fn ensure_url_inputs(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let here = window.window_handle();
-        for t in self.browsers.tabs.iter_mut().filter(|t| t.session_id == session_id) {
+        for t in self.browsers.tabs.iter_mut().filter(|t| t.session_id == session_id && !t.is_mockup) {
             if t.url_input.as_ref().is_none_or(|(w, _)| *w != here) {
                 let input = cx.new(|cx| InputState::new(window, cx).placeholder("Search or enter URL"));
                 let view = t.view.clone();
@@ -303,19 +365,30 @@ impl CodibyApp {
         let Some(tab) = self.browsers.active_tab(session_id) else {
             return div().into_any_element();
         };
+        let is_mockup = tab.is_mockup;
         let sid = session_id.to_owned();
         let pop = nav_button("b-pop-out", IconName::SquareArrowOutUpRight, true)
             .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
             .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid, cx)));
-        let toolbar = browser_toolbar(tab).child(pop);
         let host = browser_host(tab);
+        let base_toolbar = (!is_mockup).then(|| browser_toolbar(tab));
+        let strip = self
+            .browser_tab_strip(session_id, false, cx)
+            .h(px(32.))
+            .px(px(6.))
+            .border_b_1()
+            .border_color(theme::border());
+        let (strip, toolbar) = match base_toolbar {
+            Some(tb) => (strip, Some(tb.child(pop))),
+            None => (strip.child(div().flex_1()).child(pop), None),
+        };
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::surface())
-            .child(self.browser_tab_strip(session_id, false, cx).h(px(32.)).px(px(6.)).border_b_1().border_color(theme::border()))
-            .child(toolbar)
+            .child(strip)
+            .children(toolbar)
             .child(host)
             .into_any_element()
     }
@@ -391,6 +464,8 @@ impl CodibyApp {
             })
             .child(div().flex_1())
             .child(dock);
+        let toolbar = (!tab.is_mockup).then(|| browser_toolbar(tab));
+        let host = browser_host(tab);
         let el = div()
             .size_full()
             .flex()
@@ -399,8 +474,8 @@ impl CodibyApp {
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
             .child(header)
-            .child(browser_toolbar(tab))
-            .child(browser_host(tab))
+            .children(toolbar)
+            .child(host)
             .into_any_element();
         Some((el, title))
     }
@@ -436,7 +511,11 @@ impl CodibyApp {
                         this.browsers.active.insert(sid.clone(), name.clone());
                         cx.notify();
                     }))
-                    .child(icon(IconName::Globe, 12., theme::zinc_500()))
+                    .child(if t.is_mockup {
+                        icon(IconName::LayoutGrid, 12., if active { theme::rgb(0xa78bfa) } else { theme::zinc_500() })
+                    } else {
+                        icon(IconName::Globe, 12., theme::zinc_500())
+                    })
                     .child(div().min_w_0().truncate().child(t.title.clone()))
                     .child(
                         div()

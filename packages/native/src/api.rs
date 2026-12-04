@@ -44,6 +44,14 @@ pub fn get_json(port: u16, path: &str) -> anyhow::Result<Value> {
     Ok(ureq::get(url(port, path)).call()?.body_mut().read_json()?)
 }
 
+/// `GET <path>` → UTF-8 text (e.g. raw mockup HTML). Blocking.
+pub fn get_text(port: u16, path: &str) -> anyhow::Result<String> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    Ok(ureq::get(url(port, path)).call()?.body_mut().read_to_string()?)
+}
+
 /// `<method> <path>` with a JSON body → JSON (or `null` for an empty body).
 pub fn send_json(port: u16, method: &str, path: &str, body: &Value) -> anyhow::Result<Value> {
     let u = url(port, path);

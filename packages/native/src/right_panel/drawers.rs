@@ -408,9 +408,20 @@ impl CodibyApp {
         } else if shown.is_empty() {
             empty_state(IconName::LayoutGrid, "No resources yet.", "Images you share and mockups the agent generates show up here.", 240., as_sheet)
         } else {
+            let sid = self.right.session.clone().unwrap_or_default();
             let mut grid = div().flex().flex_wrap().gap(px(if as_sheet { 12. } else { 14. }));
-            for r in shown {
-                grid = grid.child(resource_card(r, as_sheet));
+            for (idx, r) in shown.into_iter().enumerate() {
+                let mut card = resource_card(idx, r, as_sheet);
+                if r.kind == "mockup" && !sid.is_empty() {
+                    let (sid, rid, name) = (sid.clone(), r.id.clone(), r.name.clone());
+                    card = card
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(VIOLET_400)))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_mockup_resource(sid.clone(), rid.clone(), name.clone(), cx);
+                        }));
+                }
+                grid = grid.child(card);
             }
             grid.into_any_element()
         };
@@ -563,7 +574,34 @@ fn empty_state(glyph: IconName, title: &'static str, body: &'static str, max_w: 
         .into_any_element()
 }
 
-fn resource_card(r: &Resource, as_sheet: bool) -> impl IntoElement {
+impl CodibyApp {
+    /// Downloads a saved mockup resource's raw HTML from the bridge and opens
+    /// it in the embedded browser preview (without URL bar).
+    pub(crate) fn open_mockup_resource(&mut self, sid: String, rid: String, name: String, cx: &mut Context<Self>) {
+        let port = self.port_for(&sid);
+        let display = name.strip_suffix(".html").unwrap_or(&name).to_owned();
+        let path = format!("/sessions/{sid}/resources/{rid}/raw");
+        self.right.drawer = None;
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { crate::api::get_text(port, &path) }).await;
+            let _ = this.update(cx, |this, cx| match res {
+                Ok(html) => {
+                    #[cfg(target_os = "macos")]
+                    this.open_mockup(&sid, &display, &html, cx);
+                    #[cfg(not(target_os = "macos"))]
+                    {
+                        let _ = (&sid, &display, &html, cx);
+                    }
+                }
+                Err(e) => eprintln!("codiby: load mockup resource {rid}: {e}"),
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+fn resource_card(idx: usize, r: &Resource, as_sheet: bool) -> Stateful<Div> {
     let (glyph, tint, tag) = match r.kind.as_str() {
         "image" => (IconName::Image, Hsla::from(rgb(SKY_300)).opacity(0.7), SKY_300),
         "mockup" => (IconName::LayoutGrid, Hsla::from(rgb(VIOLET_400)).opacity(0.6), VIOLET_300),
@@ -572,6 +610,7 @@ fn resource_card(r: &Resource, as_sheet: bool) -> impl IntoElement {
     };
     let ext = if r.ext.is_empty() { r.kind.clone() } else { r.ext.clone() };
     div()
+        .id(("resource-card", idx))
         .w(px(if as_sheet { 172. } else { 196. }))
         .rounded(px(12.))
         .overflow_hidden()

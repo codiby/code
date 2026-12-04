@@ -937,6 +937,19 @@ impl CodibyApp {
                     let _ = weak.update(cx, |this, cx| this.open_image(&sid, &key, window, cx));
                 })
             },
+            open_mockup: {
+                let (weak, sid) = (cx.entity().downgrade(), session_id.to_owned());
+                Rc::new(move |name, html, _window, cx| {
+                    let _ = weak.update(cx, |this, cx| {
+                        #[cfg(target_os = "macos")]
+                        this.open_mockup(&sid, &name, &html, cx);
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            let _ = (&sid, &name, &html, cx);
+                        }
+                    });
+                })
+            },
         })
     }
 }
@@ -986,13 +999,92 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadE
             .child(text)
             .into_any_element(),
         _ if m.is_thinking => thought_row(&text).into_any_element(),
-        _ if m.tool_name.is_some() => tool_row(m, env.result_of(&m.id, all), open_image(env), window, cx).into_any_element(),
+        _ if m.tool_name.is_some() => {
+            let result = env.result_of(&m.id, all);
+            if let Some(bar) = mockup_write_row(m, result, open_mockup_fn(env)) {
+                bar
+            } else {
+                tool_row(m, result, open_image(env), window, cx).into_any_element()
+            }
+        }
         _ => assistant_text(&text, env.ctx(m.id.clone()), window, cx).into_any_element(),
     })
 }
 
 fn open_image(env: &ThreadEnv) -> Option<Rc<dyn Fn(String, &mut Window, &mut App)>> {
     env.actions.as_ref().map(|a| a.open_image.clone())
+}
+
+fn open_mockup_fn(env: &ThreadEnv) -> Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>> {
+    env.actions.as_ref().map(|a| a.open_mockup.clone())
+}
+
+/// Compact clickable card for a completed `mockup_write` tool call so the user
+/// can reopen the mockup in the embedded preview panel at any time.
+fn mockup_write_row(
+    m: &ChatMessage,
+    result: Option<&ChatMessage>,
+    open: Option<Rc<dyn Fn(String, String, &mut Window, &mut App)>>,
+) -> Option<AnyElement> {
+    let tool = m.tool_name.as_deref()?;
+    if !tool.ends_with("mockup_write") {
+        return None;
+    }
+    if result.is_some_and(|r| r.is_error) {
+        return None;
+    }
+    let input = m.tool_input.as_ref()?;
+    let name = input.get("name").and_then(Value::as_str)?.trim();
+    let html = input.get("html").and_then(Value::as_str)?;
+    if name.is_empty() {
+        return None;
+    }
+    let size = if html.len() < 1024 {
+        format!("{} B", html.len())
+    } else {
+        format!("{} KB", (html.len() + 512) / 1024)
+    };
+    let name_owned = name.to_owned();
+    let html_owned = html.to_owned();
+    let violet = theme::rgb(0xa78bfa);
+    Some(
+        div()
+            .id(SharedString::from(format!("mockup-card-{}", m.id)))
+            .w_full()
+            .my(px(4.))
+            .px(px(12.))
+            .py(px(8.))
+            .rounded(px(10.))
+            .bg(theme::surface_light())
+            .border_1()
+            .border_color(theme::alpha(violet, 0.28))
+            .hover(|s| s.bg(theme::surface_lighter()).border_color(theme::alpha(violet, 0.5)))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .on_click(move |_, window, cx| {
+                if let Some(open) = &open {
+                    open(name_owned.clone(), html_owned.clone(), window, cx);
+                }
+            })
+            .child(icon(IconName::LayoutGrid, 14., violet))
+            .child(div().text_size(px(12.)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_200()).child(name.to_owned()))
+            .child(div().font_family(theme::FONT_MONO).text_size(px(11.)).text_color(theme::zinc_500()).child(size))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(violet)
+                    .child("Open preview")
+                    .child(icon(IconName::SquareArrowOutUpRight, 11.5, violet)),
+            )
+            .into_any_element(),
+    )
 }
 
 /// A user bubble (`MessageBubble.tsx`): its pictures, then its text. With

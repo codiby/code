@@ -89,6 +89,8 @@ pub(crate) enum Drawer {
 
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Resource {
+    #[serde(default)]
+    pub id: String,
     pub name: String,
     #[serde(default)]
     pub kind: String,
@@ -547,6 +549,22 @@ impl CodibyApp {
     pub(crate) fn right_panel_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
         let sid = frame.get("sessionId").and_then(Value::as_str).unwrap_or_default().to_owned();
         match kind {
+            "open_file" => {
+                if self.active.as_deref() != Some(sid.as_str()) {
+                    return;
+                }
+                let Some(raw) = frame.get("path").and_then(Value::as_str).filter(|p| !p.is_empty()) else {
+                    return;
+                };
+                let path = if raw.starts_with('/') {
+                    raw.to_owned()
+                } else if let Some(cwd) = self.active_session().map(|s| s.cwd.as_str()).filter(|c| !c.is_empty()) {
+                    format!("{}/{}", cwd.trim_end_matches('/'), raw.trim_start_matches("./"))
+                } else {
+                    raw.to_owned()
+                };
+                self.open_file(path, cx);
+            }
             "session_tasks" => {
                 let tasks: HashMap<String, Task> =
                     frame.get("tasks").and_then(|t| serde_json::from_value(t.clone()).ok()).unwrap_or_default();
