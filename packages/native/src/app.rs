@@ -703,8 +703,8 @@ impl Render for CodibyApp {
                 crate::browser::reclaim_keyboard(_window);
             })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
-            // Outer spatial shell with diagonal gradient + bounded ambient corner glows
-            // (scoped to the sidebar/corner regions so they don't overdraw behind the opaque card).
+            // Outer spatial shell with diagonal gradient + seamless vertical corner glows
+            // tucked behind the opaque workspace card (zero hard edges and zero overdraw).
             .bg(linear_gradient(
                 155.,
                 linear_color_stop(space_pal.shell_bg_1, 0.),
@@ -717,12 +717,12 @@ impl Render for CodibyApp {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(460.))
-                    .h(px(460.))
+                    .w(px(self.layout.sidebar_w + 24.))
+                    .h(px(480.))
                     .bg(linear_gradient(
-                        135.,
+                        180.,
                         linear_color_stop(space_pal.shell_glow_1, 0.),
-                        linear_color_stop(clear_1, 0.9),
+                        linear_color_stop(clear_1, 1.0),
                     )),
             )
             .child(
@@ -730,12 +730,12 @@ impl Render for CodibyApp {
                     .absolute()
                     .bottom_0()
                     .left_0()
-                    .w(px(420.))
+                    .w(px(self.layout.sidebar_w + 24.))
                     .h(px(420.))
                     .bg(linear_gradient(
-                        35.,
+                        0.,
                         linear_color_stop(space_pal.shell_glow_2, 0.),
-                        linear_color_stop(clear_2, 0.9),
+                        linear_color_stop(clear_2, 1.0),
                     )),
             )
             .child(
