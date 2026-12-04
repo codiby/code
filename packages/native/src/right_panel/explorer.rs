@@ -170,7 +170,6 @@ impl CodibyApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme::surface())
             .border_l_1()
             .border_color(theme::border())
             .child(self.render_rail(cx))

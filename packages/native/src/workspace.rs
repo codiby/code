@@ -98,7 +98,6 @@ impl CodibyApp {
             .px(px(12.))
             .border_b_1()
             .border_color(theme::border())
-            .bg(theme::surface())
             .flex()
             .items_center()
             .justify_between()
