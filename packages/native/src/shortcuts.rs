@@ -568,12 +568,12 @@ impl CodibyApp {
                 this.wrap_composer(true, window, cx);
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.composer_history(true, window, cx) {
+                if this.composer_picker_step(-1, cx) || this.composer_history(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.composer_history(false, window, cx) {
+                if this.composer_picker_step(1, cx) || this.composer_history(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))

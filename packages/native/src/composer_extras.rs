@@ -42,10 +42,12 @@ pub(crate) struct MentionEntry {
 
 #[derive(Default)]
 pub(crate) struct ComposerExtras {
-    /// Selected index in the active popup (`Slash` or `Mention`), or `None` if dismissed with Esc.
-    pub slash_selected: Option<usize>,
+    /// Selected index in the active popup (`Slash` or `Mention`), plus whether dismissed with Esc.
+    pub slash_selected: usize,
+    pub slash_dismissed: bool,
     pub slash_last_query: String,
-    pub mention_selected: Option<usize>,
+    pub mention_selected: usize,
+    pub mention_dismissed: bool,
     pub mention_last_query: String,
     /// `host|cwd` → flat file index from `GET /file-index?root=…`.
     pub file_index: HashMap<String, Vec<MentionEntry>>,
@@ -435,16 +437,19 @@ impl CodibyApp {
         if let Some(q) = active_slash_query(&text) {
             if self.composer_extras.slash_last_query != q {
                 self.composer_extras.slash_last_query = q.to_owned();
-                self.composer_extras.slash_selected = Some(0);
+                self.composer_extras.slash_selected = 0;
+                self.composer_extras.slash_dismissed = false;
             }
         } else {
             self.composer_extras.slash_last_query.clear();
-            self.composer_extras.slash_selected = Some(0);
+            self.composer_extras.slash_selected = 0;
+            self.composer_extras.slash_dismissed = false;
         }
         if let Some((_, q)) = parse_at_mention(&text, caret) {
             if self.composer_extras.mention_last_query != q {
                 self.composer_extras.mention_last_query = q.clone();
-                self.composer_extras.mention_selected = Some(0);
+                self.composer_extras.mention_selected = 0;
+                self.composer_extras.mention_dismissed = false;
             }
             if let Some((_, _, cwd)) = self.active_mention_cwd() {
                 if let Some((abs_dir, _, _)) = resolve_parent_dir(&cwd, &q) {
@@ -455,26 +460,31 @@ impl CodibyApp {
             }
         } else {
             self.composer_extras.mention_last_query.clear();
-            self.composer_extras.mention_selected = Some(0);
+            self.composer_extras.mention_selected = 0;
+            self.composer_extras.mention_dismissed = false;
         }
     }
 
     /// Active slash popup items + selected row, if visible.
     fn active_slash_popup(&self, cx: &Context<Self>) -> Option<(Vec<(String, String)>, usize)> {
-        let sel = self.composer_extras.slash_selected?;
+        if self.composer_extras.slash_dismissed {
+            return None;
+        }
         let text = self.composer.read(cx).value().to_string();
         let q = active_slash_query(&text)?;
         let items = self.slash_commands_filtered(q);
         if items.is_empty() {
             return None;
         }
-        let idx = sel.min(items.len() - 1);
+        let idx = self.composer_extras.slash_selected.min(items.len() - 1);
         Some((items, idx))
     }
 
     /// Active `@` mention popup items + `(at_offset, caret, selected)`, if visible.
     fn active_mention_popup(&self, cx: &Context<Self>) -> Option<(Vec<MentionEntry>, usize, usize, usize)> {
-        let sel = self.composer_extras.mention_selected?;
+        if self.composer_extras.mention_dismissed {
+            return None;
+        }
         let (text, range) = {
             let s = self.composer.read(cx);
             (s.value().to_string(), s.selected_range())
@@ -484,8 +494,44 @@ impl CodibyApp {
         if items.is_empty() {
             return None;
         }
-        let idx = sel.min(items.len() - 1);
+        let idx = self.composer_extras.mention_selected.min(items.len() - 1);
         Some((items, at, range.start, idx))
+    }
+
+    /// Moves the active Slash or `@` Mention selection by `delta` (`-1` = up, `+1` = down).
+    /// Called from `MoveUp` / `MoveDown` `capture_action` handlers so GPUI's Textarea
+    /// never steals arrow keys while a picker is open.
+    pub(crate) fn composer_picker_step(&mut self, delta: isize, cx: &mut Context<Self>) -> bool {
+        if let Some((items, sel)) = self.active_slash_popup(cx) {
+            let len = items.len() as isize;
+            let next = (sel as isize + delta).rem_euclid(len) as usize;
+            self.composer_extras.slash_selected = next;
+            cx.notify();
+            return true;
+        }
+        if let Some((items, _, _, sel)) = self.active_mention_popup(cx) {
+            let len = items.len() as isize;
+            let next = (sel as isize + delta).rem_euclid(len) as usize;
+            self.composer_extras.mention_selected = next;
+            cx.notify();
+            return true;
+        }
+        false
+    }
+
+    /// Dismisses whichever composer picker (`/` or `@`) is currently open.
+    pub(crate) fn composer_picker_dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.active_slash_popup(cx).is_some() {
+            self.composer_extras.slash_dismissed = true;
+            cx.notify();
+            return true;
+        }
+        if self.active_mention_popup(cx).is_some() {
+            self.composer_extras.mention_dismissed = true;
+            cx.notify();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn apply_slash_choice(&mut self, cmd: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -494,7 +540,8 @@ impl CodibyApp {
             s.set_value(&next, window, cx);
             s.set_selected_range(next.len()..next.len(), cx);
         });
-        self.composer_extras.slash_selected = Some(0);
+        self.composer_extras.slash_selected = 0;
+        self.composer_extras.slash_dismissed = false;
         cx.notify();
     }
 
@@ -511,7 +558,8 @@ impl CodibyApp {
             s.set_value(&next, window, cx);
             s.set_selected_range(next_caret..next_caret, cx);
         });
-        self.composer_extras.mention_selected = Some(0);
+        self.composer_extras.mention_selected = 0;
+        self.composer_extras.mention_dismissed = false;
         self.composer_on_change(cx);
         cx.notify();
     }
@@ -557,55 +605,31 @@ impl CodibyApp {
             return false;
         }
         let key = ev.keystroke.key.as_str();
-        // 1. Slash command popup navigation
+        // 1. Slash command popup navigation (fallback for keys not bound to input actions)
         if let Some((items, sel)) = self.active_slash_popup(cx) {
             match key {
-                "up" => {
-                    self.composer_extras.slash_selected = Some(sel.saturating_sub(1));
-                    cx.notify();
-                    return true;
-                }
-                "down" => {
-                    self.composer_extras.slash_selected = Some((sel + 1).min(items.len() - 1));
-                    cx.notify();
-                    return true;
-                }
+                "up" => return self.composer_picker_step(-1, cx),
+                "down" => return self.composer_picker_step(1, cx),
                 "tab" => {
                     let cmd = items[sel].0.clone();
                     self.apply_slash_choice(&cmd, window, cx);
                     return true;
                 }
-                "escape" => {
-                    self.composer_extras.slash_selected = None;
-                    cx.notify();
-                    return true;
-                }
+                "escape" => return self.composer_picker_dismiss(cx),
                 _ => {}
             }
         }
         // 2. `@` file mention popup navigation
         if let Some((items, at, caret, sel)) = self.active_mention_popup(cx) {
             match key {
-                "up" => {
-                    self.composer_extras.mention_selected = Some(sel.saturating_sub(1));
-                    cx.notify();
-                    return true;
-                }
-                "down" => {
-                    self.composer_extras.mention_selected = Some((sel + 1).min(items.len() - 1));
-                    cx.notify();
-                    return true;
-                }
+                "up" => return self.composer_picker_step(-1, cx),
+                "down" => return self.composer_picker_step(1, cx),
                 "tab" => {
                     let entry = items[sel].clone();
                     self.apply_mention_choice(&entry, at, caret, window, cx);
                     return true;
                 }
-                "escape" => {
-                    self.composer_extras.mention_selected = None;
-                    cx.notify();
-                    return true;
-                }
+                "escape" => return self.composer_picker_dismiss(cx),
                 _ => {}
             }
         }
@@ -819,7 +843,7 @@ impl CodibyApp {
                         .flex()
                         .items_center()
                         .gap(px(10.))
-                        .when(active, |d| d.bg(theme::surface_lighter()))
+                        .when(active, |d| d.bg(theme::rgba(0x7c5cff28)))
                         .hover(|s| s.bg(theme::surface_lighter()))
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, cx.listener(move |this, _, window, cx| {
@@ -834,7 +858,15 @@ impl CodibyApp {
                                 .text_color(theme::sky_400())
                                 .child(format!("/{cmd}")),
                         )
-                        .child(div().flex_1().min_w_0().truncate().text_size(px(11.5)).text_color(theme::zinc_400()).child(desc)),
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.5))
+                                .text_color(if active { theme::zinc_200() } else { theme::zinc_400() })
+                                .child(desc),
+                        ),
                 );
             }
             return Some(div().pb(px(6.)).child(list).into_any_element());

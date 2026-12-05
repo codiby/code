@@ -552,9 +552,9 @@ impl CodibyApp {
                             cx.stop_propagation();
                         }
                     }))
-                    // Escape with quotes waiting drops the last one.
+                    // Escape closes active composer picker first, then drops waiting quotes / arms interrupt.
                     .capture_action(cx.listener(|this, _: &gpui_kit::component::input::Escape, window, cx| {
-                        if this.composer_escape(window, cx) {
+                        if this.composer_picker_dismiss(cx) || this.composer_escape(window, cx) {
                             cx.stop_propagation();
                         }
                     }))
