@@ -16,11 +16,15 @@ pub struct Group {
     pub id: String,
     pub name: String,
     pub color: Option<String>,
+    pub icon: Option<String>,
+    pub cwd: Option<String>,
     pub parent_id: Option<String>,
     pub project_id: Option<String>,
     pub allow_empty: bool,
     /// Position in `tabGroups`; unlisted groups keep this order (`applyOrder`).
     pub index: usize,
+    /// Original JSON object so unknown settings fields survive preference writes.
+    pub raw: Value,
 }
 
 #[derive(Clone, Debug)]
@@ -127,10 +131,13 @@ impl Prefs {
                         id: id.clone(),
                         name: str_of(g, "name").unwrap_or_else(|| "Group".into()),
                         color: str_of(g, "color"),
+                        icon: str_of(g, "icon"),
+                        cwd: str_of(g, "cwd"),
                         parent_id: str_of(g, "parentId"),
                         project_id: str_of(g, "projectId"),
                         allow_empty: g.get("allowEmpty").and_then(Value::as_bool).unwrap_or(false),
                         index,
+                        raw: g.clone(),
                     },
                 );
             }
@@ -185,6 +192,97 @@ impl Prefs {
             .unwrap_or_default();
         projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
         Prefs { groups, map, pinned, group_order, projects, hosts: Hosts::default() }
+    }
+
+    /// True when `candidate` is `ancestor` or a descendant of `ancestor`.
+    pub fn is_descendant(&self, candidate: &str, ancestor: &str) -> bool {
+        let mut cur = Some(candidate);
+        let mut seen = HashSet::new();
+        while let Some(id) = cur {
+            if id == ancestor {
+                return true;
+            }
+            if !seen.insert(id) {
+                break;
+            }
+            cur = self.groups.get(id).and_then(|g| g.parent_id.as_deref());
+        }
+        false
+    }
+
+    /// All group IDs in the subtree rooted at `root` (including `root` itself).
+    pub fn subtree_group_ids(&self, root: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut stack = vec![root.to_owned()];
+        while let Some(id) = stack.pop() {
+            if out.contains(&id) {
+                continue;
+            }
+            out.push(id.clone());
+            for g in self.groups.values() {
+                if g.parent_id.as_deref() == Some(id.as_str()) {
+                    stack.push(g.id.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Serializes `self.groups` back into the `tabGroups` JSON object while
+    /// preserving any unknown per-group settings fields (`defaultModel`, `env`, etc.).
+    pub fn tab_groups_json(&self) -> Value {
+        let mut out = serde_json::Map::new();
+        for (id, g) in &self.groups {
+            let mut obj = g.raw.as_object().cloned().unwrap_or_default();
+            obj.insert("name".into(), Value::String(g.name.clone()));
+            match &g.color {
+                Some(c) if !c.is_empty() => {
+                    obj.insert("color".into(), Value::String(c.clone()));
+                }
+                _ => {
+                    obj.remove("color");
+                }
+            }
+            match &g.icon {
+                Some(ic) if !ic.is_empty() => {
+                    obj.insert("icon".into(), Value::String(ic.clone()));
+                }
+                _ => {
+                    obj.remove("icon");
+                }
+            }
+            match &g.cwd {
+                Some(c) if !c.is_empty() => {
+                    obj.insert("cwd".into(), Value::String(c.clone()));
+                }
+                _ => {
+                    obj.remove("cwd");
+                }
+            }
+            match &g.parent_id {
+                Some(p) if !p.is_empty() => {
+                    obj.insert("parentId".into(), Value::String(p.clone()));
+                }
+                _ => {
+                    obj.remove("parentId");
+                }
+            }
+            match &g.project_id {
+                Some(p) if !p.is_empty() => {
+                    obj.insert("projectId".into(), Value::String(p.clone()));
+                }
+                _ => {
+                    obj.remove("projectId");
+                }
+            }
+            if g.allow_empty {
+                obj.insert("allowEmpty".into(), Value::Bool(true));
+            } else {
+                obj.remove("allowEmpty");
+            }
+            out.insert(id.clone(), Value::Object(obj));
+        }
+        Value::Object(out)
     }
 
     fn ancestor_chain(&self, gid: &str) -> Vec<String> {

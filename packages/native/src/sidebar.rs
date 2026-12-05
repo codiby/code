@@ -233,7 +233,125 @@ impl CodibyApp {
             .flex_col()
             .gap(px(2.));
 
-        if let Some(sec) = self.active_space_section() {
+        // Compact group management bar (+ Group, Auto-group, Folder/Status mode toggle).
+        let by_status = self.groups_ui.group_by_status;
+        let grp_bar = div()
+            .id("sidebar-group-toolbar")
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .drag_over::<crate::groups_ui::GroupDrag>(|s, _, _, _| s.bg(theme::rgba(0x7c5cff22)).rounded(px(6.)))
+            .on_drop(cx.listener(|this, drag: &crate::groups_ui::GroupDrag, _, cx| {
+                this.nest_group(&drag.id, None, cx);
+            }))
+            .child(
+                div()
+                    .id("sb-new-group")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme::zinc_400())
+                    .hover(move |s| s.bg(pal.row_hover).text_color(theme::zinc_100()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.create_tab_group(None, None, window, cx);
+                    }))
+                    .child(icon(IconName::FolderPlus, 11.5, theme::zinc_400()))
+                    .child("Group"),
+            )
+            .child(
+                div()
+                    .id("sb-auto-group")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(11.))
+                    .text_color(theme::zinc_400())
+                    .hover(move |s| s.bg(pal.row_hover).text_color(theme::zinc_100()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_auto_group_modal(cx);
+                    }))
+                    .child(icon(IconName::Sparkles, 11.5, theme::zinc_400()))
+                    .child("Auto"),
+            )
+            .child(div().flex_1())
+            .child(
+                div()
+                    .id("sb-group-mode")
+                    .h(px(22.))
+                    .px(px(6.))
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(10.5))
+                    .text_color(if by_status { pal.accent } else { theme::zinc_500() })
+                    .when(by_status, |d| d.bg(pal.accent_soft))
+                    .hover(move |s| s.bg(pal.row_hover).text_color(theme::zinc_200()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.groups_ui.group_by_status = !this.groups_ui.group_by_status;
+                        cx.notify();
+                    }))
+                    .child(if by_status { "By Status" } else { "By Folder" }),
+            );
+
+        if by_status {
+            tree_scroll = tree_scroll.child(self.render_new_session_button(&pal, cx));
+            let mut attention: Vec<&SessionInfo> = Vec::new();
+            let mut working: Vec<&SessionInfo> = Vec::new();
+            let mut idle: Vec<&SessionInfo> = Vec::new();
+            let active_sec = self.active_space_section();
+            let scope_ids: Option<std::collections::HashSet<String>> = active_sec.map(|sec| {
+                let mut set = std::collections::HashSet::new();
+                crate::spaces::visit_sessions(&sec.nodes, &mut |s| {
+                    set.insert(s.id.clone());
+                });
+                set
+            });
+            for s in self.sessions.iter().filter(|s| s.status != "archived") {
+                if let Some(ref allow) = scope_ids {
+                    if !allow.contains(&s.id) {
+                        continue;
+                    }
+                }
+                match self.dot_state(s) {
+                    Dot::Waiting | Dot::Error => attention.push(s),
+                    Dot::Working | Dot::Starting => working.push(s),
+                    Dot::Done | Dot::Idle | Dot::Off => idle.push(s),
+                }
+            }
+            for (heading, bucket) in [("NEEDS ATTENTION", attention), ("WORKING", working), ("IDLE", idle)] {
+                if bucket.is_empty() {
+                    continue;
+                }
+                tree_scroll = tree_scroll.child(
+                    div()
+                        .px(px(6.))
+                        .pt(px(6.))
+                        .pb(px(2.))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_500()).child(heading))
+                        .child(div().font_family(theme::FONT_MONO).text_size(px(10.)).text_color(theme::zinc_600()).child(bucket.len().to_string())),
+                );
+                for s in bucket {
+                    if let Some(el) = self.render_session_or_split(s, false, now, &pal, cx) {
+                        tree_scroll = tree_scroll.child(el);
+                    }
+                }
+            }
+        } else if let Some(sec) = self.active_space_section() {
             let (pinned_nodes, today_sessions) = partition_pinned_and_today(&sec.nodes);
             if !pinned_nodes.is_empty() {
                 tree_scroll = tree_scroll.child(
@@ -326,6 +444,7 @@ impl CodibyApp {
             .child(cmd_pill)
             .child(favorites)
             .child(space_header)
+            .child(grp_bar)
             .child(tree_scroll)
             .child(footer)
             // Last, so it sits over the tree's scrollbar.
@@ -698,31 +817,143 @@ impl CodibyApp {
             Node::Group { group, depth, children, count } => {
                 let expanded = self.expanded_groups.contains(&group.id);
                 let gid = group.id.clone();
-                let folder_color = if pal.is_tinted { pal.accent } else { theme::zinc_400() };
+                let gid_ctx = group.id.clone();
+                let gid_dots = group.id.clone();
+                let gid_drop_s = group.id.clone();
+                let gid_drop_g = group.id.clone();
+                let gid_can_g = group.id.clone();
+                let gid_over_g = group.id.clone();
+                let gid_missing = group.id.clone();
+                let folder_color = crate::groups_ui::group_color_rgba(group.color.as_deref())
+                    .unwrap_or_else(|| if pal.is_tinted { pal.accent } else { theme::zinc_400() });
+                let is_remote = self.group_remote_badge(group, children).is_some();
+                let missing_dir = crate::groups_ui::is_missing_local_dir(group.cwd.as_deref(), is_remote);
+
+                if let Some(ren) = self.groups_ui.renaming_group.as_ref().filter(|r| r.group_id == group.id) {
+                    let row = div()
+                        .id(SharedString::from(format!("grp-ren-{}", group.id)))
+                        .w_full()
+                        .h(px(30.))
+                        .px(px(6.))
+                        .rounded(px(7.))
+                        .bg(pal.row_active)
+                        .border_1()
+                        .border_color(pal.accent_border)
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
+                            if ev.keystroke.key == "escape" {
+                                this.cancel_rename_group(cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(icon(IconName::Folder, 14., folder_color))
+                        .child(div().flex_1().min_w_0().child(Input::new(&ren.input).appearance(false).text_size(px(12.5))));
+                    return Some(row.into_any_element());
+                }
+
+                let drag_payload = crate::groups_ui::GroupDrag { id: group.id.clone(), name: group.name.clone() };
+                let accent = pal.accent;
+                let accent_soft = pal.accent_soft;
+                let glyph_el: AnyElement = match group.icon.as_deref() {
+                    Some(em) if !em.is_empty() => div().w(px(15.)).flex_none().text_size(px(12.5)).child(em.to_owned()).into_any_element(),
+                    _ => icon(if expanded { IconName::FolderOpen } else { IconName::Folder }, 14., folder_color).into_any_element(),
+                };
                 let row = div()
                     .id(SharedString::from(format!("grp-{}", group.id)))
+                    .group("grp")
                     .w_full()
                     .h(px(30.))
                     .px(px(8.))
                     .rounded(px(7.))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(7.))
                     .text_size(px(12.5))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme::zinc_200())
                     .hover(move |s| s.bg(pal.row_hover))
                     .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !this.expanded_groups.remove(&gid) {
-                            this.expanded_groups.insert(gid.clone());
+                    .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                        if ev.modifiers().alt {
+                            this.toggle_group_deep(&gid, cx);
+                        } else {
+                            if !this.expanded_groups.remove(&gid) {
+                                this.expanded_groups.insert(gid.clone());
+                            }
+                            cx.notify();
                         }
-                        cx.notify();
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.open_group_menu(gid_ctx.clone(), ev.position, cx);
+                        }),
+                    )
+                    .on_drag(drag_payload, |d, _, _, cx| {
+                        let name = d.name.clone();
+                        cx.new(move |_| crate::groups_ui::GroupDragGhost(name))
+                    })
+                    .can_drop(move |val, _, _| {
+                        val.downcast_ref::<DraggedSession>().is_some()
+                            || val.downcast_ref::<crate::groups_ui::GroupDrag>().is_some_and(|g| g.id != gid_can_g)
+                    })
+                    .drag_over::<DraggedSession>(move |s, _, _, _| s.bg(accent_soft).border_1().border_color(accent))
+                    .drag_over::<crate::groups_ui::GroupDrag>(move |s, d, _, _| {
+                        if d.id != gid_over_g { s.bg(accent_soft).border_1().border_color(accent) } else { s }
+                    })
+                    .on_drop(cx.listener(move |this, drag: &DraggedSession, _, cx| {
+                        this.move_session_to_group(&drag.id, Some(&gid_drop_s), cx);
+                    }))
+                    .on_drop(cx.listener(move |this, drag: &crate::groups_ui::GroupDrag, _, cx| {
+                        this.nest_group(&drag.id, Some(&gid_drop_g), cx);
                     }))
                     .child(chevron(expanded))
-                    .child(icon(if expanded { IconName::FolderOpen } else { IconName::Folder }, 14., folder_color))
+                    .child(glyph_el)
                     .child(div().flex_1().min_w_0().truncate().child(group.name.clone()))
+                    .when(missing_dir, |d| {
+                        d.child(
+                            div()
+                                .id(SharedString::from(format!("grp-miss-{}", group.id)))
+                                .size(px(18.))
+                                .rounded(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(theme::rgba(0xf59e0b22)))
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_group_folder_dialog(gid_missing.clone(), window, cx);
+                                }))
+                                .child(icon(IconName::TriangleAlert, 11.5, theme::amber_400())),
+                        )
+                    })
                     .children(self.group_remote_badge(group, children))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("grp-more-{}", group.id)))
+                            .size(px(18.))
+                            .rounded(px(4.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .opacity(0.)
+                            .group_hover("grp", |s| s.opacity(1.))
+                            .hover(move |s| s.bg(pal.tile_hover))
+                            .cursor_pointer()
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_group_menu(gid_dots.clone(), ev.position, cx);
+                                }),
+                            )
+                            .child(icon(IconName::Ellipsis, 12., theme::zinc_400())),
+                    )
                     .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(count.to_string()));
                 let mut col = div().flex().flex_col().gap(px(1.)).child(row);
                 if expanded {
@@ -1015,6 +1246,28 @@ impl CodibyApp {
                 .child(div().flex_1().min_w_0().child(Input::new(&renaming.input).appearance(false).text_size(px(12.5))));
         }
 
+        let close_id = s.id.clone();
+        let close_btn = div()
+            .id(SharedString::from(format!("close-{}", s.id)))
+            .size(px(18.))
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(0.)
+            .group_hover("tab", |st| st.opacity(1.))
+            .hover(move |st| st.bg(pal.tile_hover))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                if ev.modifiers().platform || ev.modifiers().control {
+                    this.open_delete_session_modal(close_id.clone(), cx);
+                } else {
+                    this.close_session_with_undo(&close_id, cx);
+                }
+            }))
+            .child(icon(IconName::Close, 10., theme::zinc_400()));
+
         let pin_btn = div()
             .id(SharedString::from(format!("pin-{}", s.id)))
             .size(px(20.))
@@ -1087,6 +1340,7 @@ impl CodibyApp {
             )
             .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
             .children(self.session_remote_badge(s))
+            .child(close_btn)
             .when(pinned || active, |d| d.child(pin_btn))
             .when(!active && !pinned, |d| {
                 d.child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child(age))

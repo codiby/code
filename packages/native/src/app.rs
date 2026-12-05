@@ -91,6 +91,8 @@ pub struct CodibyApp {
     pub(crate) layout: crate::layout::Layout,
     /// Arc Spaces state (active Space, tints, popovers, Clear undo toast).
     pub(crate) spaces: crate::spaces::SpacesState,
+    /// Tab Groups CRUD, DnD, folder dialog, auto-group, delete modal, close-undo toast.
+    pub(crate) groups_ui: crate::groups_ui::GroupsUiState,
     /// Where the composer's text field was last laid out (self-tests click it).
     pub(crate) composer_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
@@ -251,6 +253,7 @@ impl CodibyApp {
             remotes: Default::default(),
             layout: crate::layout::Layout::load(),
             spaces: Default::default(),
+            groups_ui: Default::default(),
             composer_bounds: Default::default(),
             quotes: Default::default(),
             root_focus: cx.focus_handle(),
@@ -690,6 +693,7 @@ impl Render for CodibyApp {
         let overlays = self.render_overlays(window, cx);
         let bypass_modal = self.render_bypass_warning_modal(cx);
         let space_overlays = self.render_space_overlays(window, cx);
+        let group_overlays = self.render_groups_overlays(window, cx);
         let drag_capture = self.render_drag_capture(cx);
         let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them
@@ -705,6 +709,7 @@ impl Render for CodibyApp {
                 || !overlays.is_empty()
                 || bypass_modal.is_some()
                 || self.space_popover_open()
+                || self.groups_overlay_open()
                 || drawer_sheet_open
                 || term_sheet_open
                 || viewer.is_some(),
@@ -752,6 +757,10 @@ impl Render for CodibyApp {
                 if ev.keystroke.key == "escape" {
                     if this.pending_bypass.is_some() {
                         this.pending_bypass = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.groups_overlay_open() {
+                        this.close_groups_overlays();
                         cx.stop_propagation();
                         cx.notify();
                     } else if this.space_popover_open() {
@@ -811,6 +820,7 @@ impl Render for CodibyApp {
             .children(overlays)
             .children(bypass_modal)
             .children(space_overlays)
+            .children(group_overlays)
             .children(drag_capture)
             .children(viewer)
             .children(selection_bar)

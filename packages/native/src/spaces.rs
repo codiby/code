@@ -914,37 +914,53 @@ impl CodibyApp {
         let menu = self.spaces.session_menu.as_ref()?;
         let in_split = self.split_group_of(&menu.session_id).is_some();
         let vp = window.viewport_size();
-        let menu_w = 164.;
-        let menu_h = if in_split { 172. } else { 142. };
-        let x = f32::from(menu.pos.x).clamp(8., (f32::from(vp.width) - menu_w - 8.).max(8.));
-        let y = f32::from(menu.pos.y).clamp(8., (f32::from(vp.height) - menu_h - 8.).max(8.));
-
         let sid_rename = menu.session_id.clone();
         let sid_fork = menu.session_id.clone();
+        let sid_restart = menu.session_id.clone();
+        let sid_copy_id = menu.session_id.clone();
         let sid_ungroup = menu.session_id.clone();
         let sid_archive = menu.session_id.clone();
         let sid_delete = menu.session_id.clone();
+        let sid_new_grp = menu.session_id.clone();
+        let cur_group = self.prefs.as_ref().and_then(|p| p.map.get(&menu.session_id).cloned());
+        let mut group_targets: Vec<(String, String)> = self
+            .prefs
+            .as_ref()
+            .map(|p| {
+                p.groups
+                    .values()
+                    .filter(|g| g.id != crate::tree::DISPOSABLES_GROUP_ID)
+                    .map(|g| (g.id.clone(), g.name.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        group_targets.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
+        group_targets.truncate(6);
+        let menu_w = 196.;
+        let menu_h = 260. + (group_targets.len() as f32) * 24.;
+        let x = f32::from(menu.pos.x).clamp(8., (f32::from(vp.width) - menu_w - 8.).max(8.));
+        let y = f32::from(menu.pos.y).clamp(8., (f32::from(vp.height) - menu_h - 8.).max(8.));
 
         let item = |id: &'static str, glyph: IconName, label: &'static str, danger: bool| {
             let fg = if danger { theme::rose_300() } else { theme::zinc_200() };
             let ic = if danger { theme::rose_300() } else { theme::zinc_400() };
             div()
                 .id(id)
-                .h(px(28.))
+                .h(px(27.))
                 .px(px(8.))
                 .rounded(px(6.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .text_size(px(12.5))
+                .text_size(px(12.))
                 .text_color(fg)
                 .hover(move |s| s.bg(if danger { theme::red_500_10() } else { theme::surface_lighter() }))
                 .cursor_pointer()
-                .child(icon(glyph, 13.5, ic))
+                .child(icon(glyph, 13., ic))
                 .child(label)
         };
 
-        let panel = div()
+        let mut panel = div()
             .id("session-context-menu")
             .occlude()
             .absolute()
@@ -974,17 +990,67 @@ impl CodibyApp {
             .child(item("ctx-fork", IconName::GitFork, "Fork", false).on_click(cx.listener(move |this, _, _, cx| {
                 this.fork_session(&sid_fork, cx);
             })))
+            .child(item("ctx-restart", IconName::RefreshCw, "Restart Provider", false).on_click(cx.listener(move |this, _, _, cx| {
+                this.spaces.session_menu = None;
+                this.restart_session_by_id(sid_restart.clone(), cx);
+            })))
+            .child(item("ctx-copy-id", IconName::Copy, "Copy Session ID", false).on_click(cx.listener(move |this, _, _, cx| {
+                this.spaces.session_menu = None;
+                cx.write_to_clipboard(ClipboardItem::new_string(sid_copy_id.clone()));
+                cx.notify();
+            })))
             .when(in_split, |d| {
-                d.child(item("ctx-ungroup", IconName::Unlink, "Ungroup", false).on_click(cx.listener(move |this, _, _, cx| {
+                d.child(item("ctx-ungroup", IconName::Unlink, "Ungroup Split", false).on_click(cx.listener(move |this, _, _, cx| {
                     this.ungroup_session(&sid_ungroup, cx);
                 })))
-            })
-            .child(item("ctx-archive", IconName::Archive, "Archive", false).on_click(cx.listener(move |this, _, _, cx| {
-                this.archive_session_by_id(&sid_archive, cx);
+            });
+
+        // Move to Group section
+        panel = panel
+            .child(div().h(px(1.)).my(px(2.)).mx(px(4.)).bg(theme::border()))
+            .child(div().px(px(8.)).py(px(2.)).text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_500()).child("MOVE TO GROUP"))
+            .child(item("ctx-new-grp", IconName::Plus, "New Group…", false).on_click(cx.listener(move |this, _, window, cx| {
+                this.spaces.session_menu = None;
+                this.create_tab_group(None, Some(sid_new_grp.clone()), window, cx);
+            })));
+        if cur_group.is_some() {
+            let sid_rm = menu.session_id.clone();
+            panel = panel.child(item("ctx-rm-grp", IconName::Unlink, "Remove from Group", false).on_click(cx.listener(move |this, _, _, cx| {
+                this.move_session_to_group(&sid_rm, None, cx);
+            })));
+        }
+        for (i, (gid, gname)) in group_targets.into_iter().enumerate() {
+            let sid_mv = menu.session_id.clone();
+            let is_cur = cur_group.as_deref() == Some(gid.as_str());
+            panel = panel.child(
+                div()
+                    .id(("ctx-mv-grp", i))
+                    .h(px(24.))
+                    .px(px(8.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(11.5))
+                    .text_color(if is_cur { theme::zinc_100() } else { theme::zinc_300() })
+                    .hover(|s| s.bg(theme::surface_lighter()))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.move_session_to_group(&sid_mv, Some(&gid), cx);
+                    }))
+                    .child(icon(IconName::Folder, 12., theme::zinc_400()))
+                    .child(div().flex_1().min_w_0().truncate().child(gname))
+                    .when(is_cur, |d| d.child(icon(IconName::Check, 11., theme::zinc_300()))),
+            );
+        }
+
+        let panel = panel
+            .child(div().h(px(1.)).my(px(2.)).mx(px(4.)).bg(theme::border()))
+            .child(item("ctx-archive", IconName::Archive, "Close / Archive", false).on_click(cx.listener(move |this, _, _, cx| {
+                this.close_session_with_undo(&sid_archive, cx);
             })))
-            .child(div().h(px(1.)).my(px(3.)).mx(px(4.)).bg(theme::border()))
-            .child(item("ctx-delete", IconName::Trash, "Delete", true).on_click(cx.listener(move |this, _, _, cx| {
-                this.delete_session_by_id(&sid_delete, cx);
+            .child(item("ctx-delete", IconName::Trash, "Delete…", true).on_click(cx.listener(move |this, _, _, cx| {
+                this.open_delete_session_modal(sid_delete.clone(), cx);
             })));
 
         Some(
@@ -1265,10 +1331,13 @@ mod tests {
             id: "g1".into(),
             name: "rust-ui".into(),
             color: None,
+            icon: None,
+            cwd: None,
             parent_id: None,
             project_id: None,
             allow_empty: false,
             index: 0,
+            raw: serde_json::Value::Null,
         };
         let nodes = vec![
             Node::Group { group: g, depth: 0, children: vec![Node::Session { session: dummy_session("nested"), depth: 1, pinned: false }], count: 1 },
