@@ -36,12 +36,14 @@ mod remotes;
 mod quote_ui;
 mod reply;
 mod selection;
+mod shell;
 mod shortcuts;
 mod right_panel;
 mod spaces;
 mod theme;
 mod tree;
 mod ui;
+mod updater;
 mod views;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod webview_spike;
@@ -67,36 +69,63 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
 ];
 
+fn open_main_window(cx: &mut App) -> (AnyWindowHandle, Entity<app::CodibyApp>) {
+    let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    #[cfg(feature = "snapshot")]
+    let window_bounds = if std::env::var("CODIBY_PERF_MAXIMIZED").is_ok() {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    #[cfg(not(feature = "snapshot"))]
+    let window_bounds = WindowBounds::Windowed(bounds);
+    let mut tb = TitleBar::title_bar_options();
+    tb.traffic_light_position = Some(point(px(14.), px(16.)));
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        titlebar: Some(tb),
+        window_min_size: Some(size(px(500.), px(420.))),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::CodibyApp::new(window, cx)))
+        .expect("open main window")
+}
+
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
+    shell::init_diagnostics();
+    shell::collect_argv_files();
+    if !shell::acquire_single_instance() {
+        return;
+    }
+    shell::resolve_or_spawn_bridge();
+    shell::install_cli_script();
+
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    app.on_open_urls(|urls| {
+        shell::enqueue_open_urls(&urls);
+    });
+    app.on_reopen(|cx| {
+        if let Some(w) = cx.windows().first().copied() {
+            let _ = w.update(cx, |_, win, _| win.activate_window());
+        } else {
+            let _ = open_main_window(cx);
+        }
+        cx.activate(true);
+    });
+    app.run(|cx| {
         gpui_kit::init(cx);
         shortcuts::bind_keys(cx);
         quote_ui::bind_keys(cx);
+        cx.on_app_quit(|_| async {
+            shell::kill_sidecar();
+        })
+        .detach();
         cx.text_system()
             .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
             .expect("embedded fonts");
         Theme::change(ThemeMode::Dark, None, cx);
 
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        #[cfg(feature = "snapshot")]
-        let window_bounds = if std::env::var("CODIBY_PERF_MAXIMIZED").is_ok() {
-            WindowBounds::Maximized(bounds)
-        } else {
-            WindowBounds::Windowed(bounds)
-        };
-        #[cfg(not(feature = "snapshot"))]
-        let window_bounds = WindowBounds::Windowed(bounds);
-        let mut tb = TitleBar::title_bar_options();
-        tb.traffic_light_position = Some(point(px(14.), px(16.)));
-        let options = WindowOptions {
-            window_bounds: Some(window_bounds),
-            titlebar: Some(tb),
-            window_min_size: Some(size(px(500.), px(420.))),
-            ..Default::default()
-        };
-        let (_window, _view) =
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::CodibyApp::new(window, cx)))
-                .expect("open main window");
+        let (_window, _view) = open_main_window(cx);
         cx.activate(true);
         #[cfg(feature = "snapshot")]
         snapshot::schedule(_window, _view, cx);

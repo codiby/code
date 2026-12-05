@@ -66,6 +66,13 @@ actions!(
         Minimize,
         Zoom,
         ToggleFullScreen,
+        AboutCodiby,
+        CheckForUpdates,
+        OpenHelp,
+        OpenLogsFolder,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
@@ -215,6 +222,9 @@ fn bind_static_keys(cx: &mut App) {
         KeyBinding::new("cmd-alt-h", HideOthers, None),
         KeyBinding::new("cmd-m", Minimize, None),
         KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
     ]);
 }
 
@@ -224,6 +234,9 @@ fn set_menus(cx: &mut App) {
     use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("Codiby Code").items([
+            MenuItem::action("About Codiby Code", AboutCodiby),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
             MenuItem::action("Settings…", OpenSettings),
             MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
@@ -265,6 +278,10 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Toggle Markdown Preview", ToggleMarkdownPreview),
             MenuItem::action("Search Files", SearchFiles),
             MenuItem::separator(),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Actual Size", ZoomReset),
+            MenuItem::separator(),
             MenuItem::action("Focus Chat Input", FocusChatInput),
             MenuItem::separator(),
             MenuItem::action("Toggle Full Screen", ToggleFullScreen),
@@ -279,6 +296,10 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("All Spaces", SpaceAll),
             MenuItem::action("Next Space", NextSpace),
             MenuItem::action("Previous Space", PrevSpace),
+        ]),
+        Menu::new("Help").items([
+            MenuItem::action("Codiby Code Documentation", OpenHelp),
+            MenuItem::action("Open Logs Folder", OpenLogsFolder),
         ]),
     ]);
 }
@@ -501,6 +522,33 @@ impl CodibyApp {
                 fired("ToggleFullScreen");
                 window.toggle_fullscreen();
             }))
+            .on_action(cx.listener(|this, _: &AboutCodiby, window, cx| {
+                this.close_space_popovers();
+                this.open_modal(crate::overlays::Modal::Settings, window, cx);
+                this.overlays.settings.section = crate::overlays::settings::Section::About;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+                this.check_for_updates(true, cx);
+            }))
+            .on_action(cx.listener(|_, _: &OpenHelp, _, cx| {
+                cx.open_url("https://github.com/codiby/code");
+            }))
+            .on_action(cx.listener(|_, _: &OpenLogsFolder, _, _| {
+                let dir = crate::shell::logs_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("open").arg(&dir).status();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.adjust_zoom(0.1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.adjust_zoom(-0.1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.set_zoom(1.0, window, cx);
+            }))
     }
 
     /// The composer's own keys, on the element around its text field.
@@ -588,8 +636,12 @@ impl CodibyApp {
         .detach();
     }
 
-    /// ⌘N: native save panel in the active session's folder, creates and opens the file.
+    /// ⌘N: native save panel in the active session's folder, creates and opens
+    /// the file (via bridge `/file-new` on remote hosts, local fs otherwise) and
+    /// refreshes the Explorer cache.
     fn prompt_new_file(&mut self, cx: &mut Context<Self>) {
+        let is_remote = self.active_session().is_some_and(|s| s.remote_id.is_some());
+        let port = self.active_port();
         let dir = self
             .active_session()
             .map(|s| s.cwd.clone())
@@ -599,14 +651,35 @@ impl CodibyApp {
         let rx = cx.prompt_for_new_path(std::path::Path::new(&dir), Some("untitled.txt"));
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(path))) = rx.await else { return };
-            if !path.exists() {
+            let path_str = path.to_string_lossy().into_owned();
+            if is_remote {
+                let p_req = path_str.clone();
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move { crate::api::send_json(port, "POST", "/file-new", &serde_json::json!({ "path": p_req })) })
+                    .await;
+            } else if !path.exists() {
                 let _ = std::fs::write(&path, "");
             }
             let _ = this.update(cx, |this, cx| {
                 this.right.collapsed = false;
-                this.open_file(path.to_string_lossy().into_owned(), cx);
+                this.right.dirs.clear();
+                this.open_file(path_str, cx);
                 cx.notify();
             });
+        })
+        .detach();
+    }
+
+    /// Native "Save As…" dialog for downloading / exporting bytes (files, images).
+    #[allow(dead_code)]
+    pub(crate) fn save_file_as(&mut self, suggested_name: &str, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let dir = std::env::var("HOME").map(|h| format!("{h}/Downloads")).unwrap_or_else(|_| "/tmp".into());
+        let rx = cx.prompt_for_new_path(std::path::Path::new(&dir), Some(suggested_name));
+        cx.spawn(async move |_, _| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = std::fs::write(path, bytes);
+            }
         })
         .detach();
     }

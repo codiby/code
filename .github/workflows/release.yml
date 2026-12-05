@@ -65,6 +65,50 @@ jobs:
           name: macos-arm64
           path: release-artifacts/
 
+  build-macos-native:
+    name: Build macOS Native DMG (Apple Silicon)
+    runs-on: macos-15
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build native .app and .dmg
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY }}
+        run: bash scripts/native-build-mac.sh
+
+      - name: Stage native release artifacts
+        run: |
+          mkdir -p release-artifacts-native
+          cp native-out/*.dmg release-artifacts-native/
+
+      - name: Upload native build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-native-arm64
+          path: release-artifacts-native/
+
   build-windows:
     name: Build Windows Installer
     runs-on: windows-latest
@@ -118,7 +162,7 @@ jobs:
 
   release:
     name: Create GitHub Release
-    needs: [build-macos, build-windows]
+    needs: [build-macos, build-macos-native, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write

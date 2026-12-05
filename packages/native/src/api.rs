@@ -16,14 +16,20 @@ use serde_json::{Value, json};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-/// Port the bridge listens on. The desktop app writes it to
-/// `~/.codiby/server.port`; 3111 is the default.
+/// Port the bridge listens on. Prefers the port resolved/spawned by `shell.rs`,
+/// falling back to `CODIBY_PORT`, `~/.codiby/server.port`, `~/.codiby/app-server.port`, or `3111`.
 pub fn server_port() -> u16 {
+    let resolved = crate::shell::resolved_port();
+    if resolved > 0 {
+        return resolved;
+    }
     std::env::var("CODIBY_PORT")
         .ok()
         .or_else(|| {
             let home = std::env::var("HOME").ok()?;
-            std::fs::read_to_string(format!("{home}/.codiby/server.port")).ok()
+            std::fs::read_to_string(format!("{home}/.codiby/server.port"))
+                .ok()
+                .or_else(|| std::fs::read_to_string(format!("{home}/.codiby/app-server.port")).ok())
         })
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(3111)

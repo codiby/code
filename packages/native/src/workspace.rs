@@ -38,10 +38,14 @@ impl CodibyApp {
                 };
                 self.render_session_area(&id, side, bottom_sheet, window, cx).into_any_element()
             }
-            (None, NavView::Sessions) => self.render_new_session_stage(cx).into_any_element(),
+            (None, NavView::Sessions) => match &self.right.preview {
+                Some(p) => self.render_preview(p, cx).into_any_element(),
+                None => self.render_new_session_stage(cx).into_any_element(),
+            },
         };
         let header = self.render_canvas_header(cx);
-        self.workspace_frame(header, content)
+        let update_banner = self.render_update_banner(cx);
+        self.workspace_frame(header, update_banner, content)
     }
 
     /// In-card Arc header (`canvas-header`): everything lives inside the floating
@@ -290,7 +294,7 @@ impl CodibyApp {
             )
     }
 
-    fn workspace_frame(&self, header: Stateful<Div>, content: AnyElement) -> Div {
+    fn workspace_frame(&self, header: Stateful<Div>, update_banner: Option<AnyElement>, content: AnyElement) -> Div {
         let pal = self.active_space_palette();
         div()
             .flex_1()
@@ -311,6 +315,7 @@ impl CodibyApp {
             .flex()
             .flex_col()
             .child(header)
+            .children(update_banner)
             .child(div().flex_1().min_h_0().w_full().child(content))
     }
 

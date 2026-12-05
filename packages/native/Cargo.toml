@@ -1,6 +1,6 @@
 [package]
 name = "codiby-native"
-version = "0.1.0"
+version = "0.31.191"
 edition = "2024"
 publish = false
 

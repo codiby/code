@@ -93,6 +93,12 @@ pub struct CodibyApp {
     pub(crate) spaces: crate::spaces::SpacesState,
     /// Tab Groups CRUD, DnD, folder dialog, auto-group, delete modal, close-undo toast.
     pub(crate) groups_ui: crate::groups_ui::GroupsUiState,
+    /// Native GitHub Releases auto-updater state (`updater.rs`).
+    pub(crate) updater: crate::updater::UpdaterState,
+    /// Global UI zoom factor (`Cmd+` / `Cmd-` / `Cmd+0`), persisted in `native-layout.json`.
+    pub(crate) ui_zoom: f32,
+    /// General right-click context menu position (Copy / Paste / Select All / Zoom / Logs).
+    pub(crate) general_menu: Option<Point<Pixels>>,
     /// Where the composer's text field was last laid out (self-tests click it).
     pub(crate) composer_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
@@ -254,6 +260,9 @@ impl CodibyApp {
             layout: crate::layout::Layout::load(),
             spaces: Default::default(),
             groups_ui: Default::default(),
+            updater: Default::default(),
+            ui_zoom: 1.0,
+            general_menu: None,
             composer_bounds: Default::default(),
             quotes: Default::default(),
             root_focus: cx.focus_handle(),
@@ -264,6 +273,11 @@ impl CodibyApp {
             _subs: vec![sub, inbox_sub],
         };
         app.load_spaces_state();
+        if let Some(z) = app.layout.stored("ui-zoom").and_then(|s| s.parse::<f32>().ok()) {
+            app.ui_zoom = z.clamp(0.75, 1.5);
+            window.set_rem_size(px(16. * app.ui_zoom));
+        }
+        app.start_update_checks(cx);
         crate::layout::sync_traffic_lights(window, app.layout.sidebar_collapsed);
         window.focus(&app.root_focus, cx);
         app
@@ -338,7 +352,17 @@ impl CodibyApp {
                 }
                 let chat = self.chats.entry(session_id.clone()).or_default();
                 chat.apply_state(messages, total_messages, partial_text, partial_thinking, streaming, queued);
-                chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
+                let parsed_perm = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
+                if let Some(ref req) = parsed_perm {
+                    let sname = self
+                        .sessions
+                        .iter()
+                        .find(|s| s.id == session_id)
+                        .map(|s| s.name.as_str())
+                        .unwrap_or("Session");
+                    crate::shell::notify_permission_request(&req.request_id, sname, &req.tool_name);
+                }
+                chat.perm_request = parsed_perm;
                 // A (re)loaded history opens at its end; new messages and
                 // streamed text then follow it while the reader stays there.
                 let mut visible = false;
@@ -394,6 +418,26 @@ impl CodibyApp {
     pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if self.on_browser_frame(kind, frame, cx) {
+            return;
+        }
+        if kind == "permission_request" {
+            if let (Some(sid), Some(req)) = (
+                frame.get("sessionId").and_then(Value::as_str),
+                frame.get("request").and_then(crate::permission::PermRequest::parse),
+            ) {
+                let sname = self.sessions.iter().find(|s| s.id == sid).map(|s| s.name.as_str()).unwrap_or("Session");
+                crate::shell::notify_permission_request(&req.request_id, sname, &req.tool_name);
+            }
+        }
+        if kind == "plugin_oauth_login" {
+            #[cfg(target_os = "macos")]
+            if let Some(spec) = frame
+                .get("spec")
+                .or(Some(frame))
+                .and_then(|v| serde_json::from_value::<crate::shell::PluginOAuthSpec>(v.clone()).ok())
+            {
+                crate::shell::open_plugin_oauth_window(spec, cx);
+            }
             return;
         }
         if self.on_permission_frame(kind, frame) || self.on_terminal_frame(kind, frame, cx) {
@@ -462,6 +506,99 @@ impl CodibyApp {
         self.refresh_git_branch(cx);
         self.nav = NavView::Sessions;
         cx.notify();
+    }
+
+    pub(crate) fn adjust_zoom(&mut self, delta: f32, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_zoom(self.ui_zoom + delta, window, cx);
+    }
+
+    pub(crate) fn set_zoom(&mut self, next: f32, window: &mut Window, cx: &mut Context<Self>) {
+        let clamped = (next * 10.).round() / 10.;
+        self.ui_zoom = clamped.clamp(0.75, 1.5);
+        self.layout.store("ui-zoom", &format!("{:.2}", self.ui_zoom));
+        window.set_rem_size(px(16. * self.ui_zoom));
+        cx.notify();
+    }
+
+    fn render_general_context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let pos = self.general_menu?;
+        let vp = window.viewport_size();
+        let w = 176.;
+        let h = 160.;
+        let x = f32::from(pos.x).clamp(8., (f32::from(vp.width) - w - 8.).max(8.));
+        let y = f32::from(pos.y).clamp(8., (f32::from(vp.height) - h - 8.).max(8.));
+        let item = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .h(px(26.))
+                .px(px(10.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .text_color(theme::zinc_200())
+                .hover(|s| s.bg(theme::surface_lighter()))
+                .cursor_pointer()
+                .child(label)
+        };
+        let panel = div()
+            .id("general-context-menu")
+            .occlude()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .p(px(5.))
+            .rounded(px(10.))
+            .bg(theme::rgb(0x1c1d22))
+            .border_1()
+            .border_color(theme::border_light())
+            .shadow_lg()
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .child(item("gmenu-copy", "Copy").on_click(cx.listener(|this, _, window, cx| {
+                this.general_menu = None;
+                window.dispatch_action(Box::new(gpui_kit::component::input::Copy), cx);
+                cx.notify();
+            })))
+            .child(item("gmenu-paste", "Paste").on_click(cx.listener(|this, _, window, cx| {
+                this.general_menu = None;
+                window.dispatch_action(Box::new(gpui_kit::component::input::Paste), cx);
+                cx.notify();
+            })))
+            .child(item("gmenu-selall", "Select All").on_click(cx.listener(|this, _, window, cx| {
+                this.general_menu = None;
+                window.dispatch_action(Box::new(gpui_kit::component::input::SelectAll), cx);
+                cx.notify();
+            })))
+            .child(div().h(px(1.)).my(px(2.)).mx(px(4.)).bg(theme::border()))
+            .child(item("gmenu-zoom", "Actual Size (100%)").on_click(cx.listener(|this, _, window, cx| {
+                this.general_menu = None;
+                this.set_zoom(1.0, window, cx);
+            })))
+            .child(item("gmenu-updates", "Check for Updates…").on_click(cx.listener(|this, _, _, cx| {
+                this.general_menu = None;
+                this.check_for_updates(true, cx);
+            })));
+        Some(
+            div()
+                .id("general-menu-scrim")
+                .absolute()
+                .inset_0()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.general_menu = None;
+                    cx.notify();
+                }))
+                .on_mouse_down(MouseButton::Right, cx.listener(|this, _, _, cx| {
+                    this.general_menu = None;
+                    cx.notify();
+                }))
+                .child(panel)
+                .into_any_element(),
+        )
     }
 
     /// Light or dark everywhere: our tokens and gpui-component's inputs.
@@ -688,12 +825,18 @@ impl Render for CodibyApp {
         crate::selection::begin_frame();
         self.sync_quote_marks(cx);
         self.sync_composer_draft(window, cx);
+        for p in crate::shell::take_pending_open_files() {
+            self.right.collapsed = false;
+            self.nav = NavView::Sessions;
+            self.open_file(p.to_string_lossy().into_owned(), cx);
+        }
         let selection_bar = self.render_selection_bar(cx);
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
         let bypass_modal = self.render_bypass_warning_modal(cx);
         let space_overlays = self.render_space_overlays(window, cx);
         let group_overlays = self.render_groups_overlays(window, cx);
+        let general_menu = self.render_general_context_menu(window, cx);
         let drag_capture = self.render_drag_capture(cx);
         let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them
@@ -710,6 +853,7 @@ impl Render for CodibyApp {
                 || bypass_modal.is_some()
                 || self.space_popover_open()
                 || self.groups_overlay_open()
+                || general_menu.is_some()
                 || drawer_sheet_open
                 || term_sheet_open
                 || viewer.is_some(),
@@ -755,7 +899,11 @@ impl Render for CodibyApp {
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 if ev.keystroke.key == "escape" {
-                    if this.pending_bypass.is_some() {
+                    if this.general_menu.is_some() {
+                        this.general_menu = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.pending_bypass.is_some() {
                         this.pending_bypass = None;
                         cx.stop_propagation();
                         cx.notify();
@@ -794,6 +942,10 @@ impl Render for CodibyApp {
                 #[cfg(target_os = "macos")]
                 crate::browser::reclaim_keyboard(_window);
             })
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                this.general_menu = Some(ev.position);
+                cx.notify();
+            }))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, _, window, cx| this.selection_maybe_ended(window, cx)))
             // Single-pass outer spatial shell gradient (zero translucent overdraw layers).
             .bg(linear_gradient(
@@ -821,6 +973,7 @@ impl Render for CodibyApp {
             .children(bypass_modal)
             .children(space_overlays)
             .children(group_overlays)
+            .children(general_menu)
             .children(drag_capture)
             .children(viewer)
             .children(selection_bar)
