@@ -33,6 +33,25 @@ pub fn server_port() -> u16 {
 pub struct ModelChoice {
     pub id: String,
     pub label: String,
+    #[serde(default, rename = "isDefault")]
+    pub is_default: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default, rename = "providerName")]
+    pub provider_name: Option<String>,
+}
+
+impl ModelChoice {
+    /// Display label in the model selector: OpenCode models carry their
+    /// `providerName` prefix (`Provider / Model`) when present.
+    pub fn display_label(&self, provider: &str) -> String {
+        if provider == "opencode" {
+            if let Some(pn) = self.provider_name.as_deref().filter(|s| !s.is_empty()) {
+                return format!("{pn} / {}", self.label);
+            }
+        }
+        self.label.clone()
+    }
 }
 
 fn url(port: u16, path: &str) -> String {
@@ -331,6 +350,8 @@ pub enum Event {
         perm_request: Option<Value>,
         interrupted: bool,
         queued: Vec<QueuedMessage>,
+        draft_input: Option<String>,
+        slash_commands: Vec<String>,
     },
     Message { session_id: String, message: ChatMessage },
     PartialText { session_id: String, text: String },
@@ -415,6 +436,77 @@ impl Client {
     pub fn interrupt(&self, session_id: &str) {
         self.send(json!({"type": "interrupt", "sessionId": session_id}));
     }
+
+    pub fn update_ui_state(&self, session_id: &str, state: Value) {
+        self.send(json!({"type": "update_ui_state", "sessionId": session_id, "state": state}));
+    }
+}
+
+/// `POST /sessions/<id>/restart`: restarts the session's provider process
+/// while keeping its chat history. Blocking.
+pub fn restart_session(port: u16, session_id: &str) -> Result<Value, String> {
+    if port == 0 {
+        return Err("Host unreachable".into());
+    }
+    let mut res = lenient_agent(Some(Duration::from_secs(30)))
+        .post(url(port, &format!("/sessions/{session_id}/restart")))
+        .send_empty()
+        .map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(refusal(status, &text));
+    }
+    Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::Null) })
+}
+
+/// `POST /snippet`: stores a large pasted text block as a session snippet file
+/// and returns `(abs_path, filename)`. Blocking.
+pub fn save_snippet(port: u16, session_id: &str, content: &str, ext: Option<&str>) -> anyhow::Result<(String, String)> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let mut body = json!({ "sessionId": session_id, "content": content });
+    if let Some(e) = ext.filter(|s| !s.is_empty()) {
+        body["ext"] = json!(e);
+    }
+    let v = send_json(port, "POST", "/snippet", &body)?;
+    let path = v.get("path").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("missing snippet path"))?.to_owned();
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("snippet.txt").to_owned();
+    Ok((path, name))
+}
+
+/// `POST /sessions/<id>/resources`: uploads raw bytes for a non-image file
+/// attachment on a remote session and returns `(abs_path, filename)`. Blocking.
+pub fn upload_session_file(port: u16, session_id: &str, name: &str, bytes: &[u8]) -> anyhow::Result<(String, String)> {
+    use base64::Engine as _;
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let body = json!({ "name": name, "kind": "file", "data": data });
+    let mut res = lenient_agent(Some(Duration::from_secs(60)))
+        .post(url(port, &format!("/sessions/{session_id}/resources")))
+        .send_json(&body)?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string()?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!("{}", refusal(status, &text));
+    }
+    let v: Value = serde_json::from_str(&text)?;
+    let path = v
+        .get("path")
+        .or_else(|| v.pointer("/resource/path"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("missing uploaded file path"))?
+        .to_owned();
+    let out_name = v
+        .get("name")
+        .or_else(|| v.pointer("/resource/name"))
+        .and_then(Value::as_str)
+        .unwrap_or(name)
+        .to_owned();
+    Ok((path, out_name))
 }
 
 /// `GET /sessions/<id>/messages?before_seq=<n>&limit=<k>` → `(messages, has_more)`.
@@ -604,6 +696,20 @@ fn parse(text: &str) -> Option<Event> {
                 .and_then(Value::as_u64)
                 .map(|n| n as usize)
                 .unwrap_or(messages.len());
+            let draft_input = st.get("input").and_then(Value::as_str).map(str::to_owned);
+            let slash_commands = st
+                .pointer("/initInfo/slashCommands")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            item.as_str()
+                                .or_else(|| item.get("name").and_then(Value::as_str))
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             Event::SessionState {
                 session_id: sid(),
                 messages,
@@ -614,6 +720,8 @@ fn parse(text: &str) -> Option<Event> {
                 perm_request: st.get("permRequest").filter(|p| !p.is_null()).cloned(),
                 interrupted: st.get("wasInterrupted").and_then(Value::as_bool).unwrap_or(false),
                 queued: queue_of(st.get("queuedMessages")),
+                draft_input,
+                slash_commands,
             }
         }
         "message" => Event::Message {

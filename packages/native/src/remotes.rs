@@ -414,7 +414,11 @@ impl CodibyApp {
     fn on_remote_event(&mut self, rid: &str, ev: Event, cx: &mut Context<Self>) {
         let Some(idx) = self.remotes.list.iter().position(|r| r.id == rid) else { return };
         match ev {
-            Event::Connected => self.remotes.list[idx].ws_connected = true,
+            Event::Connected => {
+                self.remotes.list[idx].ws_connected = true;
+                let port = self.remotes.list[idx].port();
+                self.load_provider_info_for(Some(rid.to_owned()), port, cx);
+            }
             Event::Disconnected => self.remotes.list[idx].ws_connected = false,
             Event::Sessions(list) => {
                 self.remotes.list[idx].sessions = list;

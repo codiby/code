@@ -51,6 +51,18 @@ pub struct CodibyApp {
     /// The new-session stage's sends in flight, direct chats, placeholders.
     pub(crate) launch: crate::new_session::Launch,
     pub(crate) pasted_images: Vec<crate::composer::PastedImage>,
+    pub(crate) attached_files: Vec<crate::composer::AttachedFile>,
+    pub(crate) composer_extras: crate::composer_extras::ComposerExtras,
+    /// Per-session composer drafts (keyed by session id, or `"__new__"`).
+    pub(crate) drafts: HashMap<String, crate::composer::SessionDraft>,
+    /// Which draft key currently owns `self.composer`, `pasted_images`, `attached_files`.
+    pub(crate) draft_owner: String,
+    /// Set when `session_state` delivers a saved `uiState.input` for the active empty composer.
+    pub(crate) draft_reload_needed: bool,
+    /// When set, shows `BypassWarningModal` before applying `bypassPermissions`.
+    pub(crate) pending_bypass: Option<Option<String>>,
+    /// Per-session SDK-reported slash commands from `initInfo.slashCommands`.
+    pub(crate) session_slash_commands: HashMap<String, Vec<String>>,
     pub(crate) palette: Option<crate::palette::Palette>,
     pub(crate) chat_find: Option<crate::chat::ChatFind>,
     pub(crate) image_viewer: Option<crate::images::Viewer>,
@@ -142,8 +154,15 @@ impl CodibyApp {
         });
         let sub = cx.subscribe_in(&composer, window, |this, _, ev: &InputEvent, window, cx| {
             match ev {
-                InputEvent::PressEnter { shift: false, secondary: false } => this.submit(window, cx),
-                InputEvent::Change => this.retokenize_composer(cx),
+                InputEvent::PressEnter { shift: false, secondary: false } => {
+                    if !this.composer_on_enter(window, cx) {
+                        this.submit(window, cx);
+                    }
+                }
+                InputEvent::Change => {
+                    this.retokenize_composer(cx);
+                    this.composer_on_change(cx);
+                }
                 _ => {}
             }
         });
@@ -201,6 +220,13 @@ impl CodibyApp {
             default_permission_mode: None,
             open_menu: None,
             pasted_images: Vec::new(),
+            attached_files: Vec::new(),
+            composer_extras: Default::default(),
+            drafts: HashMap::new(),
+            draft_owner: "__new__".to_owned(),
+            draft_reload_needed: false,
+            pending_bypass: None,
+            session_slash_commands: HashMap::new(),
             draft: Default::default(),
             launch: Default::default(),
             palette: None,
@@ -281,8 +307,32 @@ impl CodibyApp {
                 self.rebuild_sections();
                 self.expand_to_created();
             }
-            Event::SessionState { session_id, messages, total_messages, partial_text, partial_thinking, streaming, perm_request, interrupted, queued } => {
+            Event::SessionState {
+                session_id,
+                messages,
+                total_messages,
+                partial_text,
+                partial_thinking,
+                streaming,
+                perm_request,
+                interrupted,
+                queued,
+                draft_input,
+                slash_commands,
+            } => {
                 self.activity_snapshot(&session_id, perm_request.is_some(), interrupted);
+                if !slash_commands.is_empty() {
+                    self.session_slash_commands.insert(session_id.clone(), slash_commands);
+                }
+                if let Some(saved) = draft_input.filter(|s| !s.is_empty()) {
+                    let entry = self.drafts.entry(session_id.clone()).or_default();
+                    if entry.text.is_empty() {
+                        entry.text = saved;
+                        if self.draft_owner == session_id {
+                            self.draft_reload_needed = true;
+                        }
+                    }
+                }
                 let chat = self.chats.entry(session_id.clone()).or_default();
                 chat.apply_state(messages, total_messages, partial_text, partial_thinking, streaming, queued);
                 chat.perm_request = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
@@ -466,11 +516,21 @@ impl CodibyApp {
     /// of interrupting it, whatever `interruptOnSend` says.
     pub(crate) fn submit_with(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.history = None;
-        let mut text = self.composer.read(cx).value().trim().to_string();
+        let raw_input = self.composer.read(cx).value().to_string();
+        if self.try_exec_slash_or_terminal(&raw_input, window, cx) {
+            return;
+        }
+        let mut text = raw_input.trim().to_string();
         let target = self.composer_target();
         // The new-session stage: the session is created first (`new_session.rs`).
         if target.is_none() {
-            if !text.is_empty() || !self.pasted_images.is_empty() {
+            if !text.is_empty() || !self.pasted_images.is_empty() || !self.attached_files.is_empty() {
+                let attached = std::mem::take(&mut self.attached_files);
+                if !attached.is_empty() {
+                    let prefix = attached.iter().map(|f| f.badge.as_str()).collect::<Vec<_>>().join(" ");
+                    text = if text.is_empty() { prefix } else { format!("{prefix}\n\n{text}") };
+                }
+                self.drafts.remove("__new__");
                 self.submit_new(text, window, cx);
             }
             return;
@@ -486,8 +546,14 @@ impl CodibyApp {
         let replies = target.as_deref().map(|id| self.pending_replies(id, cx)).unwrap_or_default();
         // Quotes with notes are a message on their own, even with an empty composer.
         let has_notes = replies.iter().any(|r| r.note.is_some());
-        if text.is_empty() && self.pasted_images.is_empty() && !has_notes {
+        if text.is_empty() && self.pasted_images.is_empty() && self.attached_files.is_empty() && !has_notes {
             return;
+        }
+        let attached = std::mem::take(&mut self.attached_files);
+        if !attached.is_empty() {
+            let badges: Vec<&str> = attached.iter().map(|f| f.badge.as_str()).collect();
+            let prefix = badges.join(" ");
+            text = if text.is_empty() { prefix } else { format!("{prefix}\n\n{text}") };
         }
         if !replies.is_empty() {
             text = crate::reply::with_replies(if text.is_empty() { " " } else { &text }, &replies);
@@ -499,7 +565,12 @@ impl CodibyApp {
         let pasted = std::mem::take(&mut self.pasted_images);
         let images = if pasted.is_empty() { Value::Null } else { crate::composer::PastedImage::wire(&pasted) };
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
+        let key = Self::draft_key_for(target.as_deref());
+        self.drafts.remove(&key);
         if let Some(id) = target {
+            if !crate::new_session::is_pending(&id) {
+                self.client_for(&id).update_ui_state(&id, serde_json::json!({ "input": "" }));
+            }
             if crate::new_session::is_instant_pending(&id) {
                 let msg_id = new_message_id();
                 for (i, p) in pasted.iter().enumerate() {
@@ -613,9 +684,11 @@ impl Render for CodibyApp {
         self.sync_browser_visibility();
         crate::selection::begin_frame();
         self.sync_quote_marks(cx);
+        self.sync_composer_draft(window, cx);
         let selection_bar = self.render_selection_bar(cx);
         let palette = self.render_palette(cx);
         let overlays = self.render_overlays(window, cx);
+        let bypass_modal = self.render_bypass_warning_modal(cx);
         let space_overlays = self.render_space_overlays(window, cx);
         let drag_capture = self.render_drag_capture(cx);
         let viewer = self.render_image_viewer(window, cx);
@@ -630,6 +703,7 @@ impl Render for CodibyApp {
             palette.is_some()
                 || self.open_menu.is_some()
                 || !overlays.is_empty()
+                || bypass_modal.is_some()
                 || self.space_popover_open()
                 || drawer_sheet_open
                 || term_sheet_open
@@ -676,7 +750,11 @@ impl Render for CodibyApp {
             }))
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, _window, cx| {
                 if ev.keystroke.key == "escape" {
-                    if this.space_popover_open() {
+                    if this.pending_bypass.is_some() {
+                        this.pending_bypass = None;
+                        cx.stop_propagation();
+                        cx.notify();
+                    } else if this.space_popover_open() {
                         this.close_space_popovers();
                         cx.stop_propagation();
                         cx.notify();
@@ -731,6 +809,7 @@ impl Render for CodibyApp {
             )
             .children(palette)
             .children(overlays)
+            .children(bypass_modal)
             .children(space_overlays)
             .children(drag_capture)
             .children(viewer)

@@ -14,6 +14,7 @@ mod images;
 #[cfg(feature = "snapshot")]
 mod thread_fixture;
 mod composer;
+mod composer_extras;
 mod format;
 mod layout;
 mod markdown;

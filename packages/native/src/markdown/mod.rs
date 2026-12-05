@@ -12,7 +12,7 @@ mod diff_doc_view;
 pub(crate) mod explain;
 mod explain_view;
 mod fences;
-mod highlight;
+pub(crate) mod highlight;
 #[cfg(target_os = "macos")]
 mod html_frame;
 mod inline;

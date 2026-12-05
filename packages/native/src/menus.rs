@@ -28,6 +28,39 @@ pub(crate) enum Menu {
     Provider,
 }
 
+const BYPASS_WARN_KEY: &str = "bypass-warning-dismissed";
+
+pub(crate) fn effort_bars_level(effort: Option<&str>) -> u8 {
+    match effort.unwrap_or("") {
+        "low" => 1,
+        "medium" => 2,
+        "high" => 3,
+        "xhigh" | "max" => 4,
+        _ => 0,
+    }
+}
+
+pub(crate) fn render_effort_bars(level: u8) -> Div {
+    let mut row = div().flex().items_end().gap(px(1.5)).h(px(11.));
+    for idx in 1..=4u8 {
+        let h = match idx {
+            1 => 4.,
+            2 => 6.5,
+            3 => 9.,
+            _ => 11.,
+        };
+        let active = idx <= level;
+        row = row.child(
+            div()
+                .w(px(2.))
+                .h(px(h))
+                .rounded(px(1.))
+                .bg(if active { theme::zinc_300() } else { theme::zinc_600() }),
+        );
+    }
+    row
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Pick {
     Model(String),
@@ -36,6 +69,8 @@ pub(crate) enum Pick {
     Folder(String),
     Host(Option<String>),
     Provider(String),
+    SetDefaultModel { provider: String, model: String },
+    SetDefaultMode(String),
 }
 
 /// Choices for a session that does not exist yet.
@@ -132,6 +167,172 @@ impl CodibyApp {
 
     pub(crate) fn apply_pick(&mut self, pick: Pick, cx: &mut Context<Self>) {
         self.open_menu = None;
+        match pick {
+            Pick::SetDefaultModel { provider, model } => {
+                let port = self.active_port();
+                let mut map = self.default_models.clone();
+                if model.is_empty() {
+                    map.remove(&provider);
+                } else {
+                    map.insert(provider.clone(), model.clone());
+                }
+                self.default_models = map.clone();
+                if let Some(rid) = self.composer_host() {
+                    if let Some(r) = self.remotes.list.iter_mut().find(|r| r.id == rid) {
+                        if model.is_empty() {
+                            r.default_models.remove(&provider);
+                        } else {
+                            r.default_models.insert(provider.clone(), model.clone());
+                        }
+                    }
+                }
+                let body = json!({ "defaultModels": map });
+                std::thread::spawn(move || {
+                    let _ = api::send_json(port, "PUT", "/preferences", &body);
+                });
+                return;
+            }
+            Pick::SetDefaultMode(mode) => {
+                let port = self.active_port();
+                self.default_permission_mode = Some(mode.clone());
+                if let Some(rid) = self.composer_host() {
+                    if let Some(r) = self.remotes.list.iter_mut().find(|r| r.id == rid) {
+                        r.default_mode = Some(mode.clone());
+                    }
+                }
+                let body = json!({ "defaultPermissionMode": mode });
+                std::thread::spawn(move || {
+                    let _ = api::send_json(port, "PUT", "/preferences", &body);
+                });
+                return;
+            }
+            Pick::Mode(ref m) if m == "bypassPermissions" && self.current_mode() != "bypassPermissions" && !self.bypass_warning_dismissed() => {
+                self.pending_bypass = Some(self.composer_target());
+                return;
+            }
+            _ => {}
+        }
+        self.apply_pick_confirmed(pick, cx);
+    }
+
+    pub(crate) fn bypass_warning_dismissed(&self) -> bool {
+        self.layout.stored(BYPASS_WARN_KEY).as_deref() == Some("1")
+    }
+
+    pub(crate) fn confirm_bypass_warning(&mut self, remember: bool, cx: &mut Context<Self>) {
+        let target = self.pending_bypass.take();
+        if remember {
+            self.layout.store(BYPASS_WARN_KEY, "1");
+        }
+        if target.is_some() {
+            self.apply_pick_confirmed(Pick::Mode("bypassPermissions".into()), cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn render_bypass_warning_modal(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.pending_bypass.as_ref()?;
+        Some(
+            div()
+                .id("bypass-warning-backdrop")
+                .absolute()
+                .inset_0()
+                .bg(hsla(0., 0., 0., 0.55))
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                    this.pending_bypass = None;
+                    cx.notify();
+                }))
+                .child(
+                    div()
+                        .id("bypass-warning-card")
+                        .w(px(420.))
+                        .p(px(20.))
+                        .rounded(px(14.))
+                        .bg(theme::surface())
+                        .border_1()
+                        .border_color(theme::border_light())
+                        .shadow_lg()
+                        .flex()
+                        .flex_col()
+                        .gap(px(12.))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .child(icon(IconName::TriangleAlert, 16., theme::rose_300()))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme::zinc_100())
+                                        .child("Enable Bypass All Permissions?"),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(12.5))
+                                .line_height(px(18.))
+                                .text_color(theme::zinc_400())
+                                .child("Bypass All automatically approves every file edit, shell command, and tool call without asking for confirmation. Only enable this in trusted repositories."),
+                        )
+                        .child(
+                            div()
+                                .pt(px(4.))
+                                .flex()
+                                .items_center()
+                                .justify_end()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .id("bypass-cancel")
+                                        .h(px(30.))
+                                        .px(px(12.))
+                                        .rounded(px(8.))
+                                        .border_1()
+                                        .border_color(theme::border_light())
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.))
+                                        .text_color(theme::zinc_300())
+                                        .hover(|s| s.bg(theme::surface_lighter()))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.pending_bypass = None;
+                                            cx.notify();
+                                        }))
+                                        .child("Cancel"),
+                                )
+                                .child(
+                                    div()
+                                        .id("bypass-confirm")
+                                        .h(px(30.))
+                                        .px(px(12.))
+                                        .rounded(px(8.))
+                                        .bg(theme::rgb(0xbe123c))
+                                        .hover(|s| s.bg(theme::rgb(0xe11d48)))
+                                        .flex()
+                                        .items_center()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(gpui_kit::white())
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.confirm_bypass_warning(true, cx);
+                                        }))
+                                        .child("Enable Bypass All"),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    fn apply_pick_confirmed(&mut self, pick: Pick, cx: &mut Context<Self>) {
         let Some(sid) = self.composer_target() else {
             match pick {
                 Pick::Model(m) => self.draft.model = Some(m).filter(|m| !m.is_empty()),
@@ -154,6 +355,7 @@ impl CodibyApp {
                     }
                 }
                 Pick::Provider(p) => self.pick_provider(p),
+                Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}
             }
             return;
         };
@@ -165,6 +367,7 @@ impl CodibyApp {
                 Pick::Provider(p) => self.switch_empty_session(sid, Some(p), None, None, cx),
                 Pick::Folder(f) => self.switch_empty_session(sid, None, Some(f), None, cx),
                 Pick::Host(h) => self.switch_empty_session(sid, None, None, Some(h), cx),
+                Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}
             }
             return;
         }
@@ -207,7 +410,7 @@ impl CodibyApp {
                     let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": m}));
                 });
             }
-            Pick::Folder(_) | Pick::Host(_) | Pick::Provider(_) => {}
+            Pick::Folder(_) | Pick::Host(_) | Pick::Provider(_) | Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}
         }
     }
 
@@ -268,18 +471,54 @@ impl CodibyApp {
                     current.is_empty(),
                     Pick::Model(String::new()),
                 )];
-                v.extend(self.models_of(&provider).iter().map(|m| (m.label.clone(), None, m.id == current, Pick::Model(m.id.clone()))));
+                v.extend(
+                    self.models_of(&provider)
+                        .iter()
+                        .map(|m| (m.display_label(&provider), None, m.id == current, Pick::Model(m.id.clone()))),
+                );
+                if !current.is_empty() {
+                    let cur_label = self.model_label(&current);
+                    let footer = if default_id.as_deref() == Some(current.as_str()) {
+                        format!("New sessions: {cur_label}")
+                    } else {
+                        format!("Use {cur_label} for new sessions")
+                    };
+                    v.push((
+                        footer,
+                        None,
+                        false,
+                        Pick::SetDefaultModel { provider, model: current },
+                    ));
+                }
                 v
             }
             Menu::Effort => {
                 let current = self.current_effort().unwrap_or_default();
+                let provider = self.composer_provider();
+                let model = self.current_model();
                 let mut v = vec![("Default".to_owned(), None, current.is_empty(), Pick::Effort(String::new()))];
-                v.extend(EFFORTS.iter().map(|(id, l)| (l.to_string(), None, *id == current, Pick::Effort(id.to_string()))));
+                v.extend(
+                    self.efforts_of(&provider, model.as_deref())
+                        .into_iter()
+                        .map(|(id, l)| (l, None, id == current, Pick::Effort(id))),
+                );
                 v
             }
             Menu::Mode => {
                 let current = self.current_mode();
-                MODES.iter().map(|(id, l)| (l.to_string(), None, *id == current, Pick::Mode(id.to_string()))).collect()
+                let def_mode = self.default_mode();
+                fn mode_label_of(id: &str) -> &str {
+                    MODES.iter().find(|(k, _)| *k == id).map_or(id, |(_, l)| *l)
+                }
+                let mut v: Vec<(String, Option<String>, bool, Pick)> =
+                    MODES.iter().map(|(id, l)| (l.to_string(), None, *id == current, Pick::Mode(id.to_string()))).collect();
+                let footer = if current == def_mode {
+                    format!("New sessions: {}", mode_label_of(&def_mode))
+                } else {
+                    format!("Use {} for new sessions", mode_label_of(&current))
+                };
+                v.push((footer, None, false, Pick::SetDefaultMode(current)));
+                v
             }
             Menu::Folder => {
                 let current = self
@@ -335,6 +574,10 @@ impl CodibyApp {
                 cx.notify();
             }));
         for (i, (label, sub, selected, pick)) in items.into_iter().enumerate() {
+            let is_footer = matches!(pick, Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_));
+            if is_footer {
+                list = list.child(div().my(px(4.)).h(px(1.)).w_full().bg(theme::border()));
+            }
             let dot = match &pick {
                 Pick::Provider(p) => Some(crate::new_session::provider_color(p)),
                 _ => None,
@@ -362,7 +605,13 @@ impl CodibyApp {
                             .min_w_0()
                             .flex()
                             .flex_col()
-                            .child(div().truncate().text_size(px(12.)).text_color(theme::zinc_200()).child(label))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(if is_footer { 11.5 } else { 12. }))
+                                    .text_color(if is_footer { theme::zinc_400() } else { theme::zinc_200() })
+                                    .child(label),
+                            )
                             .when_some(sub, |d, s| d.child(div().truncate().text_size(px(11.)).text_color(theme::zinc_500()).child(s))),
                     )
                     .when(selected, |d| d.child(icon(IconName::Check, 13., theme::zinc_300()))),

@@ -529,8 +529,12 @@ impl CodibyApp {
                     cx.stop_propagation();
                 }
             }))
-            // A backtick over selected text wraps it instead of replacing it.
+            // Picker navigation, code-fence Tab, and backtick-over-selection wrapping.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.composer_extras_key_down(ev, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let m = ev.keystroke.modifiers;
                 if ev.keystroke.key == "`" && !m.platform && !m.control && !m.alt && !this.composer.read(cx).selected_range().is_empty() {
                     this.wrap_composer(false, window, cx);

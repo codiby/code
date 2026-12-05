@@ -419,6 +419,15 @@ impl CodibyApp {
                 let name_color = if modified { rgb(change) } else { theme::explorer_file() };
                 let icon_color = if modified { change } else { ext_color(&entry.name) };
                 let path = entry.path.clone();
+                let rel_path = self
+                    .right
+                    .root
+                    .as_deref()
+                    .and_then(|r| path.strip_prefix(r.trim_end_matches('/')))
+                    .map(|s| s.trim_start_matches('/').to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| entry.name.clone());
+                let drag_ref = crate::composer_extras::FileDragRef { rel_path, name: entry.name.clone() };
                 div()
                     .id(SharedString::from(entry.path.clone()))
                     .relative()
@@ -436,6 +445,10 @@ impl CodibyApp {
                         }
                     })
                     .cursor_pointer()
+                    .on_drag(drag_ref, |d, _, _, cx| {
+                        let label = d.name.clone();
+                        cx.new(move |_| FileDragGhost(label))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx)))
                     .when(active, |d| {
                         d.child(div().absolute().left_0().top(px(2.)).bottom(px(2.)).w(px(2.5)).rounded_r(px(2.)).bg(theme::rgb(0x7c5cff)))
@@ -458,5 +471,24 @@ impl CodibyApp {
                     .into_any_element()
             }
         }
+    }
+}
+
+struct FileDragGhost(String);
+
+impl Render for FileDragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::amber_400())
+            .shadow_md()
+            .font_family(theme::FONT_MONO)
+            .text_size(px(11.))
+            .text_color(theme::amber_300())
+            .child(format!("@{}", self.0))
     }
 }

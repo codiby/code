@@ -148,8 +148,12 @@ pub(crate) struct Launch {
     pub deleting: HashSet<String>,
     /// Session id currently switching provider in place (`POST /sessions/:id/provider`).
     pub switching_provider: Option<String>,
-    /// Model lists of the other providers (`/providers/<p>/info`).
+    /// Model lists of the other providers (`/providers/<p>/info`) for the local host.
     pub models: HashMap<String, Vec<ModelChoice>>,
+    /// Per-host (`None` = local, `Some(rid)` = remote) provider → model lists.
+    pub host_models: HashMap<Option<String>, HashMap<String, Vec<ModelChoice>>>,
+    /// Per-host provider availability `(opencode, antigravity)`.
+    pub host_providers: HashMap<Option<String>, (bool, bool)>,
     /// `host|cwd` → git info (`None` while loading).
     pub git: HashMap<String, Option<GitInfo>>,
     pub worktree: Option<WorktreeForm>,
@@ -227,9 +231,14 @@ impl CodibyApp {
     // ── Provider ───────────────────────────────────────────────────────────
 
     pub(crate) fn usable_provider(&self, p: &str) -> bool {
-        PROVIDERS.iter().any(|(k, _)| *k == p)
-            && (p != "opencode" || self.launch.opencode)
-            && (p != "antigravity" || self.launch.antigravity)
+        let host = self.composer_host();
+        let (oc, ag) = self
+            .launch
+            .host_providers
+            .get(&host)
+            .copied()
+            .unwrap_or((self.launch.opencode, self.launch.antigravity));
+        PROVIDERS.iter().any(|(k, _)| *k == p) && (p != "opencode" || oc) && (p != "antigravity" || ag)
     }
 
     /// The draft's provider: the one picked, else the last one used.
@@ -251,13 +260,51 @@ impl CodibyApp {
         }
     }
 
-    /// The model menu's choices for `provider`.
+    /// The model menu's choices for `provider` on the active composer host.
     pub(crate) fn models_of(&self, provider: &str) -> &[ModelChoice] {
+        let host = self.composer_host();
+        if let Some(list) = self.launch.host_models.get(&host).and_then(|m| m.get(provider)) {
+            if !list.is_empty() {
+                return list.as_slice();
+            }
+        }
         if provider == "claude" {
             &self.model_choices
         } else {
             self.launch.models.get(provider).map_or(&[], Vec::as_slice)
         }
+    }
+
+    /// Reasoning effort choices for `provider` and `model`: dynamic per-model
+    /// levels for Codex and Antigravity, static list for Claude / OpenCode.
+    pub(crate) fn efforts_of(&self, provider: &str, model: Option<&str>) -> Vec<(String, String)> {
+        if provider == "codex" || provider == "antigravity" {
+            let list = self.models_of(provider);
+            let picked = model
+                .and_then(|id| list.iter().find(|m| m.id == id))
+                .or_else(|| list.iter().find(|m| m.is_default))
+                .or_else(|| list.first());
+            if let Some(m) = picked {
+                if !m.efforts.is_empty() {
+                    return m
+                        .efforts
+                        .iter()
+                        .map(|id| {
+                            let label = match id.as_str() {
+                                "low" => "Low".to_owned(),
+                                "medium" => "Medium".to_owned(),
+                                "high" => "High".to_owned(),
+                                "xhigh" => "X-High".to_owned(),
+                                "max" => "Max".to_owned(),
+                                other => crate::format::capitalize(other),
+                            };
+                            (id.clone(), label)
+                        })
+                        .collect();
+                }
+            }
+        }
+        crate::menus::EFFORTS.iter().map(|(id, l)| ((*id).to_owned(), (*l).to_owned())).collect()
     }
 
     /// Picking a provider clears the model and effort, which belong to the
@@ -271,9 +318,17 @@ impl CodibyApp {
         self.draft.provider = Some(p);
     }
 
-    /// Which providers exist here and their model lists, loaded on connect.
+    /// Which providers exist on the local bridge and their model lists.
     pub(crate) fn load_provider_info(&mut self, cx: &mut Context<Self>) {
-        let port = api::server_port();
+        self.load_provider_info_for(None, api::server_port(), cx);
+    }
+
+    /// Fetches `/providers/{claude,codex,opencode,antigravity}/info` for `host`
+    /// (local when `None`, remote tunnel port when `Some(rid)`).
+    pub(crate) fn load_provider_info_for(&mut self, host: Option<String>, port: u16, cx: &mut Context<Self>) {
+        if port == 0 {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             let (claude_models, opencode, antigravity, models) = cx
                 .background_executor()
@@ -308,20 +363,28 @@ impl CodibyApp {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(list) = claude_models {
-                    for m in &list {
+                let mut per_host = models.clone();
+                if let Some(ref list) = claude_models {
+                    for m in list {
                         this.model_labels.insert(m.id.clone(), m.label.clone());
                     }
-                    this.model_choices = list;
-                }
-                this.launch.opencode = opencode;
-                this.launch.antigravity = antigravity;
-                for list in models.values() {
-                    for m in list {
-                        this.model_labels.entry(m.id.clone()).or_insert_with(|| m.label.clone());
+                    per_host.insert("claude".to_owned(), list.clone());
+                    if host.is_none() {
+                        this.model_choices = list.clone();
                     }
                 }
-                this.launch.models = models;
+                for (prov, list) in &models {
+                    for m in list {
+                        this.model_labels.entry(m.id.clone()).or_insert_with(|| m.display_label(prov));
+                    }
+                }
+                this.launch.host_providers.insert(host.clone(), (opencode, antigravity));
+                this.launch.host_models.insert(host.clone(), per_host);
+                if host.is_none() {
+                    this.launch.opencode = opencode;
+                    this.launch.antigravity = antigravity;
+                    this.launch.models = models;
+                }
                 cx.notify();
             });
         })
