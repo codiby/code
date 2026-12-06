@@ -1,6 +1,16 @@
 //! Codiby Code, native shell. Talks to the same bridge server the Electron
 //! app embeds (`server.js` on port 3111) and redraws its UI with GPUI.
 
+/// Shadows std's `eprintln!` for the whole crate: std's panics when stderr
+/// can't be written (a closed pipe once whoever launched the app is gone),
+/// and a log line must never take the app down.
+macro_rules! eprintln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stderr(), $($arg)*);
+    }};
+}
+
 mod api;
 mod app;
 #[cfg(target_os = "macos")]
