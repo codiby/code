@@ -26,6 +26,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use gpui_kit::*;
 use serde_json::{Map, Value};
@@ -33,9 +34,17 @@ use serde_json::{Map, Value};
 use crate::app::CodibyApp;
 use crate::theme;
 
+const SIDEBAR_ANIM_DURATION: Duration = Duration::from_millis(150);
+
+/// Smooth ease-out cubic curve (`1 - (1 - t)^3`), matching Arc's snappy drawer glide.
+pub(crate) fn ease_out_cubic(t: f32) -> f32 {
+    let u = 1. - t.clamp(0., 1.);
+    1. - u * u * u
+}
+
 pub(crate) const SIDEBAR_MIN: f32 = 160.;
 pub(crate) const SIDEBAR_MAX: f32 = 480.;
-pub(crate) const SIDEBAR_DEFAULT: f32 = 208.;
+pub(crate) const SIDEBAR_DEFAULT: f32 = 264.;
 /// The collapsed sidebar: an icon rail.
 pub(crate) const SIDEBAR_RAIL: f32 = 72.;
 pub(crate) const PANEL_MIN: f32 = 160.;
@@ -95,6 +104,15 @@ pub(crate) struct Drag {
 pub(crate) struct Layout {
     pub sidebar_w: f32,
     pub sidebar_collapsed: bool,
+    /// Animated sidebar openness in `0.0..=1.0` (`1.0` = open, `0.0` = collapsed).
+    pub sidebar_anim: f32,
+    sidebar_anim_from: f32,
+    sidebar_anim_to: f32,
+    sidebar_anim_start: Option<Instant>,
+    /// Animated bottom-sheet openness in `0.0..=1.0` (Resources, Agents, Terminal).
+    pub sheet_anim: f32,
+    sheet_key: Option<&'static str>,
+    sheet_anim_start: Option<Instant>,
     pub panel_w: f32,
     /// `None` until the Explorer grip is first dragged: the body fills the panel.
     pub files_h: Option<f32>,
@@ -152,9 +170,18 @@ impl Layout {
                 (a > 0. && b > 0.).then(|| (sid.to_owned(), [a, b]))
             })
             .collect();
+        let sidebar_collapsed = matches!(map.get(K_COLLAPSED), Some(Value::Bool(true))) || map.get(K_COLLAPSED).and_then(Value::as_str) == Some("1");
+        let sidebar_anim = if sidebar_collapsed { 0. } else { 1. };
         Self {
             sidebar_w: num(&map, K_SIDEBAR).map_or(SIDEBAR_DEFAULT, |n| n.clamp(SIDEBAR_MIN, SIDEBAR_MAX)),
-            sidebar_collapsed: matches!(map.get(K_COLLAPSED), Some(Value::Bool(true))) || map.get(K_COLLAPSED).and_then(Value::as_str) == Some("1"),
+            sidebar_collapsed,
+            sidebar_anim,
+            sidebar_anim_from: sidebar_anim,
+            sidebar_anim_to: sidebar_anim,
+            sidebar_anim_start: None,
+            sheet_anim: 1.,
+            sheet_key: None,
+            sheet_anim_start: None,
             // `Number(...) || 240`, clamped when set.
             panel_w: num(&map, K_PANEL).filter(|n| *n != 0.).map_or(PANEL_DEFAULT, |n| n.clamp(PANEL_MIN, PANEL_MAX)),
             files_h: num(&map, K_FILES).filter(|n| *n >= CARD_MIN),
@@ -227,6 +254,68 @@ impl Layout {
     pub(crate) fn chat_share(&self, session_id: &str) -> f32 {
         let [a, b] = self.split(session_id);
         a / (a + b)
+    }
+
+    /// Advances the sidebar collapse/expand animation. Returns `true` while
+    /// more frames are needed so the window requests the next display frame.
+    pub(crate) fn tick_sidebar_anim(&mut self) -> bool {
+        let Some(start) = self.sidebar_anim_start else {
+            return false;
+        };
+        let t = (start.elapsed().as_secs_f32() / SIDEBAR_ANIM_DURATION.as_secs_f32()).clamp(0., 1.);
+        let eased = ease_out_cubic(t);
+        self.sidebar_anim = self.sidebar_anim_from + (self.sidebar_anim_to - self.sidebar_anim_from) * eased;
+        if t >= 1. {
+            self.sidebar_anim = self.sidebar_anim_to;
+            self.sidebar_anim_start = None;
+            false
+        } else {
+            true
+        }
+    }
+
+    pub(crate) fn start_sidebar_anim(&mut self, collapsed: bool) {
+        self.sidebar_collapsed = collapsed;
+        self.sidebar_anim_from = self.sidebar_anim;
+        self.sidebar_anim_to = if collapsed { 0. } else { 1. };
+        self.sidebar_anim_start = Some(Instant::now());
+    }
+
+    pub(crate) fn set_sidebar_collapsed_immediate(&mut self, collapsed: bool) {
+        self.sidebar_collapsed = collapsed;
+        let v = if collapsed { 0. } else { 1. };
+        self.sidebar_anim = v;
+        self.sidebar_anim_from = v;
+        self.sidebar_anim_to = v;
+        self.sidebar_anim_start = None;
+    }
+
+    /// Advances the bottom-sheet slide-up animation (`180ms` cubic ease-out).
+    pub(crate) fn tick_sheet_anim(&mut self, active_sheet: Option<&'static str>) -> bool {
+        if active_sheet != self.sheet_key {
+            self.sheet_key = active_sheet;
+            if active_sheet.is_some() {
+                self.sheet_anim = 0.05;
+                self.sheet_anim_start = Some(Instant::now());
+                return true;
+            } else {
+                self.sheet_anim = 0.;
+                self.sheet_anim_start = None;
+                return false;
+            }
+        }
+        let Some(start) = self.sheet_anim_start else {
+            return false;
+        };
+        let t = (start.elapsed().as_secs_f32() / 0.18).clamp(0., 1.);
+        self.sheet_anim = ease_out_cubic(t);
+        if t >= 1. {
+            self.sheet_anim = 1.;
+            self.sheet_anim_start = None;
+            false
+        } else {
+            true
+        }
     }
 
     pub(crate) fn dragging(&self, handle: Handle) -> bool {
@@ -322,7 +411,8 @@ impl CodibyApp {
     }
 
     pub(crate) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.layout.sidebar_collapsed = !self.layout.sidebar_collapsed;
+        let next = !self.layout.sidebar_collapsed;
+        self.layout.start_sidebar_anim(next);
         self.layout.save();
         cx.notify();
     }
@@ -497,6 +587,39 @@ impl WhenHeld for Stateful<Div> {
         if held { self.bg(color) } else { self }
     }
 }
+
+/// Shows or hides macOS window traffic lights (`Close` / `Miniaturize` / `Zoom`)
+/// when the sidebar collapses or expands. Only touches AppKit when visibility
+/// actually changes so sidebar animations never trigger per-frame AppKit stalls.
+#[cfg(target_os = "macos")]
+pub(crate) fn sync_traffic_lights(window: &Window, hidden: bool) {
+    use std::cell::Cell;
+    use objc2_app_kit::{NSView, NSWindowButton};
+
+    thread_local! {
+        static LAST_STATE: Cell<Option<(usize, bool)>> = const { Cell::new(None) };
+    }
+
+    let Some(ns_view) = crate::browser::content_view(window) else { return };
+    let key = (ns_view.as_ptr() as usize, hidden);
+    if LAST_STATE.with(|c| c.get()) == Some(key) {
+        return;
+    }
+    LAST_STATE.with(|c| c.set(Some(key)));
+
+    // SAFETY: `content_view` returns the window's live NSView on the main thread.
+    let view: &NSView = unsafe { ns_view.cast().as_ref() };
+    let Some(ns_win) = view.window() else { return };
+    for kind in [NSWindowButton::CloseButton, NSWindowButton::MiniaturizeButton, NSWindowButton::ZoomButton] {
+        if let Some(btn) = ns_win.standardWindowButton(kind) {
+            btn.setHidden(hidden);
+            btn.setAlphaValue(if hidden { 0.0 } else { 1.0 });
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(crate) fn sync_traffic_lights(_window: &Window, _hidden: bool) {}
 
 #[cfg(test)]
 mod tests {

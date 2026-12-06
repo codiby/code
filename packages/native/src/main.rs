@@ -24,12 +24,16 @@ mod images;
 #[cfg(feature = "snapshot")]
 mod thread_fixture;
 mod composer;
+mod composer_extras;
 mod format;
+mod groups_ui;
 mod layout;
 mod markdown;
 mod sidebar;
+#[allow(dead_code)]
 mod statusbar;
 mod terminal;
+#[allow(dead_code)]
 mod titlebar;
 mod workspace;
 mod menus;
@@ -42,11 +46,14 @@ mod remotes;
 mod quote_ui;
 mod reply;
 mod selection;
+mod shell;
 mod shortcuts;
 mod right_panel;
+mod spaces;
 mod theme;
 mod tree;
 mod ui;
+mod updater;
 mod views;
 #[cfg(all(feature = "snapshot", target_os = "macos"))]
 mod webview_spike;
@@ -72,26 +79,63 @@ const FONTS: &[&[u8]] = &[
     include_bytes!("../assets/fonts/GeistMono-Medium.ttf"),
 ];
 
+fn open_main_window(cx: &mut App) -> (AnyWindowHandle, Entity<app::CodibyApp>) {
+    let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+    #[cfg(feature = "snapshot")]
+    let window_bounds = if std::env::var("CODIBY_PERF_MAXIMIZED").is_ok() {
+        WindowBounds::Maximized(bounds)
+    } else {
+        WindowBounds::Windowed(bounds)
+    };
+    #[cfg(not(feature = "snapshot"))]
+    let window_bounds = WindowBounds::Windowed(bounds);
+    let mut tb = TitleBar::title_bar_options();
+    tb.traffic_light_position = Some(point(px(14.), px(16.)));
+    let options = WindowOptions {
+        window_bounds: Some(window_bounds),
+        titlebar: Some(tb),
+        window_min_size: Some(size(px(500.), px(420.))),
+        ..Default::default()
+    };
+    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::CodibyApp::new(window, cx)))
+        .expect("open main window")
+}
+
 fn main() {
-    gpui_kit::application().with_assets(gpui_kit::assets::AllAssets).run(|cx| {
+    shell::init_diagnostics();
+    shell::collect_argv_files();
+    if !shell::acquire_single_instance() {
+        return;
+    }
+    shell::resolve_or_spawn_bridge();
+    shell::install_cli_script();
+
+    let app = gpui_kit::application().with_assets(gpui_kit::assets::AllAssets);
+    app.on_open_urls(|urls| {
+        shell::enqueue_open_urls(&urls);
+    });
+    app.on_reopen(|cx| {
+        if let Some(w) = cx.windows().first().copied() {
+            let _ = w.update(cx, |_, win, _| win.activate_window());
+        } else {
+            let _ = open_main_window(cx);
+        }
+        cx.activate(true);
+    });
+    app.run(|cx| {
         gpui_kit::init(cx);
         shortcuts::bind_keys(cx);
         quote_ui::bind_keys(cx);
+        cx.on_app_quit(|_| async {
+            shell::kill_sidecar();
+        })
+        .detach();
         cx.text_system()
             .add_fonts(FONTS.iter().map(|b| Cow::Borrowed(*b)).collect())
             .expect("embedded fonts");
         Theme::change(ThemeMode::Dark, None, cx);
 
-        let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: Some(TitleBar::title_bar_options()),
-            window_min_size: Some(size(px(900.), px(560.))),
-            ..Default::default()
-        };
-        let (_window, _view) =
-            gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| app::CodibyApp::new(window, cx)))
-                .expect("open main window");
+        let (_window, _view) = open_main_window(cx);
         cx.activate(true);
         #[cfg(feature = "snapshot")]
         snapshot::schedule(_window, _view, cx);
@@ -182,6 +226,93 @@ mod snapshot {
             if let Some(nav) = named_nav {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
+            }
+            // `CODIBY_SNAPSHOT_SPACE=all|<1..9>|<key>[:tint]` selects a Space before the shot.
+            if let Ok(spec) = std::env::var("CODIBY_SNAPSHOT_SPACE") {
+                let (sel, open_tint) = match spec.strip_suffix(":tint") {
+                    Some(s) => (s, true),
+                    None => (spec.as_str(), false),
+                };
+                let _ = cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        if sel == "all" || sel == "0" {
+                            v.select_space(None, cx);
+                        } else if let Ok(n) = sel.parse::<usize>() {
+                            v.select_space_index(n, cx);
+                        } else {
+                            v.select_space(Some(sel.to_owned()), cx);
+                        }
+                        if open_tint {
+                            v.spaces.tint_popover = true;
+                        }
+                        cx.notify();
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(600)).await;
+            }
+            // `CODIBY_SNAPSHOT_COLLAPSED=1` collapses the sidebar to 0px before the shot.
+            if std::env::var("CODIBY_SNAPSHOT_COLLAPSED").is_ok() {
+                let _ = cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        v.layout.set_sidebar_collapsed_immediate(true);
+                        cx.notify();
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(200)).await;
+            }
+            // `CODIBY_SNAPSHOT_SPLIT=2|3` groups the first N open sessions in the active Space for visual verification.
+            if let Some(n) = std::env::var("CODIBY_SNAPSHOT_SPLIT").ok().and_then(|s| s.parse::<usize>().ok()) {
+                let n = n.clamp(2, 3);
+                let _ = cx.update(|cx| {
+                    view.update(cx, |v, cx| {
+                        let ids: Vec<String> = v
+                            .active_space_section()
+                            .map(|sec| {
+                                let (_, today) = crate::spaces::partition_pinned_and_today(&sec.nodes);
+                                today.into_iter().map(|s| s.id.clone()).collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default();
+                        let ids = if ids.len() >= n {
+                            ids
+                        } else {
+                            v.sessions.iter().filter(|s| s.status != "archived").take(n).map(|s| s.id.clone()).collect()
+                        };
+                        if ids.len() >= 2 {
+                            let target = ids[0].clone();
+                            for src in ids.iter().take(n).skip(1) {
+                                v.group_session_into(src, &target, cx);
+                            }
+                            v.select_session(target, cx);
+                        }
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(1200)).await;
+            }
+            // `CODIBY_SNAPSHOT_DRAWER=resources|agents|terminal` opens that panel before the shot.
+            if let Ok(d) = std::env::var("CODIBY_SNAPSHOT_DRAWER") {
+                let _ = cx.update_window(window, |_, window, cx| {
+                    view.update(cx, |v, cx| {
+                        match d.as_str() {
+                            "resources" => {
+                                v.right.drawer = Some(crate::right_panel::Drawer::Resources);
+                                if let Some(id) = v.active.clone() {
+                                    v.load_resources(&id, cx);
+                                }
+                            }
+                            "agents" => v.right.drawer = Some(crate::right_panel::Drawer::Agents),
+                            "terminal" => {
+                                if let Some(id) = v.active.clone() {
+                                    v.terminals.open.insert(id);
+                                }
+                            }
+                            _ => {}
+                        }
+                        v.layout.sheet_anim = 1.;
+                        let _ = window;
+                        cx.notify();
+                    })
+                });
+                cx.background_executor().timer(Duration::from_millis(400)).await;
             }
             if let Some(id) = session {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_session(id.clone(), cx)));

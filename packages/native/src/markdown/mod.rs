@@ -12,7 +12,7 @@ mod diff_doc_view;
 pub(crate) mod explain;
 mod explain_view;
 mod fences;
-mod highlight;
+pub(crate) mod highlight;
 #[cfg(target_os = "macos")]
 mod html_frame;
 mod inline;
@@ -49,6 +49,8 @@ pub(crate) struct Actions {
     pub session_name: Box<dyn Fn(&str) -> Option<String>>,
     /// Opens the picture viewer on the thread picture with this key.
     pub open_image: Rc<dyn Fn(String, &mut Window, &mut App)>,
+    /// Opens an HTML mockup in the embedded preview panel (without URL bar).
+    pub open_mockup: Rc<dyn Fn(String, String, &mut Window, &mut App)>,
 }
 
 /// Everything a message's markdown needs from outside its own text.

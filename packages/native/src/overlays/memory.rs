@@ -388,7 +388,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    fn memory_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn memory_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.memory_dirty(cx) || self.overlays.memory.saving {
             return;
         }

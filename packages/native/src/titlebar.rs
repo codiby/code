@@ -14,6 +14,9 @@ impl CodibyApp {
 
     pub(crate) fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let session = self.active_session();
+        let pal = self.active_space_palette();
+        let active_space = self.active_space_section();
+        let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "All Spaces".into());
         let sep = || div().text_size(px(13.)).text_color(theme::zinc_700()).px(px(2.)).child("/");
         div()
             .id("titlebar")
@@ -23,6 +26,7 @@ impl CodibyApp {
             .flex()
             .items_center()
             .pr(px(8.))
+            .bg(pal.shell_bg)
             .on_mouse_down(MouseButton::Left, |ev, window, _| {
                 if ev.click_count == 2 {
                     window.titlebar_double_click();
@@ -50,28 +54,53 @@ impl CodibyApp {
                             .h(px(28.))
                             .pl(px(4.))
                             .pr(px(6.))
-                            .rounded(px(6.))
+                            .rounded(px(7.))
                             .flex()
                             .items_center()
-                            .gap(px(8.))
-                            .hover(|s| s.bg(theme::surface_light()))
+                            .gap(px(7.))
+                            .when(self.spaces.switcher_open, |d| d.bg(pal.row_active))
+                            .hover(move |s| s.bg(pal.row_hover))
                             .cursor_pointer()
-                            .child(
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.spaces.switcher_open = !this.spaces.switcher_open;
+                                this.spaces.tint_popover = false;
+                                cx.notify();
+                            }))
+                            .child(if let Some(sec) = active_space {
                                 div()
                                     .size(px(20.))
                                     .rounded(px(5.))
-                                    .bg(theme::surface_lighter())
+                                    .bg(pal.accent_soft)
+                                    .border_1()
+                                    .border_color(pal.accent_border)
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(IconName::Layers, 12., theme::zinc_300())),
-                            )
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(pal.accent)
+                                    .child(crate::spaces::space_initial(&sec.name))
+                                    .into_any_element()
+                            } else {
+                                div()
+                                    .size(px(20.))
+                                    .rounded(px(5.))
+                                    .bg(pal.tile_bg)
+                                    .border_1()
+                                    .border_color(pal.shell_border)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon(IconName::Layers, 12., theme::zinc_300()))
+                                    .into_any_element()
+                            })
                             .child(
                                 div()
                                     .text_size(px(13.))
                                     .font_weight(FontWeight::MEDIUM)
-                                    .text_color(theme::zinc_200())
-                                    .child("All projects"),
+                                    .text_color(theme::zinc_100())
+                                    .child(space_label),
                             )
                             .child(icon(IconName::ChevronsUpDown, 12., theme::zinc_500())),
                     )
@@ -107,28 +136,33 @@ impl CodibyApp {
                             )
                     }),
             )
-            .child(
-                div()
-                    .id("search")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.toggle_palette(window, cx);
-                        cx.notify();
-                    }))
-                    .h(px(28.))
-                    .w(px(420.))
-                    .flex_none()
-                    .pl(px(10.))
-                    .pr(px(6.))
-                    .rounded(px(7.))
-                    .bg(theme::surface_light())
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .cursor_pointer()
-                    .child(icon(IconName::Search, 14., theme::zinc_600()))
-                    .child(div().flex_1().text_size(px(13.)).text_color(theme::zinc_600()).child("Search"))
-                    .child(kbd("⌘K")),
-            )
+            .when(self.layout.sidebar_collapsed, |d| {
+                d.child(
+                    div()
+                        .id("search")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.toggle_palette(window, cx);
+                            cx.notify();
+                        }))
+                        .h(px(28.))
+                        .w(px(320.))
+                        .flex_none()
+                        .pl(px(10.))
+                        .pr(px(6.))
+                        .rounded(px(7.))
+                        .bg(pal.tile_bg)
+                        .border_1()
+                        .border_color(pal.shell_border)
+                        .hover(move |s| s.bg(pal.tile_hover))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .cursor_pointer()
+                        .child(icon(IconName::Search, 14., theme::zinc_500()))
+                        .child(div().flex_1().text_size(px(12.5)).text_color(theme::zinc_500()).child("Jump or run…"))
+                        .child(kbd("⌘K")),
+                )
+            })
             .child(
                 div()
                     .flex_1()

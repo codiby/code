@@ -165,9 +165,56 @@ impl CodibyApp {
 
     /// `defaultPermissionModeByHost[host]`.
     pub(crate) fn host_default_mode(&self) -> Option<String> {
-        match self.composer_host() {
+        self.host_default_mode_for(self.composer_host().as_deref())
+    }
+
+    pub(crate) fn host_default_mode_for(&self, host: Option<&str>) -> Option<String> {
+        match host {
             None => self.default_permission_mode.clone(),
             Some(rid) => self.remotes.list.iter().find(|r| r.id == rid)?.default_mode.clone(),
+        }
+    }
+
+    /// Inserts a freshly created session into its owner list if the WS broadcast
+    /// has not delivered it yet, avoiding any flicker when replacing a placeholder.
+    pub(crate) fn upsert_session_row(&mut self, host: Option<&str>, sess: SessionInfo) {
+        match host {
+            None => {
+                if !self.remotes.local_sessions.iter().any(|s| s.id == sess.id) {
+                    self.remotes.local_sessions.push(sess);
+                }
+            }
+            Some(rid) => {
+                if let Some(r) = self.remotes.list.iter_mut().find(|r| r.id == rid) {
+                    if !r.sessions.iter().any(|s| s.id == sess.id) {
+                        r.sessions.push(sess);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Removes a session from every owner list immediately (e.g. while DELETE is in flight).
+    pub(crate) fn remove_session_row(&mut self, id: &str) {
+        self.remotes.local_sessions.retain(|s| s.id != id);
+        for r in &mut self.remotes.list {
+            r.sessions.retain(|s| s.id != id);
+        }
+    }
+
+    /// Updates a session across `self.sessions` and its owner list so a subsequent
+    /// `merge_sessions` never reverts a local model/effort/mode/provider pick.
+    pub(crate) fn patch_session_row(&mut self, id: &str, mut f: impl FnMut(&mut SessionInfo)) {
+        if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
+            f(s);
+        }
+        if let Some(s) = self.remotes.local_sessions.iter_mut().find(|s| s.id == id) {
+            f(s);
+        }
+        for r in &mut self.remotes.list {
+            if let Some(s) = r.sessions.iter_mut().find(|s| s.id == id) {
+                f(s);
+            }
         }
     }
 
@@ -367,7 +414,11 @@ impl CodibyApp {
     fn on_remote_event(&mut self, rid: &str, ev: Event, cx: &mut Context<Self>) {
         let Some(idx) = self.remotes.list.iter().position(|r| r.id == rid) else { return };
         match ev {
-            Event::Connected => self.remotes.list[idx].ws_connected = true,
+            Event::Connected => {
+                self.remotes.list[idx].ws_connected = true;
+                let port = self.remotes.list[idx].port();
+                self.load_provider_info_for(Some(rid.to_owned()), port, cx);
+            }
             Event::Disconnected => self.remotes.list[idx].ws_connected = false,
             Event::Sessions(list) => {
                 self.remotes.list[idx].sessions = list;
@@ -423,11 +474,17 @@ impl CodibyApp {
 
     /// `mergeSessionsByOwner`: one row per id, the owner's.
     pub(crate) fn merge_sessions(&mut self) {
-        let mut out = self.remotes.local_sessions.clone();
+        let mut out: Vec<SessionInfo> = self
+            .remotes
+            .local_sessions
+            .iter()
+            .filter(|s| !self.launch.deleting.contains(&s.id))
+            .cloned()
+            .collect();
         let mut seen: HashSet<String> = out.iter().map(|s| s.id.clone()).collect();
         for r in &self.remotes.list {
             for s in &r.sessions {
-                if seen.insert(s.id.clone()) {
+                if !self.launch.deleting.contains(&s.id) && seen.insert(s.id.clone()) {
                     out.push(s.clone());
                 }
             }
@@ -506,8 +563,11 @@ impl CodibyApp {
     /// picked, then the host's name in its colour (`GroupComposer`).
     pub(crate) fn render_host_chip(&self, cx: &mut Context<Self>) -> AnyElement {
         use crate::menus::Menu;
-        let host = self.draft.host.as_deref().and_then(|rid| self.remotes.list.iter().find(|r| r.id == rid));
-        let picked = self.draft.host_picked;
+        let (host_id, picked) = match self.composer_session() {
+            Some(s) => (s.remote_id.as_deref(), true),
+            None => (self.draft.host.as_deref(), self.draft.host_picked),
+        };
+        let host = host_id.and_then(|rid| self.remotes.list.iter().find(|r| r.id == rid));
         let (label, accent) = match (picked, host) {
             (false, _) => ("Host".to_owned(), LOCAL_ACCENT),
             (true, None) => ("Local".to_owned(), LOCAL_ACCENT),
@@ -553,8 +613,10 @@ impl CodibyApp {
 
     /// Menu rows for the host picker: `(label, sub, selected, host)`.
     pub(crate) fn host_menu_items(&self) -> Vec<(String, Option<String>, bool, Option<String>)> {
-        let current = self.draft.host.clone();
-        let picked = self.draft.host_picked;
+        let (current, picked) = match self.composer_session() {
+            Some(s) => (s.remote_id.clone(), true),
+            None => (self.draft.host.clone(), self.draft.host_picked),
+        };
         let mut v = vec![("Local".to_owned(), None, picked && current.is_none(), None)];
         for r in &self.remotes.list {
             let sub = match r.tunnel.as_str() {

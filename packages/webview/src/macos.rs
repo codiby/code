@@ -535,6 +535,13 @@ impl WebView {
         Ok(())
     }
 
+    /// Loads an HTML document directly into the web view (used by mockup previews).
+    pub fn load_html(&self, html: &str) -> Result<()> {
+        let content = NSString::from_str(html);
+        unsafe { self.view.loadHTMLString_baseURL(&content, None) };
+        Ok(())
+    }
+
     pub fn url(&self) -> Option<String> {
         unsafe { self.view.URL() }.and_then(|u| ns(u.absoluteString()))
     }

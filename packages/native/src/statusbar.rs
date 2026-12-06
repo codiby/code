@@ -12,6 +12,7 @@ impl CodibyApp {
     pub(crate) fn render_statusbar(&self) -> impl IntoElement {
         let session = self.active_session();
         let branch = session.and_then(|s| self.git_branches.get(&s.cwd).cloned().flatten());
+        let pal = self.active_space_palette();
         div()
             .h(px(22.))
             .w_full()
@@ -20,9 +21,9 @@ impl CodibyApp {
             .flex()
             .items_center()
             .justify_between()
-            .bg(theme::statusbar_bg())
+            .bg(pal.shell_bg)
             .border_t_1()
-            .border_color(theme::border())
+            .border_color(pal.divider)
             .text_size(px(11.))
             .child(
                 div()

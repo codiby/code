@@ -101,14 +101,23 @@ pub(crate) fn card_header(
 impl CodibyApp {
     /// Chat (+ preview split) and the right panel, inside the workspace card.
     /// `side` is the browser preview, shown beside the chat when no file is open.
+    /// `bottom_sheet` is the Terminal bottom sheet (if open), overlaid at the
+    /// bottom of the active chat pane alongside Resources/Agents drawers.
     pub(crate) fn render_session_area(
         &self,
         id: &str,
         side: Option<AnyElement>,
+        bottom_sheet: Option<AnyElement>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let chat = self.render_chat(id, window, cx).into_any_element();
+        let chat = match self.active_split_group() {
+            Some(group) => {
+                let sheet = self.render_drawer(true, cx).or(bottom_sheet);
+                self.render_split_chats(&group, sheet, window, cx).into_any_element()
+            }
+            None => self.render_chat(id, window, cx).into_any_element(),
+        };
         // An open file takes the side over the browser / terminals, as the
         // editor tab does in the web's main panel.
         let side = match &self.right.preview {
@@ -161,7 +170,6 @@ impl CodibyApp {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .bg(theme::surface())
             .border_l_1()
             .border_color(theme::border())
             .child(self.render_rail(cx))
@@ -411,6 +419,15 @@ impl CodibyApp {
                 let name_color = if modified { rgb(change) } else { theme::explorer_file() };
                 let icon_color = if modified { change } else { ext_color(&entry.name) };
                 let path = entry.path.clone();
+                let rel_path = self
+                    .right
+                    .root
+                    .as_deref()
+                    .and_then(|r| path.strip_prefix(r.trim_end_matches('/')))
+                    .map(|s| s.trim_start_matches('/').to_owned())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| entry.name.clone());
+                let drag_ref = crate::composer_extras::FileDragRef { rel_path, name: entry.name.clone() };
                 div()
                     .id(SharedString::from(entry.path.clone()))
                     .relative()
@@ -428,6 +445,10 @@ impl CodibyApp {
                         }
                     })
                     .cursor_pointer()
+                    .on_drag(drag_ref, |d, _, _, cx| {
+                        let label = d.name.clone();
+                        cx.new(move |_| FileDragGhost(label))
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| this.open_file(path.clone(), cx)))
                     .when(active, |d| {
                         d.child(div().absolute().left_0().top(px(2.)).bottom(px(2.)).w(px(2.5)).rounded_r(px(2.)).bg(theme::rgb(0x7c5cff)))
@@ -450,5 +471,24 @@ impl CodibyApp {
                     .into_any_element()
             }
         }
+    }
+}
+
+struct FileDragGhost(String);
+
+impl Render for FileDragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(theme::surface())
+            .border_1()
+            .border_color(theme::amber_400())
+            .shadow_md()
+            .font_family(theme::FONT_MONO)
+            .text_size(px(11.))
+            .text_color(theme::amber_300())
+            .child(format!("@{}", self.0))
     }
 }

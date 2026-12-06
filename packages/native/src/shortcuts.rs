@@ -19,21 +19,42 @@ use crate::palette::{TogglePalette, ToggleSidebar};
 actions!(
     codiby,
     [
+        FileSwitcher,
         ToggleExplorer,
         ToggleTerminals,
         NewTerminal,
         FindInTerminal,
+        FindInChat,
         FocusChatInput,
         SearchFiles,
         OpenFile,
+        SaveFile,
+        NewFile,
+        ToggleMarkdownPreview,
         CloseTab,
         NewSession,
+        ClearChat,
         ArchiveSession,
         ShowExplorerCard,
         ShowChangesCard,
         ShowToolsCard,
+        ShowProcessesCard,
+        ShowPrsCard,
+        OpenSettings,
         NextSession,
         PreviousSession,
+        SpaceAll,
+        Space1,
+        Space2,
+        Space3,
+        Space4,
+        Space5,
+        Space6,
+        Space7,
+        Space8,
+        Space9,
+        NextSpace,
+        PrevSpace,
         CyclePermissionMode,
         QueueMessage,
         WrapInlineCode,
@@ -45,6 +66,13 @@ actions!(
         Minimize,
         Zoom,
         ToggleFullScreen,
+        AboutCodiby,
+        CheckForUpdates,
+        OpenHelp,
+        OpenLogsFolder,
+        ZoomIn,
+        ZoomOut,
+        ZoomReset,
     ]
 );
 
@@ -78,23 +106,28 @@ pub(crate) fn gpui_chord(chord: &str) -> Option<String> {
 fn command_action(id: &str) -> Option<(Box<dyn Action>, Option<&'static str>)> {
     Some(match id {
         "command-palette" => (Box::new(TogglePalette), None),
+        "file-switcher" => (Box::new(FileSwitcher), None),
         "toggle-sidebar" => (Box::new(ToggleSidebar), None),
         "toggle-explorer" => (Box::new(ToggleExplorer), None),
         "toggle-terminals" => (Box::new(ToggleTerminals), None),
         "new-terminal" => (Box::new(NewTerminal), Some("Terminal")),
         "find-in-terminal" => (Box::new(FindInTerminal), Some("Terminal")),
         "focus-chat-input" => (Box::new(FocusChatInput), None),
+        "find-in-chat" => (Box::new(FindInChat), None),
         "search-files" => (Box::new(SearchFiles), None),
         "open-file" => (Box::new(OpenFile), None),
+        "save-file" => (Box::new(SaveFile), None),
+        "new-file" => (Box::new(NewFile), None),
         "close-tab" => (Box::new(CloseTab), None),
+        "toggle-markdown-preview" => (Box::new(ToggleMarkdownPreview), None),
         "new-session" => (Box::new(NewSession), None),
+        "clear-chat" => (Box::new(ClearChat), None),
         "archive-session" => (Box::new(ArchiveSession), None),
         "sidebar-files" => (Box::new(ShowExplorerCard), None),
         "sidebar-changes" => (Box::new(ShowChangesCard), None),
         "sidebar-toolsmcp" => (Box::new(ShowToolsCard), None),
-        // Go to File, Find in Chat, Clear Chat (a fresh session in the same
-        // tab), the editor's Save / New File / Markdown preview, and the
-        // Processes / Pull Requests cards have no native counterpart yet.
+        "sidebar-processes" => (Box::new(ShowProcessesCard), None),
+        "sidebar-prs" => (Box::new(ShowPrsCard), None),
         _ => return None,
     })
 }
@@ -121,33 +154,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         .ok()
         .and_then(|v| v.as_object().cloned())
         .unwrap_or_default();
-    let mut bindings: Vec<KeyBinding> = Vec::new();
-    for (id, chord) in effective_chords(&overrides) {
-        if let Some((action, context)) = command_action(id) {
-            match KeyBinding::load(&chord, action, context.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, cx) {
-                Ok(b) => bindings.push(b),
-                Err(e) => eprintln!("codiby: keybinding {id} = {chord}: {e}"),
-            }
-        }
-    }
-    cx.bind_keys(bindings);
-    cx.bind_keys([
-        // The session switcher keys (`ChatApp.tsx`); the real Ctrl, not Cmd.
-        KeyBinding::new("ctrl-tab", NextSession, None),
-        KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
-        // Composer keys (`ChatComposer.tsx` handleChatKeyDown).
-        KeyBinding::new("shift-tab", CyclePermissionMode, Some(IN_COMPOSER)),
-        KeyBinding::new("cmd-enter", QueueMessage, Some(IN_COMPOSER)),
-        KeyBinding::new("alt-enter", QueueMessage, Some(IN_COMPOSER)),
-        KeyBinding::new("cmd-e", WrapInlineCode, Some(IN_COMPOSER)),
-        KeyBinding::new("cmd-shift-e", WrapCodeBlock, Some(IN_COMPOSER)),
-        // Electron's default menu.
-        KeyBinding::new("cmd-q", Quit, None),
-        KeyBinding::new("cmd-h", Hide, None),
-        KeyBinding::new("cmd-alt-h", HideOthers, None),
-        KeyBinding::new("cmd-m", Minimize, None),
-        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
-    ]);
+    apply_command_keybindings(&overrides, cx);
+    bind_static_keys(cx);
     cx.on_action(|_: &Quit, cx| {
         fired("Quit");
         cx.quit();
@@ -161,12 +169,76 @@ pub(crate) fn bind_keys(cx: &mut App) {
     set_menus(cx);
 }
 
+/// Re-binds all command shortcuts from a live `keybindings` frame without restarting.
+pub(crate) fn reload_keybindings(overrides: &serde_json::Map<String, Value>, cx: &mut App) {
+    cx.clear_key_bindings();
+    apply_command_keybindings(overrides, cx);
+    bind_static_keys(cx);
+    crate::quote_ui::bind_keys(cx);
+}
+
+fn apply_command_keybindings(overrides: &serde_json::Map<String, Value>, cx: &mut App) {
+    let mut bindings: Vec<KeyBinding> = Vec::new();
+    for (id, chord) in effective_chords(overrides) {
+        if let Some((action, context)) = command_action(id) {
+            match KeyBinding::load(&chord, action, context.map(|c| KeyBindingContextPredicate::parse(c).unwrap().into()), false, None, cx) {
+                Ok(b) => bindings.push(b),
+                Err(e) => eprintln!("codiby: keybinding {id} = {chord}: {e}"),
+            }
+        }
+    }
+    cx.bind_keys(bindings);
+}
+
+fn bind_static_keys(cx: &mut App) {
+    cx.bind_keys([
+        // The session switcher keys (`ChatApp.tsx`); the real Ctrl, not Cmd.
+        KeyBinding::new("ctrl-tab", NextSession, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
+        // Spaces / project scope shortcuts (`⌃\`` = All Spaces, `⌃1`–`⌃9` = Space N).
+        KeyBinding::new("ctrl-`", SpaceAll, None),
+        KeyBinding::new("ctrl-1", Space1, None),
+        KeyBinding::new("ctrl-2", Space2, None),
+        KeyBinding::new("ctrl-3", Space3, None),
+        KeyBinding::new("ctrl-4", Space4, None),
+        KeyBinding::new("ctrl-5", Space5, None),
+        KeyBinding::new("ctrl-6", Space6, None),
+        KeyBinding::new("ctrl-7", Space7, None),
+        KeyBinding::new("ctrl-8", Space8, None),
+        KeyBinding::new("ctrl-9", Space9, None),
+        KeyBinding::new("ctrl-cmd-right", NextSpace, None),
+        KeyBinding::new("ctrl-cmd-left", PrevSpace, None),
+        // Shift+Tab cycles permission mode globally in a session (and in composer).
+        KeyBinding::new("shift-tab", CyclePermissionMode, None),
+        // Composer keys (`ChatComposer.tsx` handleChatKeyDown).
+        KeyBinding::new("cmd-enter", QueueMessage, Some(IN_COMPOSER)),
+        KeyBinding::new("alt-enter", QueueMessage, Some(IN_COMPOSER)),
+        KeyBinding::new("cmd-e", WrapInlineCode, Some(IN_COMPOSER)),
+        KeyBinding::new("cmd-shift-e", WrapCodeBlock, Some(IN_COMPOSER)),
+        // macOS standard Settings & menu shortcuts.
+        KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-h", Hide, None),
+        KeyBinding::new("cmd-alt-h", HideOthers, None),
+        KeyBinding::new("cmd-m", Minimize, None),
+        KeyBinding::new("ctrl-cmd-f", ToggleFullScreen, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ZoomReset, None),
+    ]);
+}
+
 /// The menu bar Electron's default template gives the web app, with this
 /// app's own commands under View.
 fn set_menus(cx: &mut App) {
     use gpui_kit::component::input::{Copy, Cut, Paste, Redo, SelectAll, Undo};
     cx.set_menus([
         Menu::new("Codiby Code").items([
+            MenuItem::action("About Codiby Code", AboutCodiby),
+            MenuItem::action("Check for Updates…", CheckForUpdates),
+            MenuItem::separator(),
+            MenuItem::action("Settings…", OpenSettings),
+            MenuItem::separator(),
             MenuItem::os_submenu("Services", SystemMenuType::Services),
             MenuItem::separator(),
             MenuItem::action("Hide Codiby Code", Hide),
@@ -177,10 +249,13 @@ fn set_menus(cx: &mut App) {
         ]),
         Menu::new("File").items([
             MenuItem::action("New Session", NewSession),
+            MenuItem::action("New File…", NewFile),
             MenuItem::action("Open File…", OpenFile),
+            MenuItem::action("Save", SaveFile),
             MenuItem::separator(),
             MenuItem::action("Close Tab", CloseTab),
             MenuItem::action("Archive Session", ArchiveSession),
+            MenuItem::action("Clear Chat", ClearChat),
         ]),
         Menu::new("Edit").items([
             MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -190,14 +265,22 @@ fn set_menus(cx: &mut App) {
             MenuItem::os_action("Copy", Copy, OsAction::Copy),
             MenuItem::os_action("Paste", Paste, OsAction::Paste),
             MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+            MenuItem::separator(),
+            MenuItem::action("Find in Chat", FindInChat),
         ]),
         Menu::new("View").items([
             MenuItem::action("Command Palette", TogglePalette),
+            MenuItem::action("Go to File…", FileSwitcher),
             MenuItem::separator(),
             MenuItem::action("Toggle Sessions Sidebar", ToggleSidebar),
             MenuItem::action("Toggle File Explorer", ToggleExplorer),
             MenuItem::action("Toggle Terminals", ToggleTerminals),
+            MenuItem::action("Toggle Markdown Preview", ToggleMarkdownPreview),
             MenuItem::action("Search Files", SearchFiles),
+            MenuItem::separator(),
+            MenuItem::action("Zoom In", ZoomIn),
+            MenuItem::action("Zoom Out", ZoomOut),
+            MenuItem::action("Actual Size", ZoomReset),
             MenuItem::separator(),
             MenuItem::action("Focus Chat Input", FocusChatInput),
             MenuItem::separator(),
@@ -209,6 +292,14 @@ fn set_menus(cx: &mut App) {
             MenuItem::separator(),
             MenuItem::action("Next Session", NextSession),
             MenuItem::action("Previous Session", PreviousSession),
+            MenuItem::separator(),
+            MenuItem::action("All Spaces", SpaceAll),
+            MenuItem::action("Next Space", NextSpace),
+            MenuItem::action("Previous Space", PrevSpace),
+        ]),
+        Menu::new("Help").items([
+            MenuItem::action("Codiby Code Documentation", OpenHelp),
+            MenuItem::action("Open Logs Folder", OpenLogsFolder),
         ]),
     ]);
 }
@@ -261,6 +352,12 @@ impl CodibyApp {
     /// The handlers of the window-wide shortcuts, on the root element.
     pub(crate) fn shortcut_handlers(&self, root: Div, cx: &mut Context<Self>) -> Div {
         root.key_context("Workspace")
+            .on_action(cx.listener(|this, _: &FileSwitcher, window, cx| {
+                fired("FileSwitcher");
+                this.close_space_popovers();
+                this.toggle_file_switcher(window, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &ToggleExplorer, _, cx| {
                 fired("ToggleExplorer");
                 this.toggle_right_panel(cx);
@@ -281,27 +378,75 @@ impl CodibyApp {
                     l.update(cx, |v, cx| v.open_find(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &FindInChat, window, cx| {
+                fired("FindInChat");
+                if this.nav == crate::model::NavView::Sessions && this.active.is_some() {
+                    this.open_chat_find(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusChatInput, window, cx| {
                 fired("FocusChatInput");
                 this.composer.update(cx, |s, cx| s.focus(window, cx));
             }))
-            .on_action(cx.listener(|this, _: &SearchFiles, _, cx| {
+            .on_action(cx.listener(|this, _: &SearchFiles, window, cx| {
                 fired("SearchFiles");
                 this.right.collapsed = false;
                 this.right.search_active = true;
+                if let Some(input) = this.right.search_input.clone() {
+                    input.update(cx, |s, cx| s.focus(window, cx));
+                }
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ShowExplorerCard, _, cx| this.show_card(crate::right_panel::Card::Files, "ShowExplorerCard", cx)))
             .on_action(cx.listener(|this, _: &ShowChangesCard, _, cx| this.show_card(crate::right_panel::Card::Changes, "ShowChangesCard", cx)))
             .on_action(cx.listener(|this, _: &ShowToolsCard, _, cx| this.show_card(crate::right_panel::Card::ToolsMcp, "ShowToolsCard", cx)))
+            .on_action(cx.listener(|this, _: &ShowProcessesCard, _, cx| {
+                fired("ShowProcessesCard");
+                if this.nav == crate::model::NavView::Sessions && this.active.is_some() {
+                    this.right.drawer = match this.right.drawer {
+                        Some(crate::right_panel::Drawer::Agents) => None,
+                        _ => Some(crate::right_panel::Drawer::Agents),
+                    };
+                    cx.notify();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowPrsCard, _, cx| {
+                fired("ShowPrsCard");
+                this.nav = if this.nav == crate::model::NavView::Inbox {
+                    crate::model::NavView::Sessions
+                } else {
+                    crate::model::NavView::Inbox
+                };
+                this.views_on_nav(this.nav, cx);
+                cx.notify();
+            }))
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| {
                 fired("OpenFile");
                 this.prompt_open_file(cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveFile, window, cx| {
+                fired("SaveFile");
+                this.save_active(window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewFile, _, cx| {
+                fired("NewFile");
+                this.prompt_new_file(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMarkdownPreview, _, cx| {
+                fired("ToggleMarkdownPreview");
+                if let Some(p) = &mut this.right.preview {
+                    p.markdown_preview = !p.markdown_preview;
+                    cx.notify();
+                }
             }))
             .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(window, cx)))
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 fired("NewSession");
                 this.run_action(crate::palette::Run::NewSession, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ClearChat, _, cx| {
+                fired("ClearChat");
+                this.clear_active_chat(cx);
             }))
             .on_action(cx.listener(|this, _: &ArchiveSession, _, cx| {
                 fired("ArchiveSession");
@@ -309,8 +454,65 @@ impl CodibyApp {
                     this.archive_session(&id, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                fired("OpenSettings");
+                this.close_space_popovers();
+                this.open_modal(crate::overlays::Modal::Settings, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CyclePermissionMode, _, cx| {
+                fired("CyclePermissionMode");
+                this.cycle_permission_mode(cx);
+            }))
             .on_action(cx.listener(|this, _: &NextSession, _, cx| this.step_session(1, cx)))
             .on_action(cx.listener(|this, _: &PreviousSession, _, cx| this.step_session(-1, cx)))
+            .on_action(cx.listener(|this, _: &SpaceAll, _, cx| {
+                fired("SpaceAll");
+                this.select_space_index(0, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space1, _, cx| {
+                fired("Space1");
+                this.select_space_index(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space2, _, cx| {
+                fired("Space2");
+                this.select_space_index(2, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space3, _, cx| {
+                fired("Space3");
+                this.select_space_index(3, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space4, _, cx| {
+                fired("Space4");
+                this.select_space_index(4, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space5, _, cx| {
+                fired("Space5");
+                this.select_space_index(5, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space6, _, cx| {
+                fired("Space6");
+                this.select_space_index(6, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space7, _, cx| {
+                fired("Space7");
+                this.select_space_index(7, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space8, _, cx| {
+                fired("Space8");
+                this.select_space_index(8, cx);
+            }))
+            .on_action(cx.listener(|this, _: &Space9, _, cx| {
+                fired("Space9");
+                this.select_space_index(9, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NextSpace, _, cx| {
+                fired("NextSpace");
+                this.step_space(1, cx);
+            }))
+            .on_action(cx.listener(|this, _: &PrevSpace, _, cx| {
+                fired("PrevSpace");
+                this.step_space(-1, cx);
+            }))
             .on_action(cx.listener(|_, _: &Minimize, window, _| {
                 fired("Minimize");
                 window.minimize_window();
@@ -320,16 +522,39 @@ impl CodibyApp {
                 fired("ToggleFullScreen");
                 window.toggle_fullscreen();
             }))
+            .on_action(cx.listener(|this, _: &AboutCodiby, window, cx| {
+                this.close_space_popovers();
+                this.open_modal(crate::overlays::Modal::Settings, window, cx);
+                this.overlays.settings.section = crate::overlays::settings::Section::About;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, _, cx| {
+                this.check_for_updates(true, cx);
+            }))
+            .on_action(cx.listener(|_, _: &OpenHelp, _, cx| {
+                cx.open_url("https://github.com/codiby/code");
+            }))
+            .on_action(cx.listener(|_, _: &OpenLogsFolder, _, _| {
+                let dir = crate::shell::logs_dir();
+                let _ = std::fs::create_dir_all(&dir);
+                #[cfg(target_os = "macos")]
+                let _ = std::process::Command::new("open").arg(&dir).status();
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.adjust_zoom(0.1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.adjust_zoom(-0.1, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomReset, window, cx| {
+                this.set_zoom(1.0, window, cx);
+            }))
     }
 
     /// The composer's own keys, on the element around its text field.
     pub(crate) fn composer_handlers(&self, el: Div, cx: &mut Context<Self>) -> Div {
         use gpui_kit::component::input::{MoveDown, MoveUp};
         el.key_context(COMPOSER)
-            .on_action(cx.listener(|this, _: &CyclePermissionMode, _, cx| {
-                fired("CyclePermissionMode");
-                this.cycle_permission_mode(cx);
-            }))
             .on_action(cx.listener(|this, _: &QueueMessage, window, cx| {
                 fired("QueueMessage");
                 this.submit_with(true, window, cx);
@@ -343,17 +568,21 @@ impl CodibyApp {
                 this.wrap_composer(true, window, cx);
             }))
             .capture_action(cx.listener(|this, _: &MoveUp, window, cx| {
-                if this.composer_history(true, window, cx) {
+                if this.composer_picker_step(-1, cx) || this.composer_history(true, window, cx) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(cx.listener(|this, _: &MoveDown, window, cx| {
-                if this.composer_history(false, window, cx) {
+                if this.composer_picker_step(1, cx) || this.composer_history(false, window, cx) {
                     cx.stop_propagation();
                 }
             }))
-            // A backtick over selected text wraps it instead of replacing it.
+            // Picker navigation, code-fence Tab, and backtick-over-selection wrapping.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if this.composer_extras_key_down(ev, window, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let m = ev.keystroke.modifiers;
                 if ev.keystroke.key == "`" && !m.platform && !m.control && !m.alt && !this.composer.read(cx).selected_range().is_empty() {
                     this.wrap_composer(false, window, cx);
@@ -370,19 +599,24 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// ⌘J: shows the terminal pane (a new shell when the session has none)
+    /// ⌘J: shows the terminal bottom sheet (a new shell when the session has none)
     /// and focuses it, or hides it and goes back to the composer.
     pub(crate) fn toggle_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sid) = self.active.clone() else { return };
         if self.terminals.open.remove(&sid) {
             self.composer.update(cx, |s, cx| s.focus(window, cx));
-        } else if let Some(pid) = self.terminals.active.get(&sid).cloned().or_else(|| self.terminals.lists.get(&sid).and_then(|l| l.first()).map(|t| t.proc_id.clone())) {
-            self.show_terminal(&sid, &pid, cx);
-            self.focus_terminal(window, cx);
-        } else if !is_fixture(&sid) {
-            self.spawn_terminal(window, cx);
         } else {
-            self.terminals.open.insert(sid);
+            if self.active_split_group().is_some() {
+                self.right.drawer = None;
+            }
+            if let Some(pid) = self.terminals.active.get(&sid).cloned().or_else(|| self.terminals.lists.get(&sid).and_then(|l| l.first()).map(|t| t.proc_id.clone())) {
+                self.show_terminal(&sid, &pid, cx);
+                self.focus_terminal(window, cx);
+            } else if !is_fixture(&sid) {
+                self.spawn_terminal(window, cx);
+            } else {
+                self.terminals.open.insert(sid);
+            }
         }
         cx.notify();
     }
@@ -402,9 +636,115 @@ impl CodibyApp {
         .detach();
     }
 
-    /// ⌘W (`close-tab`): the open file first, then the terminal pane, then
-    /// the session itself, as the web closes its tab.
+    /// ⌘N: native save panel in the active session's folder, creates and opens
+    /// the file (via bridge `/file-new` on remote hosts, local fs otherwise) and
+    /// refreshes the Explorer cache.
+    fn prompt_new_file(&mut self, cx: &mut Context<Self>) {
+        let is_remote = self.active_session().is_some_and(|s| s.remote_id.is_some());
+        let port = self.active_port();
+        let dir = self
+            .active_session()
+            .map(|s| s.cwd.clone())
+            .filter(|c| !c.is_empty())
+            .or_else(|| std::env::var("HOME").ok())
+            .unwrap_or_else(|| "/tmp".into());
+        let rx = cx.prompt_for_new_path(std::path::Path::new(&dir), Some("untitled.txt"));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = rx.await else { return };
+            let path_str = path.to_string_lossy().into_owned();
+            if is_remote {
+                let p_req = path_str.clone();
+                let _ = cx
+                    .background_executor()
+                    .spawn(async move { crate::api::send_json(port, "POST", "/file-new", &serde_json::json!({ "path": p_req })) })
+                    .await;
+            } else if !path.exists() {
+                let _ = std::fs::write(&path, "");
+            }
+            let _ = this.update(cx, |this, cx| {
+                this.right.collapsed = false;
+                this.right.dirs.clear();
+                this.open_file(path_str, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Native "Save As…" dialog for downloading / exporting bytes (files, images).
+    #[allow(dead_code)]
+    pub(crate) fn save_file_as(&mut self, suggested_name: &str, bytes: Vec<u8>, cx: &mut Context<Self>) {
+        let dir = std::env::var("HOME").map(|h| format!("{h}/Downloads")).unwrap_or_else(|_| "/tmp".into());
+        let rx = cx.prompt_for_new_path(std::path::Path::new(&dir), Some(suggested_name));
+        cx.spawn(async move |_, _| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let _ = std::fs::write(path, bytes);
+            }
+        })
+        .detach();
+    }
+
+    /// ⌘S: saves whichever editor is active (Memory, Skills, or Session Notes).
+    fn save_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.overlays.modal {
+            Some(crate::overlays::Modal::Memory) => self.memory_save(window, cx),
+            Some(crate::overlays::Modal::Skills) => self.skills_save(window, cx),
+            _ => {
+                if self.right.notes.is_some() {
+                    self.save_notes(cx);
+                }
+            }
+        }
+    }
+
+    /// `clearSession` in `ChatApp.tsx`: creates a fresh session in the same folder
+    /// with the same name/provider/model/mode, renames & archives the old one.
+    pub(crate) fn clear_active_chat(&mut self, cx: &mut Context<Self>) {
+        let Some(old) = self.active_session().cloned() else { return };
+        if is_fixture(&old.id) {
+            return;
+        }
+        let port = self.port_for(&old.id);
+        let old_id = old.id.clone();
+        let old_name = old.name.clone();
+        let cwd = if old.cwd.is_empty() { "/".to_owned() } else { old.cwd.clone() };
+        let body = serde_json::json!({
+            "cwd": cwd,
+            "name": old_name,
+            "model": old.model,
+            "permissionMode": if old.permission_mode.is_empty() { "default" } else { &old.permission_mode },
+            "provider": if old.provider.is_empty() { "claude" } else { &old.provider },
+            "ungrouped": true,
+        });
+        cx.spawn(async move |this, cx| {
+            let created = cx.background_executor().spawn(async move {
+                let fresh = crate::api::create_session(port, &body).ok()?;
+                let new_id = fresh.get("id").and_then(Value::as_str)?.to_owned();
+                let _ = crate::api::send_json(
+                    port,
+                    "PATCH",
+                    &format!("/sessions/{old_id}"),
+                    &serde_json::json!({"name": format!("Cleared: {old_name}"), "status": "archived"}),
+                );
+                Some(new_id)
+            }).await;
+            if let Some(new_id) = created {
+                let _ = this.update(cx, |this, cx| {
+                    this.open_session(new_id, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    /// ⌘W (`close-tab`): find bar first, then open file, then terminal pane,
+    /// then the session itself, as the web closes its tab.
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.chat_find.is_some() {
+            fired("CloseTab: find");
+            self.close_chat_find(window, cx);
+            return;
+        }
         if self.right.preview.take().is_some() {
             fired("CloseTab: file");
         } else if let Some(sid) = self.active.clone().filter(|s| self.terminals.open.contains(s)) {
@@ -450,7 +790,7 @@ impl CodibyApp {
     /// Shift+Tab in the composer: default → acceptEdits → plan → bypass.
     fn cycle_permission_mode(&mut self, cx: &mut Context<Self>) {
         let next = next_mode(&self.current_mode()).to_owned();
-        self.apply_pick(crate::menus::Pick::Mode(next));
+        self.apply_pick(crate::menus::Pick::Mode(next), cx);
         cx.notify();
     }
 
@@ -670,9 +1010,8 @@ mod tests {
 
     #[test]
     fn every_bound_default_has_an_action_or_is_listed_as_missing() {
-        let missing = ["file-switcher", "find-in-chat", "clear-chat", "save-file", "new-file", "toggle-markdown-preview", "sidebar-processes", "sidebar-prs"];
         for (id, ..) in COMMANDS {
-            assert!(command_action(id).is_some() != missing.contains(id), "{id}");
+            assert!(command_action(id).is_some(), "missing action for {id}");
         }
     }
 

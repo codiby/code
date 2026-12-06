@@ -14,6 +14,7 @@ import { resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dir, "..");
 const PACKAGE_JSON = resolve(ROOT, "package.json");
+const NATIVE_CARGO_TOML = resolve(ROOT, "packages/native/Cargo.toml");
 
 type Bump = "major" | "minor" | "patch";
 
@@ -41,6 +42,18 @@ function updatePackageJson(next: string) {
   writeFileSync(PACKAGE_JSON, updated);
 }
 
+function updateNativeCargoToml(next: string) {
+  try {
+    const text = readFileSync(NATIVE_CARGO_TOML, "utf8");
+    const updated = text.replace(/(^version\s*=\s*")[^"]+(")/m, `$1${next}$2`);
+    if (updated !== text) {
+      writeFileSync(NATIVE_CARGO_TOML, updated);
+    }
+  } catch {
+    // Optional if native crate is absent.
+  }
+}
+
 const arg = process.argv[2];
 if (!arg) {
   console.error("Usage: bun run scripts/bump-version.ts <patch|minor|major|x.y.z>");
@@ -53,7 +66,9 @@ const next = ["patch", "minor", "major"].includes(arg)
   : (parseSemver(arg), arg);
 
 updatePackageJson(next);
+updateNativeCargoToml(next);
 
 console.log(`Bumped version: ${current} -> ${next}`);
 console.log("Updated:");
 console.log("  package.json");
+console.log("  packages/native/Cargo.toml");

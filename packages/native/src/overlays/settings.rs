@@ -47,13 +47,6 @@ pub(crate) struct SettingsState {
 
 /// The General toggles: (pref key, default, title, hint).
 pub(crate) const TOGGLES: &[(&str, bool, &str, &str)] = &[
-    ("autoGroupSessions", false, "Auto-group new sessions", "Bucket new sessions into a tab group named after the project folder."),
-    (
-        "groupSessionsByWorktree",
-        true,
-        "Auto-group new sessions by branch",
-        "When a new session opens in a worktree that already holds another one, both move into a subgroup of the project named after the branch. It's an ordinary group from then on — rename it, move it, or drag sessions out and they stay out. Sessions in the repo itself stay directly in the project group.",
-    ),
     (
         "autoFocusBrowserOnAction",
         true,

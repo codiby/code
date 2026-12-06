@@ -37,6 +37,7 @@ A second line of the same paragraph, with a bare URL https://github.com/anthropi
 |:-----|:------:|------:|
 | `a`  | middle | 1.0   |
 | longer cell text | b | 22.50 |
+| **Long wrapping column** | A much longer explanation with `inline.code[]` and multiple sentences that must wrap cleanly inside this column without bleeding into the next one. | Another detailed proposal referencing `quote.version` and `quote.replaces` across several wrapped lines. |
 
 ---
 

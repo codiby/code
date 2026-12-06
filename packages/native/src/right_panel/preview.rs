@@ -3,6 +3,7 @@
 //! editor in read-only mode with syntect highlighting.
 
 use gpui_kit::component::input::{Editor, EditorState};
+use gpui_kit::component::text::TextView;
 use gpui_kit::*;
 
 use crate::app::CodibyApp;
@@ -15,6 +16,7 @@ pub(crate) struct Preview {
     pub content: Option<String>,
     pub error: Option<String>,
     pub editor: Option<Entity<EditorState>>,
+    pub markdown_preview: bool,
 }
 
 /// Extensions the web opens in its image tab instead of the editor.
@@ -54,11 +56,12 @@ impl CodibyApp {
                 content: None,
                 error: Some("Image preview is not available in the native app yet.".into()),
                 editor: None,
+                markdown_preview: false,
             });
             cx.notify();
             return;
         }
-        self.right.preview = Some(Preview { path: path.clone(), content: None, error: None, editor: None });
+        self.right.preview = Some(Preview { path: path.clone(), content: None, error: None, editor: None, markdown_preview: false });
         #[derive(serde::Deserialize)]
         struct FileContent {
             content: String,
@@ -108,8 +111,8 @@ impl CodibyApp {
                     .child("×"),
             )
             .child(div().absolute().left(px(10.)).right(px(10.)).bottom_0().h(px(2.)).rounded_full().bg(theme::zinc_100()));
-        let body = match (&p.editor, &p.error) {
-            (_, Some(err)) => div()
+        let body = match (&p.editor, &p.error, p.markdown_preview) {
+            (_, Some(err), _) => div()
                 .size_full()
                 .flex()
                 .items_center()
@@ -118,14 +121,29 @@ impl CodibyApp {
                 .text_color(theme::zinc_500())
                 .child(err.clone())
                 .into_any_element(),
-            (Some(ed), None) => div()
+            (_, None, true) => {
+                let prose = p.content.clone().unwrap_or_default();
+                div()
+                    .id("preview-md-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p(px(20.))
+                    .bg(theme::surface())
+                    .child(
+                        TextView::markdown(ElementId::Name(format!("preview-md-{}", p.path).into()), prose)
+                            .style(crate::chat::markdown_style())
+                            .selectable(true),
+                    )
+                    .into_any_element()
+            }
+            (Some(ed), None, false) => div()
                 .size_full()
                 .bg(theme::rgb(0x1e1e1e))
                 .font_family(theme::FONT_MONO)
                 .text_size(px(13.))
                 .child(Editor::new(ed).readonly(true).bordered(false).h_full())
                 .into_any_element(),
-            (None, None) => div()
+            (None, None, false) => div()
                 .size_full()
                 .bg(theme::rgb(0x1e1e1e))
                 .flex()

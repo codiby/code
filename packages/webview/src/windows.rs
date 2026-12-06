@@ -409,6 +409,16 @@ impl WebView {
         Ok(())
     }
 
+    pub fn load_html(&self, html: &str) -> Result<()> {
+        let html = HSTRING::from(html);
+        self.shared.run(move |core| {
+            if let Ok(core) = core {
+                let _ = unsafe { core.webview.NavigateToString(&html) };
+            }
+        });
+        Ok(())
+    }
+
     pub fn url(&self) -> Option<String> {
         let core = self.shared.core()?;
         get_string(|p| unsafe { core.webview.Source(p) }).filter(|s| !s.is_empty())

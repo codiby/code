@@ -16,14 +16,20 @@ use serde_json::{Value, json};
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message, WebSocket};
 
-/// Port the bridge listens on. The desktop app writes it to
-/// `~/.codiby/server.port`; 3111 is the default.
+/// Port the bridge listens on. Prefers the port resolved/spawned by `shell.rs`,
+/// falling back to `CODIBY_PORT`, `~/.codiby/server.port`, `~/.codiby/app-server.port`, or `3111`.
 pub fn server_port() -> u16 {
+    let resolved = crate::shell::resolved_port();
+    if resolved > 0 {
+        return resolved;
+    }
     std::env::var("CODIBY_PORT")
         .ok()
         .or_else(|| {
             let home = std::env::var("HOME").ok()?;
-            std::fs::read_to_string(format!("{home}/.codiby/server.port")).ok()
+            std::fs::read_to_string(format!("{home}/.codiby/server.port"))
+                .ok()
+                .or_else(|| std::fs::read_to_string(format!("{home}/.codiby/app-server.port")).ok())
         })
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(3111)
@@ -33,6 +39,25 @@ pub fn server_port() -> u16 {
 pub struct ModelChoice {
     pub id: String,
     pub label: String,
+    #[serde(default, rename = "isDefault")]
+    pub is_default: bool,
+    #[serde(default)]
+    pub efforts: Vec<String>,
+    #[serde(default, rename = "providerName")]
+    pub provider_name: Option<String>,
+}
+
+impl ModelChoice {
+    /// Display label in the model selector: OpenCode models carry their
+    /// `providerName` prefix (`Provider / Model`) when present.
+    pub fn display_label(&self, provider: &str) -> String {
+        if provider == "opencode" {
+            if let Some(pn) = self.provider_name.as_deref().filter(|s| !s.is_empty()) {
+                return format!("{pn} / {}", self.label);
+            }
+        }
+        self.label.clone()
+    }
 }
 
 fn url(port: u16, path: &str) -> String {
@@ -42,6 +67,14 @@ fn url(port: u16, path: &str) -> String {
 /// `GET <path>` → JSON. Blocking: call from a background executor.
 pub fn get_json(port: u16, path: &str) -> anyhow::Result<Value> {
     Ok(ureq::get(url(port, path)).call()?.body_mut().read_json()?)
+}
+
+/// `GET <path>` → UTF-8 text (e.g. raw mockup HTML). Blocking.
+pub fn get_text(port: u16, path: &str) -> anyhow::Result<String> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    Ok(ureq::get(url(port, path)).call()?.body_mut().read_to_string()?)
 }
 
 /// `<method> <path>` with a JSON body → JSON (or `null` for an empty body).
@@ -99,6 +132,24 @@ pub fn create_session(port: u16, body: &Value) -> Result<Value, String> {
         return Err(format!("Failed to create session: {status}"));
     }
     Ok(v)
+}
+
+/// `POST /sessions/:id/provider` (`switchProvider`): switches a live session's
+/// provider in place, returning the updated session payload. Blocking.
+pub fn switch_session_provider(port: u16, session_id: &str, provider: &str) -> Result<Value, String> {
+    if port == 0 {
+        return Err("That host is unreachable — its tunnel could not be opened".into());
+    }
+    let mut res = lenient_agent(Some(Duration::from_secs(60)))
+        .post(url(port, &format!("/sessions/{session_id}/provider")))
+        .send_json(&serde_json::json!({ "provider": provider }))
+        .map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(refusal(status, &text));
+    }
+    serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
 /// `POST /worktree` (`createWorktree`): follows the server's event stream,
@@ -200,6 +251,9 @@ pub struct ChatMessage {
     pub role: String,
     #[serde(default)]
     pub content: Value,
+    /// Monotonic per-session sequence number used for older-history pagination.
+    #[serde(default)]
+    pub seq: Option<u64>,
     #[serde(default)]
     pub timestamp: f64,
     #[serde(default, rename = "toolName")]
@@ -295,12 +349,15 @@ pub enum Event {
     SessionState {
         session_id: String,
         messages: Vec<ChatMessage>,
+        total_messages: usize,
         partial_text: String,
         partial_thinking: String,
         streaming: bool,
         perm_request: Option<Value>,
         interrupted: bool,
         queued: Vec<QueuedMessage>,
+        draft_input: Option<String>,
+        slash_commands: Vec<String>,
     },
     Message { session_id: String, message: ChatMessage },
     PartialText { session_id: String, text: String },
@@ -385,6 +442,98 @@ impl Client {
     pub fn interrupt(&self, session_id: &str) {
         self.send(json!({"type": "interrupt", "sessionId": session_id}));
     }
+
+    pub fn update_ui_state(&self, session_id: &str, state: Value) {
+        self.send(json!({"type": "update_ui_state", "sessionId": session_id, "state": state}));
+    }
+}
+
+/// `POST /sessions/<id>/restart`: restarts the session's provider process
+/// while keeping its chat history. Blocking.
+pub fn restart_session(port: u16, session_id: &str) -> Result<Value, String> {
+    if port == 0 {
+        return Err("Host unreachable".into());
+    }
+    let mut res = lenient_agent(Some(Duration::from_secs(30)))
+        .post(url(port, &format!("/sessions/{session_id}/restart")))
+        .send_empty()
+        .map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(refusal(status, &text));
+    }
+    Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::Null) })
+}
+
+/// `POST /snippet`: stores a large pasted text block as a session snippet file
+/// and returns `(abs_path, filename)`. Blocking.
+pub fn save_snippet(port: u16, session_id: &str, content: &str, ext: Option<&str>) -> anyhow::Result<(String, String)> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let mut body = json!({ "sessionId": session_id, "content": content });
+    if let Some(e) = ext.filter(|s| !s.is_empty()) {
+        body["ext"] = json!(e);
+    }
+    let v = send_json(port, "POST", "/snippet", &body)?;
+    let path = v.get("path").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("missing snippet path"))?.to_owned();
+    let name = v.get("name").and_then(Value::as_str).unwrap_or("snippet.txt").to_owned();
+    Ok((path, name))
+}
+
+/// `POST /sessions/<id>/resources`: uploads raw bytes for a non-image file
+/// attachment on a remote session and returns `(abs_path, filename)`. Blocking.
+pub fn upload_session_file(port: u16, session_id: &str, name: &str, bytes: &[u8]) -> anyhow::Result<(String, String)> {
+    use base64::Engine as _;
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let data = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let body = json!({ "name": name, "kind": "file", "data": data });
+    let mut res = lenient_agent(Some(Duration::from_secs(60)))
+        .post(url(port, &format!("/sessions/{session_id}/resources")))
+        .send_json(&body)?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string()?;
+    if !(200..300).contains(&status) {
+        anyhow::bail!("{}", refusal(status, &text));
+    }
+    let v: Value = serde_json::from_str(&text)?;
+    let path = v
+        .get("path")
+        .or_else(|| v.pointer("/resource/path"))
+        .and_then(Value::as_str)
+        .ok_or_else(|| anyhow::anyhow!("missing uploaded file path"))?
+        .to_owned();
+    let out_name = v
+        .get("name")
+        .or_else(|| v.pointer("/resource/name"))
+        .and_then(Value::as_str)
+        .unwrap_or(name)
+        .to_owned();
+    Ok((path, out_name))
+}
+
+/// `GET /sessions/<id>/messages?before_seq=<n>&limit=<k>` → `(messages, has_more)`.
+/// Blocking: call from a background executor.
+pub fn fetch_older_messages(port: u16, session_id: &str, before_seq: u64, limit: usize) -> anyhow::Result<(Vec<ChatMessage>, bool)> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let path = format!("/sessions/{session_id}/messages?before_seq={before_seq}&limit={limit}");
+    let mut res = lenient_agent(Some(Duration::from_secs(30))).get(url(port, &path)).call()?;
+    if !res.status().is_success() {
+        anyhow::bail!("HTTP {}", res.status().as_u16());
+    }
+    // Tool-heavy sessions can easily exceed ureq's 10 MB default body cap.
+    let v: Value = res.body_mut().with_config().limit(128 * 1024 * 1024).read_json()?;
+    let messages: Vec<ChatMessage> = v
+        .get("messages")
+        .and_then(|m| serde_json::from_value(m.clone()).ok())
+        .unwrap_or_default();
+    let has_more = v.get("hasMore").and_then(Value::as_bool).unwrap_or(false);
+    Ok((messages, has_more))
 }
 
 /// Starts the socket thread. It reconnects with the same backoff as
@@ -436,8 +585,11 @@ fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel
                     };
                     let _ = write(&mut ws, &frame);
                 }
-                if pump(&mut ws, &out_rx, &ev_tx, &mut subscribed).is_err() && ev_tx.is_closed() {
-                    return;
+                if let Err(err) = pump(&mut ws, &out_rx, &ev_tx, &mut subscribed) {
+                    if ev_tx.is_closed() {
+                        return;
+                    }
+                    eprintln!("codiby: ws pump on {p} ended: {err}");
                 }
                 let _ = ev_tx.send_blocking(Event::Disconnected);
             }
@@ -459,7 +611,10 @@ fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel
 fn open(port: u16) -> anyhow::Result<WebSocket<MaybeTlsStream<TcpStream>>> {
     let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_nodelay(true)?;
-    let (ws, _) = tungstenite::client(format!("ws://localhost:{port}/ws"), MaybeTlsStream::Plain(stream))
+    let mut cfg = tungstenite::protocol::WebSocketConfig::default();
+    cfg.max_message_size = None;
+    cfg.max_frame_size = None;
+    let (ws, _) = tungstenite::client::client_with_config(format!("ws://localhost:{port}/ws"), MaybeTlsStream::Plain(stream), Some(cfg))
         .map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
     if let MaybeTlsStream::Plain(s) = ws.get_ref() {
         s.set_read_timeout(Some(Duration::from_millis(30)))?;
@@ -538,18 +693,41 @@ fn parse(text: &str) -> Option<Event> {
         }
         "session_state" => {
             let st = v.get("state")?;
+            let messages: Vec<ChatMessage> = st
+                .get("messages")
+                .and_then(|m| serde_json::from_value(m.clone()).ok())
+                .unwrap_or_default();
+            let total_messages = st
+                .get("totalMessages")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(messages.len());
+            let draft_input = st.get("input").and_then(Value::as_str).map(str::to_owned);
+            let slash_commands = st
+                .pointer("/initInfo/slashCommands")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|item| {
+                            item.as_str()
+                                .or_else(|| item.get("name").and_then(Value::as_str))
+                                .map(str::to_owned)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             Event::SessionState {
                 session_id: sid(),
-                messages: st
-                    .get("messages")
-                    .and_then(|m| serde_json::from_value(m.clone()).ok())
-                    .unwrap_or_default(),
+                messages,
+                total_messages,
                 partial_text: st.get("partialText").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 partial_thinking: st.get("partialThinking").and_then(Value::as_str).unwrap_or_default().to_owned(),
                 streaming: st.get("isStreaming").and_then(Value::as_bool).unwrap_or(false),
                 perm_request: st.get("permRequest").filter(|p| !p.is_null()).cloned(),
                 interrupted: st.get("wasInterrupted").and_then(Value::as_bool).unwrap_or(false),
                 queued: queue_of(st.get("queuedMessages")),
+                draft_input,
+                slash_commands,
             }
         }
         "message" => Event::Message {
