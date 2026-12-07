@@ -172,6 +172,7 @@ impl CodibyApp {
                 }
                 self.browsers.active.insert(sid.clone(), name);
                 self.browsers.open_panels.insert(sid);
+                self.reveal_panel(cx);
                 self.ensure_browser_tick(cx);
                 true
             }
@@ -266,6 +267,7 @@ impl CodibyApp {
         }
         self.browsers.active.insert(session_id.to_owned(), tab_key);
         self.browsers.open_panels.insert(session_id.to_owned());
+        self.reveal_panel(cx);
         if self.active.as_deref() == Some(session_id) {
             // Reveal the mockup panel if a file preview was covering the side pane.
             self.right.preview = None;

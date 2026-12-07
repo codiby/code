@@ -155,6 +155,8 @@ pub(crate) struct Spotlight {
 #[derive(Default)]
 pub(crate) struct Dock {
     pub mode: PanelMode,
+    /// Last non-hidden arrangement, restored when unhiding the panel via ⌘J or opening a tool.
+    last_visible_mode: PanelMode,
     loaded: bool,
     /// procIds that live in the card under the chat.
     pub bottom_terms: HashSet<String>,
@@ -254,6 +256,9 @@ impl CodibyApp {
         if !self.dock.loaded {
             self.dock.loaded = true;
             self.dock.mode = self.layout.stored(K_MODE).map(|k| PanelMode::from_key(&k)).unwrap_or_default();
+            if self.dock.mode != PanelMode::Hidden {
+                self.dock.last_visible_mode = self.dock.mode;
+            }
             self.dock.recents = self
                 .layout
                 .stored(K_RECENTS)
@@ -283,10 +288,73 @@ impl CodibyApp {
     }
 
     pub(crate) fn set_panel_mode(&mut self, mode: PanelMode, cx: &mut Context<Self>) {
+        if mode != PanelMode::Hidden {
+            self.dock.last_visible_mode = mode;
+        }
         self.dock.mode = mode;
         self.dock.menu_open = false;
         self.layout.store(K_MODE, mode.key());
         cx.notify();
+    }
+
+    /// Restores the panel from `PanelMode::Hidden` back to its last visible arrangement.
+    pub(crate) fn reveal_panel(&mut self, cx: &mut Context<Self>) {
+        if self.dock.mode == PanelMode::Hidden {
+            let target = match self.dock.last_visible_mode {
+                PanelMode::Hidden => PanelMode::Right,
+                other => other,
+            };
+            self.set_panel_mode(target, cx);
+        }
+    }
+
+    /// True when the active session currently has a docked browser/mockup in the panel slot.
+    fn has_panel_browser(&self, sid: &str) -> bool {
+        #[cfg(target_os = "macos")]
+        {
+            self.session_has_docked_browser(sid) && self.browser_slot_active(sid, Slot::Panel).is_some()
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = sid;
+            false
+        }
+    }
+
+    /// True when the panel column has at least one card to display for `sid`.
+    pub(crate) fn has_panel_cards(&self, sid: &str) -> bool {
+        self.right.preview.is_some()
+            || self.has_panel_browser(sid)
+            || (self.terminals.open.contains(sid) && !self.slot_terms(sid, Slot::Panel).is_empty())
+    }
+
+    /// Hides the panel from the arrangement menu using the same toggle semantics as `⌘J`:
+    /// if only terminals are in the panel, toggles terminals closed without getting stuck in
+    /// `PanelMode::Hidden`; if a browser/mockup/preview is also in the panel, hides the panel
+    /// while letting `⌘J` restore it cleanly.
+    pub(crate) fn hide_panel_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dock.menu_open = false;
+        let only_terminal = self.active.as_deref().is_some_and(|sid| {
+            self.right.preview.is_none()
+                && !self.has_panel_browser(sid)
+                && self.terminals.open.contains(sid)
+        });
+        if only_terminal {
+            self.toggle_terminals(window, cx);
+        } else {
+            self.set_panel_mode(PanelMode::Hidden, cx);
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+        }
+    }
+
+    /// Formatted shortcut label for `"toggle-terminals"` (default `⌘J`).
+    fn hide_shortcut_label(&self) -> Option<String> {
+        let chord = match self.overlays.settings.keybindings.as_ref().and_then(|m| m.get("toggle-terminals")) {
+            Some(Some(c)) => Some(c.as_str()),
+            Some(None) => None,
+            None => Some("mod+j"),
+        };
+        chord.map(crate::overlays::settings::chord_label)
     }
 
     // ── Terminal slots ─────────────────────────────────────────────────────
@@ -338,9 +406,7 @@ impl CodibyApp {
             }
             Slot::Panel => {
                 self.dock.bottom_terms.remove(pid);
-                if self.dock.mode == PanelMode::Hidden {
-                    self.set_panel_mode(PanelMode::Right, cx);
-                }
+                self.reveal_panel(cx);
             }
         }
         self.activate_term(sid, pid, to, cx);
@@ -397,9 +463,7 @@ impl CodibyApp {
             }
             Slot::Panel => {
                 self.dock.browser_below.remove(&key);
-                if self.dock.mode == PanelMode::Hidden {
-                    self.set_panel_mode(PanelMode::Right, cx);
-                }
+                self.reveal_panel(cx);
             }
         }
         self.activate_browser_tab(sid, name, to, cx);
@@ -654,18 +718,14 @@ impl CodibyApp {
                         if d.sid == sid_t {
                             this.terminals.open.insert(d.sid.clone());
                             this.move_term(&d.sid, &d.pid, Slot::Panel, None, cx);
-                            if this.dock.mode == PanelMode::Hidden {
-                                this.set_panel_mode(PanelMode::Right, cx);
-                            }
+                            this.reveal_panel(cx);
                         }
                     }))
                     .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
                         if d.sid == sid_b {
                             #[cfg(target_os = "macos")]
                             this.move_browser_tab(&d.sid, &d.name, Slot::Panel, None, cx);
-                            if this.dock.mode == PanelMode::Hidden {
-                                this.set_panel_mode(PanelMode::Right, cx);
-                            }
+                            this.reveal_panel(cx);
                         }
                     }))
                     .into_any_element(),
@@ -723,6 +783,25 @@ impl CodibyApp {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_panel_mode(mode, cx)))
         };
         let m = self.dock.mode;
+        let hide_shortcut = self.hide_shortcut_label();
+        let hide_item = div()
+            .id("dock-mode-hidden")
+            .h(px(30.))
+            .px(px(8.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .text_size(px(12.5))
+            .text_color(if m == PanelMode::Hidden { theme::ink() } else { theme::ink_2() })
+            .cursor_pointer()
+            .hover(|s| s.bg(theme::card_surface_2()))
+            .child(icon(IconName::EyeOff, 14., if m == PanelMode::Hidden { theme::amber() } else { theme::ink_muted() }))
+            .child(div().flex_1().child("Hide"))
+            .when_some(hide_shortcut, |d, sc| {
+                d.child(ui::kbd(sc).text_size(px(10.5)).h(px(18.)).px(px(5.)).font_family(theme::FONT_MONO))
+            })
+            .on_click(cx.listener(|this, _, window, cx| this.hide_panel_action(window, cx)));
         Some(
             div()
                 .id("dock-layout-menu")
@@ -747,7 +826,7 @@ impl CodibyApp {
                 .child(item("dock-mode-right", IconName::PanelRight, "Right", PanelMode::Right, m == PanelMode::Right))
                 .child(item("dock-mode-below", IconName::PanelBottom, "Below", PanelMode::Below, m == PanelMode::Below))
                 .child(item("dock-mode-max", IconName::Maximize2, "Maximize", PanelMode::Max, m == PanelMode::Max))
-                .child(item("dock-mode-hidden", IconName::EyeOff, "Hide", PanelMode::Hidden, m == PanelMode::Hidden))
+                .child(hide_item)
                 .into_any_element(),
         )
     }
@@ -867,7 +946,7 @@ impl CodibyApp {
                     })
                     .on_click(cx.listener(|this, _, window, cx| {
                         if this.dock.mode == PanelMode::Hidden {
-                            this.set_panel_mode(PanelMode::Right, cx);
+                            this.reveal_panel(cx);
                             if let Some(sid) = this.active.clone() {
                                 if this.terminals.open.contains(&sid) {
                                     return;
@@ -1010,9 +1089,7 @@ impl CodibyApp {
         self.close_spotlight(window, cx);
         let Some(s) = self.active_session() else { return };
         let (sid, cwd) = (s.id.clone(), if s.cwd.is_empty() { "/".to_owned() } else { s.cwd.clone() });
-        if self.dock.mode == PanelMode::Hidden {
-            self.set_panel_mode(PanelMode::Right, cx);
-        }
+        self.reveal_panel(cx);
         match choice {
             Choice::Terminal => {
                 self.create_terminal(sid, json!({"cwd": cwd}), cx);

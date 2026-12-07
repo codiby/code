@@ -46,6 +46,7 @@ impl Preview {
 
 impl CodibyApp {
     pub(crate) fn open_file(&mut self, path: String, cx: &mut Context<Self>) {
+        self.reveal_panel(cx);
         if self.right.preview.as_ref().is_some_and(|p| p.path == path) {
             return;
         }

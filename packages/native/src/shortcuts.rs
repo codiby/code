@@ -603,6 +603,16 @@ impl CodibyApp {
     /// and focuses it, or hides it and goes back to the composer.
     pub(crate) fn toggle_terminals(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(sid) = self.active.clone() else { return };
+        if self.dock.mode == crate::dock::PanelMode::Hidden {
+            self.reveal_panel(cx);
+            if self.has_panel_cards(&sid) {
+                if self.terminals.open.contains(&sid) {
+                    self.focus_terminal(window, cx);
+                }
+                cx.notify();
+                return;
+            }
+        }
         if self.terminals.open.remove(&sid) {
             self.composer.update(cx, |s, cx| s.focus(window, cx));
         } else {
