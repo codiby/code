@@ -14,9 +14,7 @@ use super::{Drawer, Resource, Task};
 
 const VIOLET_300: u32 = 0xc4b4ff;
 const VIOLET_400: u32 = 0xa684ff;
-const VIOLET_500: u32 = 0x8e51ff;
 const CYAN_300: u32 = 0x53eafd;
-const CYAN_500: u32 = 0x00b8db;
 const SKY_300: u32 = 0x74d4ff;
 const AMBER_300: u32 = 0xffd230;
 const TEAL_300: u32 = 0x46edd5;
@@ -144,54 +142,36 @@ fn filter_btn(id: SharedString, label: &str, count: usize, active: bool) -> Stat
 }
 
 impl CodibyApp {
-    /// The two chips at the right of the chat header.
+    /// Resources and Agents at the right of the chat header.
     pub(crate) fn render_header_chips(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let drawer = self.right.drawer;
-        let chip = |id: &'static str, glyph: IconName, tint: u32, label: &'static str, open: bool, ring: u32| {
-            div()
-                .id(id)
-                .h(px(22.))
-                .pl(px(6.))
-                .pr(px(8.))
-                .rounded(px(6.))
-                .border_1()
-                .flex()
-                .items_center()
-                .gap(px(6.))
-                .text_size(px(11.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .map(|d| {
-                    if open {
-                        d.bg(theme::surface_lighter()).border_color(rgb(ring)).text_color(theme::zinc_100())
-                    } else {
-                        d.border_color(transparent_black()).text_color(theme::zinc_400()).hover(|s| s.bg(theme::surface_light()))
-                    }
-                })
-                .cursor_pointer()
-                .child(icon(glyph, 13., rgb(tint)))
-                .child(label)
-        };
         let res_count = self.right.resources.len();
         let (running, done) = split_tasks(self.right.session.as_ref().and_then(|s| self.right.tasks.get(s)));
+        let res_open = drawer == Some(Drawer::Resources);
+        let agents_open = drawer == Some(Drawer::Agents);
+        let count = |n: usize, active: bool| {
+            div()
+                .min_w(px(16.))
+                .h(px(16.))
+                .px(px(4.))
+                .rounded_full()
+                .bg(if active { theme::alpha(theme::amber(), 0.18) } else { theme::card_surface_2() })
+                .flex()
+                .items_center()
+                .justify_center()
+                .font_family(theme::FONT_MONO)
+                .text_size(px(10.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(if active { theme::amber_hi() } else { theme::ink_2() })
+                .child(n.to_string())
+        };
         div()
             .flex()
             .items_center()
-            .gap(px(2.))
+            .gap(px(6.))
             .child(
-                chip("chip-resources", IconName::LayoutGrid, VIOLET_300, "Resources", drawer == Some(Drawer::Resources), VIOLET_500)
-                    .when(res_count > 0, |d| {
-                        d.child(
-                            div()
-                                .px(px(6.))
-                                .py(px(1.))
-                                .rounded_full()
-                                .bg(theme::rgba(0x8e51ff2e))
-                                .text_size(px(9.5))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(VIOLET_300))
-                                .child(res_count.to_string()),
-                        )
-                    })
+                crate::ui::header_button("chip-resources", IconName::LayoutGrid, "Resources", res_open)
+                    .when(res_count > 0, |d| d.child(count(res_count, res_open)))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.right.drawer = if this.right.drawer == Some(Drawer::Resources) { None } else { Some(Drawer::Resources) };
                         if this.right.drawer.is_some() {
@@ -208,7 +188,7 @@ impl CodibyApp {
                     })),
             )
             .child(
-                chip("chip-agents", IconName::Bot, CYAN_300, "Agents", drawer == Some(Drawer::Agents), CYAN_500)
+                crate::ui::header_button("chip-agents", IconName::Bot, "Agents", agents_open)
                     .map(|d| {
                         if !running.is_empty() {
                             d.child(
@@ -216,28 +196,15 @@ impl CodibyApp {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.))
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded_full()
-                                    .bg(theme::rgba(0x00b8db29))
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(CYAN_300))
-                                    .child(div().size(px(5.)).rounded_full().bg(rgb(CYAN_300)))
+                                    .font_family(theme::FONT_MONO)
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme::card_green())
+                                    .child(div().size(px(6.)).rounded_full().bg(theme::card_green()))
                                     .child(running.len().to_string()),
                             )
                         } else if !done.is_empty() {
-                            d.child(
-                                div()
-                                    .px(px(6.))
-                                    .py(px(1.))
-                                    .rounded_full()
-                                    .bg(hsla(0., 0., 1., 0.08))
-                                    .text_size(px(9.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(theme::zinc_400())
-                                    .child(done.len().to_string()),
-                            )
+                            d.child(count(done.len(), agents_open))
                         } else {
                             d
                         }

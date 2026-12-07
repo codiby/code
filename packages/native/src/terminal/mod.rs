@@ -105,11 +105,17 @@ pub(crate) struct Terminals {
 /// The pane's look: the web's `DARK_TERM_THEME`, Geist Mono, and the app's
 /// tokens around it.
 pub(crate) fn terminal_theme() -> TerminalTheme {
+    let mut palette = codiby_terminal::Palette::default();
+    if !theme::is_light() {
+        // The terminal card's own fill, so the grid and its card read as one.
+        palette.background = 0x0b0b0d;
+    }
     TerminalTheme {
+        palette,
         font_family: theme::FONT_MONO.into(),
         font_size: 12.,
         line_height: 14.4,
-        padding: 8.,
+        padding: 10.,
         bold_weight: FontWeight::MEDIUM,
         chrome: Chrome {
             surface: theme::surface().into(),
@@ -165,8 +171,15 @@ impl CodibyApp {
                 if !list.iter().any(|t| t.proc_id == id) {
                     list.push(info);
                 }
-                // A new terminal (the user's or an agent's) surfaces right away.
-                self.show_terminal(&sid, &id, cx);
+                // A new terminal (the user's or an agent's) surfaces right away,
+                // in the card under the chat when its `+` made it.
+                if self.dock.spawn_below.remove(&sid) {
+                    self.dock.bottom_terms.insert(id.clone());
+                    self.dock.bottom_active.insert(sid.clone(), id.clone());
+                    self.ensure_live(&sid, &id, cx);
+                } else {
+                    self.show_terminal(&sid, &id, cx);
+                }
             }
             "terminal_removed" => {
                 if let Some(d) = self.terminals.detached.remove(&pid) {
@@ -242,7 +255,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    fn ensure_live(&mut self, session_id: &str, proc_id: &str, cx: &mut Context<Self>) {
+    pub(crate) fn ensure_live(&mut self, session_id: &str, proc_id: &str, cx: &mut Context<Self>) {
         if self.terminals.live.contains_key(proc_id) {
             return;
         }

@@ -10,6 +10,7 @@ mod browser_window;
 mod chat;
 mod chat_state;
 mod direct;
+mod dock;
 mod images;
 #[cfg(feature = "snapshot")]
 mod thread_fixture;
@@ -355,6 +356,11 @@ mod snapshot {
             if let Some(nav) = nav {
                 let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav(&nav, cx)));
                 cx.background_executor().timer(Duration::from_millis(2500)).await;
+            }
+            // `CODIBY_SNAPSHOT_DOCK="tool=explorer|search|changes;mode=right|below|max|hidden;below;menu;spotlight[=<query>]"`.
+            if let Ok(spec) = std::env::var("CODIBY_SNAPSHOT_DOCK") {
+                let _ = cx.update_window(window, |_, window, cx| view.update(cx, |v, cx| v.snapshot_dock(&spec, window, cx)));
+                cx.background_executor().timer(Duration::from_millis(800)).await;
             }
             crate::layout::snapshot::run(view.clone(), window, cx).await;
             crate::terminal::snapshot::after_drag(view.clone(), window, cx).await;

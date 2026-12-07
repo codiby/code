@@ -11,12 +11,15 @@ use crate::layout::Handle;
 use crate::theme;
 use crate::ui::icon;
 
-use super::{Card, FileEntry};
+use super::FileEntry;
 
 // Explorer palette (`FileExplorer.tsx`).
 pub(crate) const MODIFIED: u32 = 0xd6a85f;
 pub(crate) const GREEN_STATUS: u32 = 0x5cc98c;
+// Notes and Tools & MCP are off the side rail (Explorer / Search / Changes only).
+#[allow(dead_code)]
 pub(crate) const MCP_COLOR: u32 = 0x2dd4bf;
+#[allow(dead_code)]
 pub(crate) const NOTES_COLOR: u32 = 0xa78bfa;
 pub(crate) const FILES_COLOR: u32 = 0x5aa6f0;
 pub(crate) const HEADER_DIM: u32 = 0x4f525a;
@@ -99,200 +102,9 @@ pub(crate) fn card_header(
 }
 
 impl CodibyApp {
-    /// Chat (+ preview split) and the right panel, inside the workspace card.
-    /// `side` is the browser preview, shown beside the chat when no file is open.
-    /// `bottom_sheet` is the Terminal bottom sheet (if open), overlaid at the
-    /// bottom of the active chat pane alongside Resources/Agents drawers.
-    pub(crate) fn render_session_area(
-        &self,
-        id: &str,
-        side: Option<AnyElement>,
-        bottom_sheet: Option<AnyElement>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let chat = match self.active_split_group() {
-            Some(group) => {
-                let sheet = self.render_drawer(true, cx).or(bottom_sheet);
-                self.render_split_chats(&group, sheet, window, cx).into_any_element()
-            }
-            None => self.render_chat(id, window, cx).into_any_element(),
-        };
-        // An open file takes the side over the browser / terminals, as the
-        // editor tab does in the web's main panel.
-        let side = match &self.right.preview {
-            Some(p) => Some(self.render_preview(p, cx).into_any_element()),
-            None => side,
-        };
-        let main = match side {
-            Some(side) => div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .child(self.measure(Handle::Split))
-                .child(div().w(relative(self.layout.chat_share(id))).flex_none().min_w_0().h_full().overflow_hidden().child(chat))
-                .child(self.split_handle(cx))
-                .child(div().flex_1().min_w_0().h_full().child(side))
-                .into_any_element(),
-            None => div().flex_1().min_w_0().h_full().child(chat).into_any_element(),
-        };
-        div()
-            .size_full()
-            .flex()
-            .child(main)
-            .when(!self.right.collapsed, |d| d.child(self.render_right_panel(cx)))
-    }
-
     pub(crate) fn toggle_right_panel(&mut self, cx: &mut Context<Self>) {
         self.right.collapsed = !self.right.collapsed;
         cx.notify();
-    }
-
-    fn render_right_panel(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let body = if self.right.search_active {
-            self.render_search_card(cx).into_any_element()
-        } else {
-            match self.right.tab {
-                Card::Files => self.render_files_card(cx).into_any_element(),
-                Card::Changes => self.render_changes_card(cx).into_any_element(),
-                Card::Notes => self.render_notes_card(cx).into_any_element(),
-                Card::ToolsMcp => self.render_mcp_card(cx).into_any_element(),
-            }
-        };
-        div()
-            .id("explorer-panel")
-            .relative()
-            .w(px(self.layout.panel_w))
-            .h_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .border_l_1()
-            .border_color(theme::border())
-            .child(self.render_rail(cx))
-            .child(card_divider())
-            .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-            .child(self.panel_handle(cx))
-    }
-
-    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tab = |card: Card, title: &'static str, glyph: IconName, size: f32, color: u32, badge: usize| {
-            let active = !self.right.search_active && self.right.tab == card;
-            div()
-                .id(SharedString::from(format!("rail-{title}")))
-                .relative()
-                .h(px(28.))
-                .flex_none()
-                .rounded(px(8.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(6.))
-                .map(|d| {
-                    if active {
-                        d.bg(theme::explorer_tab_active_bg()).px(px(9.))
-                    } else {
-                        d.w(px(32.)).opacity(0.6).hover(|s| s.opacity(1.).bg(theme::rgb(0x191a1f)))
-                    }
-                })
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.right.search_active = false;
-                    this.right.tab = card;
-                    cx.notify();
-                }))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.))
-                        .child(icon(glyph, size, rgb(color)))
-                        .when(active, |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(11.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme::explorer_tab_active_fg())
-                                    .whitespace_nowrap()
-                                    .child(title),
-                            )
-                        }),
-                )
-                .when(badge > 0, |d| {
-                    d.child(
-                        div()
-                            .absolute()
-                            .top_0()
-                            .right(px(1.))
-                            .min_w(px(13.))
-                            .h(px(13.))
-                            .px(px(3.))
-                            .rounded(px(7.))
-                            .bg(rgb(color))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .font_family(theme::FONT_MONO)
-                            .text_size(px(8.5))
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(theme::rgb(0x0b0c0e))
-                            .child(badge.to_string()),
-                    )
-                })
-        };
-        let search_on = self.right.search_active;
-        let search = div()
-            .id("rail-search")
-            .h(px(28.))
-            .flex_none()
-            .rounded(px(8.))
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(6.))
-            .map(|d| {
-                if search_on {
-                    d.bg(theme::rgba(0x7c5cff24)).px(px(9.))
-                } else {
-                    d.w(px(32.)).hover(|s| s.bg(theme::rgb(0x191a1f)))
-                }
-            })
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, window, cx| {
-                this.right.search_active = !this.right.search_active;
-                if this.right.search_active {
-                    if let Some(i) = &this.right.search_input {
-                        i.update(cx, |s, cx| s.focus(window, cx));
-                    }
-                }
-                cx.notify();
-            }))
-            .child(icon(IconName::Search, 15., if search_on { theme::rgb(0xe6e7ea) } else { theme::rgb(0x6b6e76) }))
-            .when(search_on, |d| {
-                d.child(
-                    div()
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme::rgb(0xe6e7ea))
-                        .child("Search"),
-                )
-            });
-        div()
-            .h(px(38.))
-            .flex_none()
-            .p(px(5.))
-            .flex()
-            .items_center()
-            .gap(px(3.))
-            .child(tab(Card::Files, "Explorer", IconName::FolderTree, 15., FILES_COLOR, 0))
-            .child(search)
-            .child(div().w(px(1.)).h(px(16.)).mx(px(3.)).flex_none().bg(rgb(LINE)))
-            .child(tab(Card::Notes, "Session notes", IconName::StickyNote, 15., NOTES_COLOR, 0))
-            .child(tab(Card::Changes, "Changes", IconName::GitBranch, 16., MODIFIED, self.right.git.count()))
-            .child(tab(Card::ToolsMcp, "Tools & MCP", IconName::Plug, 15., MCP_COLOR, 0))
     }
 
     /// The visible rows: folders first then files (the server sorts), with
@@ -320,7 +132,7 @@ impl CodibyApp {
         out
     }
 
-    fn render_files_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(crate) fn render_files_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let open = self.right.files_open;
         let label = self
             .right

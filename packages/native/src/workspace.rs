@@ -15,29 +15,20 @@ impl CodibyApp {
     // ── Workspace ──────────────────────────────────────────────────────────
 
     pub(crate) fn render_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
+        // A session is a set of cards (chat, panel) on the window's backdrop;
+        // every other view is one card.
+        if let (Some(id), NavView::Sessions) = (self.active.clone(), self.nav) {
+            let header = self.render_canvas_header(cx);
+            let update_banner = self.render_update_banner(cx);
+            return div().flex_1().min_w_0().h_full().child(self.render_session_cards(&id, header, update_banner, window, cx));
+        }
         let content = match (&self.active, self.nav) {
             (_, NavView::Inbox) => self.render_inbox(window, cx).into_any_element(),
             (_, NavView::Overview) => self.render_overview(window, cx).into_any_element(),
             (_, NavView::Board) => self.render_board(window, cx).into_any_element(),
             (_, NavView::Automations) => self.render_automations(window, cx).into_any_element(),
             (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
-            (Some(id), NavView::Sessions) => {
-                let id = id.clone();
-                let in_split = self.active_split_group().is_some();
-                if !in_split && self.is_session_empty(&id) {
-                    self.ensure_stage_git(cx);
-                }
-                #[cfg(target_os = "macos")]
-                let browser = self.session_has_docked_browser(&id).then(|| self.render_browser_panel(&id, window, cx));
-                #[cfg(not(target_os = "macos"))]
-                let browser = None;
-                let (side, bottom_sheet) = if in_split {
-                    (browser, self.render_terminal_pane(&id, true, window, cx))
-                } else {
-                    (browser.or_else(|| self.render_terminal_pane(&id, false, window, cx)), None)
-                };
-                self.render_session_area(&id, side, bottom_sheet, window, cx).into_any_element()
-            }
+            (Some(_), NavView::Sessions) => unreachable!("rendered as cards above"),
             (None, NavView::Sessions) => match &self.right.preview {
                 Some(p) => self.render_preview(p, cx).into_any_element(),
                 None => self.render_new_session_stage(cx).into_any_element(),
@@ -54,7 +45,6 @@ impl CodibyApp {
         let pal = self.active_space_palette();
         let active_space = self.active_space_section();
         let session = self.active_session();
-        let branch = session.and_then(|s| self.git_branches.get(&s.cwd).cloned().flatten());
         let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "All Spaces".into());
         let title = match self.nav {
             NavView::Inbox => "Inbox".into(),
@@ -65,38 +55,11 @@ impl CodibyApp {
             NavView::Sessions => session.map(|s| s.name.clone()).unwrap_or_else(|| "New Session".into()),
         };
 
-        let term_open = self.active.as_deref().is_some_and(|sid| self.terminals.open.contains(sid));
-        #[cfg(target_os = "macos")]
-        let browser_open = self.active.as_deref().is_some_and(|sid| self.session_has_docked_browser(sid));
-        #[cfg(not(target_os = "macos"))]
-        let browser_open = false;
-        let split_open = term_open || browser_open;
-        let explorer_open = !self.right.collapsed && self.nav == NavView::Sessions && self.active.is_some();
-
-        let hdr_chip = |id: &'static str, glyph: IconName, label: &'static str, active: bool| {
-            div()
-                .id(id)
-                .h(px(26.))
-                .px(px(9.))
-                .rounded(px(7.))
-                .border_1()
-                .border_color(if active { pal.accent_border } else { theme::border() })
-                .bg(if active { pal.accent_soft } else { theme::surface_light() })
-                .hover(|s| s.bg(theme::surface_lighter()))
-                .cursor_pointer()
-                .flex()
-                .items_center()
-                .gap(px(5.))
-                .text_size(px(11.5))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(if active { pal.accent } else { theme::zinc_300() })
-                .child(icon(glyph, 13., if active { pal.accent } else { theme::zinc_400() }))
-                .child(label)
-        };
+        let in_session = self.nav == NavView::Sessions && self.active.is_some();
 
         div()
             .id("canvas-header")
-            .h(px(40.))
+            .h(px(crate::ui::CARD_BAR_H))
             .w_full()
             .flex_none()
             .px(px(12.))
@@ -177,14 +140,13 @@ impl CodibyApp {
                             )
                             .child(icon(IconName::ChevronsUpDown, 11., theme::zinc_500())),
                     )
-                    .child(div().text_size(px(12.)).text_color(theme::zinc_600()).child("/"))
                     .child(
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(12.5))
+                            .text_size(px(13.))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme::zinc_100())
+                            .text_color(theme::ink())
                             .child(title),
                     )
                     .when(self.nav == NavView::Sessions, |d| {
@@ -208,23 +170,6 @@ impl CodibyApp {
                                     .child(format!("{count} Split")),
                             )
                         })
-                    })
-                    .when_some(branch.filter(|_| self.nav == NavView::Sessions), |d, b| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .h(px(22.))
-                                .px(px(7.))
-                                .rounded(px(6.))
-                                .bg(theme::surface_light())
-                                .border_1()
-                                .border_color(theme::border())
-                                .flex()
-                                .items_center()
-                                .gap(px(4.))
-                                .child(icon(IconName::GitBranch, 11., pal.accent))
-                                .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_300()).child(b)),
-                        )
                     })
                     .when_some(session.filter(|s| self.nav == NavView::Sessions && s.permission_mode == "bypassPermissions"), |d, _| {
                         d.child(
@@ -260,37 +205,8 @@ impl CodibyApp {
                         }
                     })
                     .children(self.render_remote_status())
-                    .child(
-                        div()
-                            .size(px(6.5))
-                            .rounded_full()
-                            .bg(if self.connected { theme::dot_run() } else { theme::dot_err() }),
-                    )
-                    .when(self.layout.sidebar_collapsed, |d| {
-                        d.child(
-                            div()
-                                .id("canvas-theme-btn")
-                                .size(px(26.))
-                                .rounded(px(7.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(theme::surface_light()))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx)))
-                                .child(icon(if theme::is_light() { IconName::Moon } else { IconName::Sun }, 13.5, theme::zinc_400())),
-                        )
-                    })
-                    .when(self.nav == NavView::Sessions && self.active.is_some(), |d| {
-                        d.child(
-                            hdr_chip("canvas-split-btn", IconName::Terminal, "Terminal", split_open)
-                                .on_click(cx.listener(|this, _, window, cx| this.toggle_terminals(window, cx))),
-                        )
-                        .child(
-                            hdr_chip("canvas-explorer-btn", IconName::PanelRight, "Explorer", explorer_open)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_right_panel(cx))),
-                        )
-                    }),
+                    .when(!self.connected, |d| d.child(div().size(px(6.5)).rounded_full().bg(theme::dot_err())))
+                    .when(in_session && self.active_split_group().is_none(), |d| d.child(self.render_header_chips(cx))),
             )
     }
 

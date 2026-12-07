@@ -13,6 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{TermInfo, terminal_theme};
+use crate::dock::{DragGhost, DragKind, Slot, TermDrag};
 use crate::api::ChatMessage;
 use crate::app::CodibyApp;
 use crate::theme;
@@ -342,7 +343,8 @@ impl CodibyApp {
     /// The collapsed dock under the composer: shown while the session has
     /// terminals but the pane is closed.
     pub(crate) fn render_terminals_bar(&self, sid: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.terminals.open.contains(sid) {
+        // Outside a split the side rail's Terminal button stands in for it.
+        if self.active_split_group().is_none() || self.terminals.open.contains(sid) {
             return None;
         }
         let shells = self.terminals.lists.get(sid).filter(|l| !l.is_empty())?;
@@ -437,6 +439,200 @@ impl CodibyApp {
                 )
                 .into_any_element(),
         )
+    }
+}
+
+impl CodibyApp {
+    /// A terminal card of the session view: pill tabs (draggable between
+    /// cards), a `+` pill, and the active terminal of `slot` filling the rest.
+    /// `None` when the slot has nothing to show.
+    pub(crate) fn render_term_card(&mut self, sid: &str, slot: Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.ensure_terminals(sid, cx);
+        let shells = self.slot_terms(sid, slot);
+        match slot {
+            Slot::Panel if !self.terminals.open.contains(sid) => return None,
+            Slot::Below if shells.is_empty() => return None,
+            _ => {}
+        }
+        let active = self.slot_active(sid, slot);
+        if let Some(pid) = active.as_deref() {
+            self.ensure_live(sid, pid, cx);
+        }
+        let detached = active.as_ref().is_some_and(|a| self.terminals.detached.contains_key(a));
+        let live_view = active.as_ref().filter(|_| !detached).and_then(|a| self.live_terminal(a)).map(|l| l.view.clone());
+        if slot == Slot::Panel {
+            if let Some(v) = live_view.as_ref().filter(|_| self.terminals.want_focus) {
+                self.terminals.want_focus = false;
+                window.focus(&v.focus_handle(cx), cx);
+            }
+        }
+
+        let mut strip = div().id(SharedString::from(format!("term-pills-{slot:?}"))).flex_1().min_w_0().h_full().flex().items_center().gap(px(2.)).overflow_x_scroll();
+        for sh in &shells {
+            strip = strip.child(self.render_term_pill(sid, slot, sh, active.as_deref() == Some(sh.proc_id.as_str()), cx));
+        }
+        let sid_new = sid.to_owned();
+        strip = strip.child(
+            crate::ui::pill_tab(SharedString::from(format!("term-new-{slot:?}")), false)
+                .px(px(7.))
+                .child(icon(IconName::Plus, 13., theme::ink_muted()))
+                .tooltip(|window, cx| Tooltip::new("New terminal").build(window, cx))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    let cwd = this.sessions.iter().find(|s| s.id == sid_new).map(|s| s.cwd.clone()).unwrap_or_default();
+                    let cwd = if cwd.is_empty() { "/".to_owned() } else { cwd };
+                    if slot == Slot::Below {
+                        this.dock.spawn_below.insert(sid_new.clone());
+                    }
+                    this.create_terminal(sid_new.clone(), serde_json::json!({"cwd": cwd}), cx);
+                    this.focus_terminal(window, cx);
+                })),
+        );
+        // Dropping a tab on the bar's empty part moves it to the end of this card.
+        let sid_drop = sid.to_owned();
+        let bar = div()
+            .id(SharedString::from(format!("term-bar-{slot:?}")))
+            .h(px(crate::ui::CARD_BAR_H))
+            .flex_none()
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .drag_over::<TermDrag>(|s, _, _, _| s.bg(theme::alpha(theme::amber(), 0.06)))
+            .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
+                if d.sid == sid_drop {
+                    this.move_term(&d.sid, &d.pid, slot, None, cx);
+                }
+            }))
+            .child(strip)
+            .when(slot == Slot::Panel, |d| d.child(div().w(px(30.)).flex_none()));
+
+        let grid = self.terminals.grid.clone();
+        let measure = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            if let Some(size) = codiby_terminal::grid_size(bounds, &terminal_theme(), window) {
+                grid.set(Some(size));
+            }
+        })
+        .absolute()
+        .size_full();
+        let body = match (live_view, active.filter(|_| detached)) {
+            (Some(view), _) => div().flex_1().min_h_0().relative().child(measure).child(view).into_any_element(),
+            (None, Some(pid)) => self.render_detached_placeholder(sid, &pid, cx).child(measure).into_any_element(),
+            (None, None) => {
+                let sid_new = sid.to_owned();
+                div()
+                    .flex_1()
+                    .relative()
+                    .child(measure)
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(12.))
+                    .text_size(px(12.))
+                    .text_color(theme::ink_muted())
+                    .child("No terminals open.")
+                    .child(
+                        pill_button("term-empty-new", IconName::Plus, "New shell").on_click(cx.listener(move |this, _, window, cx| {
+                            let cwd = this.sessions.iter().find(|s| s.id == sid_new).map(|s| s.cwd.clone()).unwrap_or_default();
+                            this.create_terminal(sid_new.clone(), serde_json::json!({"cwd": cwd}), cx);
+                            this.focus_terminal(window, cx);
+                        })),
+                    )
+                    .into_any_element()
+            }
+        };
+        Some(
+            crate::ui::card(theme::card_bg())
+                .size_full()
+                .child(bar)
+                .child(body)
+                .into_any_element(),
+        )
+    }
+
+    /// A pill tab: status dot, name, × on the active one or on hover. Drags
+    /// to reorder or to move to the other card; double click renames.
+    fn render_term_pill(&self, sid: &str, slot: Slot, sh: &TermInfo, active: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let running = sh.exit_code.is_none();
+        let detached = self.terminals.detached.contains_key(&sh.proc_id);
+        let dot = if running { theme::card_green() } else if sh.exit_code == Some(0) { theme::ink_muted() } else { theme::card_red() };
+        let name: String = self.terminal_label(sh).chars().take(24).collect();
+        let renaming = self.terminals.renaming.as_ref().filter(|r| r.proc_id == sh.proc_id).map(|r| r.input.clone());
+        let (sid_a, pid_a) = (sid.to_owned(), sh.proc_id.clone());
+        let (sid_x, pid_x) = (sid.to_owned(), sh.proc_id.clone());
+        let (sid_r, pid_r) = (sid.to_owned(), sh.proc_id.clone());
+        let (sid_d, pid_d) = (sid.to_owned(), sh.proc_id.clone());
+        let group = SharedString::from(format!("term-pill-{}", sh.proc_id));
+        let label = match renaming {
+            Some(input) => div()
+                .w(px(130.))
+                .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.finish_rename_terminal(&sid_r, &pid_r, None, window, cx);
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(Input::new(&input).appearance(false).p_0().text_size(px(12.)).text_color(theme::ink()))
+                .into_any_element(),
+            None => div().min_w_0().truncate().child(name.clone()).into_any_element(),
+        };
+        let drag = TermDrag { sid: sid.to_owned(), pid: sh.proc_id.clone(), label: name };
+        let flag = self.dock.drag_kind.clone();
+        crate::ui::pill_tab(SharedString::from(format!("term-pill-{}", sh.proc_id)), active)
+            .group(group.clone())
+            .max_w(px(200.))
+            .pr(px(6.))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    this.start_rename_terminal(&sid_a, &pid_a, window, cx);
+                    return;
+                }
+                this.activate_term(&sid_a, &pid_a, slot, cx);
+                if this.terminals.detached.contains_key(&pid_a) {
+                    this.detach_terminal(&sid_a, &pid_a, cx);
+                } else if slot == Slot::Panel {
+                    this.focus_terminal(window, cx);
+                } else if let Some(v) = this.live_terminal(&pid_a).map(|l| l.view.clone()) {
+                    window.focus(&v.focus_handle(cx), cx);
+                }
+            }))
+            .on_drag(drag, move |d, _, _, cx| {
+                flag.set(DragKind::Term);
+                let label = d.label.clone();
+                cx.new(move |_| DragGhost { label, dot: theme::card_green() })
+            })
+            .drag_over::<TermDrag>(|s, _, _, _| s.border_color(theme::amber_edge()))
+            .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
+                cx.stop_propagation();
+                if d.sid == sid_d && d.pid != pid_d {
+                    this.move_term(&d.sid, &d.pid, slot, Some(&pid_d), cx);
+                }
+            }))
+            .child(if detached {
+                icon(IconName::AppWindow, 11., if running { theme::card_green() } else { theme::ink_muted() }).into_any_element()
+            } else {
+                div().size(px(6.)).flex_none().rounded_full().bg(dot).into_any_element()
+            })
+            .child(label)
+            .child(
+                div()
+                    .id(SharedString::from(format!("term-pill-x-{}", sh.proc_id)))
+                    .size(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(5.))
+                    .invisible()
+                    .group_hover(group, |s| s.visible())
+                    .when(active, |d| d.visible())
+                    .hover(|s| s.bg(theme::alpha(theme::card_red(), 0.12)))
+                    .child(icon(IconName::X, 11., theme::ink_muted()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.kill_terminal(&sid_x, &pid_x, cx);
+                    })),
+            )
     }
 }
 

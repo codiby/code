@@ -89,6 +89,7 @@ pub struct CodibyApp {
     pub(crate) remotes: crate::remotes::Remotes,
     /// Pane sizes and the drag resizing one (`layout.rs`).
     pub(crate) layout: crate::layout::Layout,
+    pub(crate) dock: crate::dock::Dock,
     /// Arc Spaces state (active Space, tints, popovers, Clear undo toast).
     pub(crate) spaces: crate::spaces::SpacesState,
     /// Tab Groups CRUD, DnD, folder dialog, auto-group, delete modal, close-undo toast.
@@ -258,6 +259,7 @@ impl CodibyApp {
             overlays: Default::default(),
             remotes: Default::default(),
             layout: crate::layout::Layout::load(),
+            dock: Default::default(),
             spaces: Default::default(),
             groups_ui: Default::default(),
             updater: Default::default(),
@@ -838,6 +840,9 @@ impl Render for CodibyApp {
         let group_overlays = self.render_groups_overlays(window, cx);
         let general_menu = self.render_general_context_menu(window, cx);
         let drag_capture = self.render_drag_capture(cx);
+        let animating_dock = self.sync_dock(window, cx);
+        let spotlight = self.render_spotlight(cx);
+        let side_rail = self.render_side_rail(cx);
         let viewer = self.render_image_viewer(window, cx);
         // Native `cx-html` views sit above the window's content: keep them
         // out of the way of anything drawn over the chat.
@@ -854,6 +859,8 @@ impl Render for CodibyApp {
                 || self.space_popover_open()
                 || self.groups_overlay_open()
                 || general_menu.is_some()
+                || spotlight.is_some()
+                || self.dock.menu_open
                 || drawer_sheet_open
                 || term_sheet_open
                 || viewer.is_some(),
@@ -873,7 +880,7 @@ impl Render for CodibyApp {
         let animating_sheet = self.layout.tick_sheet_anim(active_sheet);
         let sidebar_open = self.layout.sidebar_anim;
         crate::layout::sync_traffic_lights(window, self.layout.sidebar_collapsed);
-        if animating_sidebar || animating_sheet {
+        if animating_sidebar || animating_sheet || animating_dock {
             let entity = cx.entity().downgrade();
             window.on_next_frame(move |_window, cx| {
                 let _ = entity.update(cx, |_, cx| cx.notify());
@@ -962,11 +969,12 @@ impl Render for CodibyApp {
                     .flex()
                     .flex_row()
                     .pt(px(8.))
-                    .pr(px(8.))
+                    .pr(px(if side_rail.is_some() { 0. } else { 8. }))
                     .pb(px(8.))
                     .pl(px(left_pad))
                     .when(sidebar_open > 0.005, |d| d.child(self.render_sidebar(cx)))
-                    .child(self.render_workspace(window, cx)),
+                    .child(self.render_workspace(window, cx))
+                    .children(side_rail),
             )
             .children(palette)
             .children(overlays)
@@ -974,6 +982,7 @@ impl Render for CodibyApp {
             .children(space_overlays)
             .children(group_overlays)
             .children(general_menu)
+            .children(spotlight)
             .children(drag_capture)
             .children(viewer)
             .children(selection_bar)
