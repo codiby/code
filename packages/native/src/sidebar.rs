@@ -849,7 +849,7 @@ impl CodibyApp {
                                 cx.stop_propagation();
                             }
                         }))
-                        .child(icon(IconName::Folder, 14., folder_color))
+                        .child(crate::groups_ui::render_group_glyph(group.icon.as_deref(), expanded, folder_color))
                         .child(div().flex_1().min_w_0().child(Input::new(&ren.input).appearance(false).text_size(px(12.5))));
                     return Some(row.into_any_element());
                 }
@@ -857,10 +857,8 @@ impl CodibyApp {
                 let drag_payload = crate::groups_ui::GroupDrag { id: group.id.clone(), name: group.name.clone() };
                 let accent = pal.accent;
                 let accent_soft = pal.accent_soft;
-                let glyph_el: AnyElement = match group.icon.as_deref() {
-                    Some(em) if !em.is_empty() => div().w(px(15.)).flex_none().text_size(px(12.5)).child(em.to_owned()).into_any_element(),
-                    _ => icon(if expanded { IconName::FolderOpen } else { IconName::Folder }, 14., folder_color).into_any_element(),
-                };
+                let glyph_el: AnyElement =
+                    crate::groups_ui::render_group_glyph(group.icon.as_deref(), expanded, folder_color);
                 let row = div()
                     .id(SharedString::from(format!("grp-{}", group.id)))
                     .group("grp")

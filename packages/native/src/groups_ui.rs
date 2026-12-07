@@ -28,10 +28,120 @@ pub(crate) const GROUP_COLORS: &[(&str, u32)] = &[
     ("pink", 0xf472b6),
 ];
 
-/// Quick-pick icons / emojis for Tab Groups.
+/// Quick-pick Lucide icon keys for Tab Groups (shared with `packages/ui/src/lib/group-icons.ts`).
 pub(crate) const GROUP_ICONS: &[&str] = &[
-    "📁", "🚀", "⚡", "🔧", "🐛", "✨", "🎨", "📦", "🌐", "🧪", "🔒", "📚",
+    "folder", "code", "bug", "sparkles", "wrench", "rocket",
+    "database", "terminal", "zap", "book", "beaker", "lock",
+    "monitor", "git-branch",
 ];
+
+/// Maps every persisted Lucide icon key from `packages/ui/src/lib/group-icons.ts`
+/// to its `gpui_kit::assets::IconName`.
+pub(crate) fn group_icon_name(key: &str) -> Option<IconName> {
+    Some(match key {
+        "folder" => IconName::Folder,
+        "folder-open" => IconName::FolderOpen,
+        "code" => IconName::Code,
+        "bug" => IconName::Bug,
+        "sparkles" => IconName::Sparkles,
+        "wrench" => IconName::Wrench,
+        "rocket" => IconName::Rocket,
+        "database" => IconName::Database,
+        "terminal" => IconName::Terminal,
+        "zap" => IconName::Zap,
+        "book" => IconName::BookOpen,
+        "beaker" => IconName::Beaker,
+        "lock" => IconName::Lock,
+        "server" => IconName::Server,
+        "box" => IconName::Box,
+        "package" => IconName::Package,
+        "git-branch" => IconName::GitBranch,
+        "git-commit" => IconName::GitCommitHorizontal,
+        "git-merge" => IconName::GitMerge,
+        "git-pr" => IconName::GitPullRequest,
+        "file" => IconName::File,
+        "file-text" => IconName::FileText,
+        "file-code" => IconName::FileCode,
+        "files" => IconName::Files,
+        "alert" => IconName::CircleAlert,
+        "warning" => IconName::TriangleAlert,
+        "check" => IconName::CircleCheck,
+        "info" => IconName::Info,
+        "play" => IconName::Play,
+        "pause" => IconName::Pause,
+        "refresh" => IconName::RefreshCw,
+        "settings" => IconName::Settings,
+        "hammer" => IconName::Hammer,
+        "tag" => IconName::Tag,
+        "hash" => IconName::Hash,
+        "star" => IconName::Star,
+        "heart" => IconName::Heart,
+        "bookmark" => IconName::Bookmark,
+        "flag" => IconName::Flag,
+        "pin" => IconName::Pin,
+        "mail" => IconName::Mail,
+        "message" => IconName::MessageCircle,
+        "phone" => IconName::Phone,
+        "send" => IconName::Send,
+        "clock" => IconName::Clock,
+        "calendar" => IconName::Calendar,
+        "timer" => IconName::Timer,
+        "cloud" => IconName::Cloud,
+        "sun" => IconName::Sun,
+        "moon" => IconName::Moon,
+        "flame" => IconName::Flame,
+        "smartphone" => IconName::Smartphone,
+        "monitor" => IconName::Monitor,
+        "cpu" => IconName::Cpu,
+        "user" => IconName::User,
+        "users" => IconName::Users,
+        "key" => IconName::Key,
+        "shield" => IconName::Shield,
+        "layout" => IconName::LayoutDashboard,
+        "layers" => IconName::Layers,
+        "grid" => IconName::LayoutGrid,
+        "chart" => IconName::ChartColumn,
+        "activity" => IconName::Activity,
+        "trending-up" => IconName::TrendingUp,
+        "coffee" => IconName::Coffee,
+        "brain" => IconName::Brain,
+        "lightbulb" => IconName::Lightbulb,
+        "camera" => IconName::Camera,
+        "map" => IconName::Map,
+        "globe" => IconName::Globe,
+        "award" => IconName::Award,
+        "trophy" => IconName::Trophy,
+        "gift" => IconName::Gift,
+        "atom" => IconName::Atom,
+        "music" => IconName::Music,
+        "image" => IconName::Image,
+        "compass" => IconName::Compass,
+        _ => return None,
+    })
+}
+
+/// Renders a Tab Group's leading glyph: known Lucide keys render as SVG icons,
+/// custom non-ASCII emoji strings render as a single non-wrapping glyph, and
+/// anything else (empty or unknown ASCII slug) falls back to the folder icon.
+pub(crate) fn render_group_glyph(icon_key: Option<&str>, expanded: bool, color: Rgba) -> AnyElement {
+    match icon_key.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(k) if group_icon_name(k).is_some() => {
+            icon(group_icon_name(k).unwrap(), 14., color).into_any_element()
+        }
+        Some(em) if !em.is_ascii() => div()
+            .w(px(15.))
+            .flex_none()
+            .overflow_hidden()
+            .whitespace_nowrap()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(12.5))
+            .child(em.to_owned())
+            .into_any_element(),
+        _ => icon(if expanded { IconName::FolderOpen } else { IconName::Folder }, 14., color).into_any_element(),
+    }
+}
 
 /// Drag payload for reordering / nesting a Tab Group in the sidebar.
 #[derive(Clone, Debug)]
@@ -833,9 +943,19 @@ impl CodibyApp {
         );
 
         let mut icon_row = div().px(px(6.)).py(px(3.)).flex().flex_wrap().gap(px(3.));
-        for (idx, &em) in GROUP_ICONS.iter().enumerate() {
-            let selected = cur_icon.as_deref() == Some(em);
+        let icon_tint = group
+            .color
+            .as_deref()
+            .and_then(crate::tree::group_hex)
+            .map(rgb)
+            .unwrap_or_else(theme::zinc_300);
+        for (idx, &key) in GROUP_ICONS.iter().enumerate() {
+            let selected = cur_icon.as_deref() == Some(key);
             let gid_i = gid.clone();
+            let ico_el: AnyElement = match group_icon_name(key) {
+                Some(name) => icon(name, 12.5, if selected { icon_tint } else { theme::zinc_400() }).into_any_element(),
+                None => div().text_size(px(12.)).child(key).into_any_element(),
+            };
             icon_row = icon_row.child(
                 div()
                     .id(("gico", idx))
@@ -844,14 +964,13 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.))
                     .when(selected, |d| d.bg(theme::surface_lighter()))
                     .hover(|s| s.bg(theme::surface_lighter()))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_group_icon(&gid_i, Some(em.to_owned()), cx);
+                        this.set_group_icon(&gid_i, Some(key.to_owned()), cx);
                     }))
-                    .child(em),
+                    .child(ico_el),
             );
         }
         if cur_icon.is_some() {
@@ -1673,5 +1792,17 @@ mod tests {
         assert_eq!(serialized["g1"]["icon"], "🚀");
         assert_eq!(serialized["g1"]["cwd"], "/tmp/a");
         assert_eq!(serialized["g1"]["defaultModel"], "opus");
+    }
+
+    #[::core::prelude::v1::test]
+    fn maps_persisted_lucide_group_icon_keys() {
+        assert_eq!(group_icon_name("monitor"), Some(IconName::Monitor));
+        assert_eq!(group_icon_name("git-branch"), Some(IconName::GitBranch));
+        assert_eq!(group_icon_name("timer"), Some(IconName::Timer));
+        assert_eq!(group_icon_name("📇"), None);
+        assert_eq!(group_icon_name("unknown-slug"), None);
+        for key in GROUP_ICONS {
+            assert!(group_icon_name(key).is_some(), "missing IconName mapping for {key}");
+        }
     }
 }
