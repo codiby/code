@@ -143,6 +143,8 @@ pub(crate) struct Launch {
     pub antigravity: bool,
     /// Optimistic instant sessions awaiting their background `POST /sessions`.
     pub instant: HashMap<String, InstantCreate>,
+    /// Debounces accidental double-clicks on `+ New Session`.
+    pub last_instant_create: Option<std::time::Instant>,
     /// Real sessions currently being deleted (kept out of `merge_sessions` so
     /// an in-flight WS broadcast can't briefly resurrect them in the sidebar).
     pub deleting: HashSet<String>,
@@ -474,6 +476,10 @@ impl CodibyApp {
     /// Creates a new session instantly in memory, selects it right away, and
     /// spawns the real provider instance on the bridge in the background.
     pub(crate) fn create_instant_session(&mut self, cx: &mut Context<Self>) {
+        if self.launch.last_instant_create.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) {
+            return;
+        }
+        self.launch.last_instant_create = Some(std::time::Instant::now());
         self.launch.error = None;
         let (cwd, host) = self.initial_session_target();
         let provider = self.draft_provider();
@@ -1190,7 +1196,7 @@ impl CodibyApp {
                         this.launch.git.insert(key, Some(GitInfo::parse(&v)));
                     }
                     Err(e) => {
-                        eprintln!("codiby: git info for {key}: {e}");
+                        crate::shell::log_main(&format!("git info for {key}: {e}"));
                     }
                 }
                 cx.notify();

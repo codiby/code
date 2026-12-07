@@ -60,8 +60,41 @@ pub fn log_main(msg: &str) {
     }
 }
 
+/// Redirects stdout (fd 1) and stderr (fd 2) to `~/Library/Logs/Codiby Code/stdio.log`
+/// (falling back to `/dev/null`) for interactive GUI launches.
+///
+/// Without this, launching the binary from a terminal or background daemon whose
+/// controlling PTY later closes causes macOS to return `EIO` (`os error 5`) on
+/// writes to fd 2, which makes Rust's `eprintln!` panic and crash the whole app.
+#[cfg(unix)]
+fn redirect_stdio_to_log() {
+    if std::env::var_os("CODIBY_SNAPSHOT").is_some()
+        || std::env::var_os("CODIBY_LOG_ACTIONS").is_some()
+        || std::env::var_os("CODIBY_STDIO_CONSOLE").is_some()
+    {
+        return;
+    }
+    let dir = logs_dir();
+    let _ = fs::create_dir_all(&dir);
+    let target = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("stdio.log"))
+        .or_else(|_| OpenOptions::new().write(true).open("/dev/null"));
+    if let Ok(file) = target {
+        use std::os::unix::io::AsRawFd;
+        let fd = file.as_raw_fd();
+        unsafe {
+            dup2(fd, 1);
+            dup2(fd, 2);
+        }
+    }
+}
+
 /// Installs the crash-dump panic hook and starts background memory + sleep/wake diagnostics.
 pub fn init_diagnostics() {
+    #[cfg(unix)]
+    redirect_stdio_to_log();
     log_main(&format!("Codiby native starting (version {})", env!("CARGO_PKG_VERSION")));
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -152,6 +185,7 @@ pub fn acquire_single_instance() -> bool {
 #[cfg(unix)]
 unsafe extern "C" {
     fn flock(fd: std::ffi::c_int, operation: std::ffi::c_int) -> std::ffi::c_int;
+    fn dup2(oldfd: std::ffi::c_int, newfd: std::ffi::c_int) -> std::ffi::c_int;
 }
 
 // ── Embedded Bun sidecar lifecycle ───────────────────────────────────────────
