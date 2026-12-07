@@ -122,12 +122,18 @@ impl Chat {
         }
         // Server messages sort by `seq`; local echoes stay at the end, as
         // `messageSortKey` puts them.
+        let is_server = !msg.local;
         let at = if msg.local {
             self.messages.len()
         } else {
             self.messages.iter().rposition(|m| !m.local).map_or(0, |i| i + 1)
         };
         self.messages.insert(at, msg);
+        if is_server {
+            // Keep `total_messages - server_count` (earlier unloaded messages) invariant
+            // as new messages arrive at the tail.
+            self.total_messages = self.total_messages.saturating_add(1).max(self.messages.iter().filter(|m| !m.local).count());
+        }
         self.rev += 1;
     }
 

@@ -284,11 +284,101 @@ fn row_kind(row: &Row) -> u64 {
     }
 }
 
-fn older_key(has_more: bool, loading: bool, loaded_len: usize, total: usize) -> u64 {
+fn older_key(has_more: bool, loading: bool, remaining: usize) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    ("older", has_more, loading, loaded_len, total).hash(&mut h);
+    ("older", has_more, loading, remaining).hash(&mut h);
     h.finish()
+}
+
+/// Computes minimal back-to-front `(old_range, new_count)` splices transforming
+/// `old` into `new`. Anchoring on unchanged unique keys guarantees that two
+/// separate changes (e.g. `Row::Older` at index 1 and a new message at the tail,
+/// or an async tool result mid-thread plus streaming text) never collapse into
+/// one wide splice that wipes cached heights or resets GPUI's `scroll_anchor`.
+fn diff_splices(old: &[u64], new: &[u64]) -> Vec<(std::ops::Range<usize>, usize)> {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let max_suffix = old.len().min(new.len()) - prefix;
+    let suffix = old.iter().rev().zip(new.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
+    let old_end = old.len() - suffix;
+    let new_end = new.len() - suffix;
+    if prefix == old_end && prefix == new_end {
+        return Vec::new();
+    }
+    let old_mid = &old[prefix..old_end];
+    let new_mid = &new[prefix..new_end];
+    if old_mid.is_empty() || new_mid.is_empty() {
+        return vec![(prefix..old_end, new_end - prefix)];
+    }
+
+    // Patience-style anchor diff on keys appearing once in both slices.
+    let mut old_pos: std::collections::HashMap<u64, Option<usize>> = std::collections::HashMap::with_capacity(old_mid.len());
+    for (i, &k) in old_mid.iter().enumerate() {
+        old_pos.entry(k).and_modify(|v| *v = None).or_insert(Some(i));
+    }
+    let mut new_counts: std::collections::HashMap<u64, usize> = std::collections::HashMap::with_capacity(new_mid.len());
+    for &k in new_mid {
+        *new_counts.entry(k).or_insert(0) += 1;
+    }
+    // Pairs of `(old_idx, new_idx)` ordered by `new_idx`.
+    let mut pairs: Vec<(usize, usize)> = Vec::new();
+    for (ni, &k) in new_mid.iter().enumerate() {
+        if new_counts.get(&k) == Some(&1) {
+            if let Some(Some(oi)) = old_pos.get(&k) {
+                pairs.push((*oi, ni));
+            }
+        }
+    }
+    if pairs.is_empty() {
+        return vec![(prefix..old_end, new_end - prefix)];
+    }
+
+    // Longest increasing subsequence on `oi` (O(m log m)).
+    let mut tails: Vec<usize> = Vec::new(); // indices into `pairs`
+    let mut prev: Vec<Option<usize>> = vec![None; pairs.len()];
+    for (idx, &(oi, _)) in pairs.iter().enumerate() {
+        let pos = tails.partition_point(|&ti| pairs[ti].0 < oi);
+        if pos > 0 {
+            prev[idx] = Some(tails[pos - 1]);
+        }
+        if pos == tails.len() {
+            tails.push(idx);
+        } else {
+            tails[pos] = idx;
+        }
+    }
+    let mut anchors: Vec<(usize, usize)> = Vec::with_capacity(tails.len());
+    let mut cur = tails.last().copied();
+    while let Some(idx) = cur {
+        anchors.push(pairs[idx]);
+        cur = prev[idx];
+    }
+    anchors.reverse();
+
+    // Emit changed gaps between consecutive anchors, back-to-front.
+    let mut ops: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+    let mut o_cur = 0usize;
+    let mut n_cur = 0usize;
+    for (ao, an) in anchors.into_iter().chain(std::iter::once((old_mid.len(), new_mid.len()))) {
+        if o_cur < ao || n_cur < an {
+            // Trim any non-unique matching prefix/suffix inside this gap too.
+            let g_old = &old_mid[o_cur..ao];
+            let g_new = &new_mid[n_cur..an];
+            let gp = g_old.iter().zip(g_new).take_while(|(a, b)| a == b).count();
+            let gm = g_old.len().min(g_new.len()) - gp;
+            let gs = g_old.iter().rev().zip(g_new.iter().rev()).take(gm).take_while(|(a, b)| a == b).count();
+            let os = prefix + o_cur + gp;
+            let oe = prefix + ao - gs;
+            let nc = (an - n_cur) - gp - gs;
+            if os < oe || nc > 0 {
+                ops.push((os..oe, nc));
+            }
+        }
+        o_cur = ao + 1;
+        n_cur = an + 1;
+    }
+    ops.reverse();
+    ops
 }
 
 fn tool_run_key(indices: &[usize], is_tail: bool, streaming: bool, has_partial: bool, messages: &[ChatMessage], env: &ThreadEnv) -> u64 {
@@ -402,7 +492,8 @@ impl CodibyApp {
         keys.push(tail_key(&Row::Top));
         if show_older {
             let c = chat.unwrap();
-            keys.push(older_key(c.has_more, c.loading_older, c.messages.len(), c.total_messages));
+            let remaining = c.total_messages.saturating_sub(c.messages.iter().filter(|m| !m.local).count());
+            keys.push(older_key(c.has_more, c.loading_older, remaining));
         }
         keys.extend_from_slice(&t.body_keys);
         let tail_start = 1 + usize::from(show_older) + t.body.len();
@@ -416,11 +507,9 @@ impl CodibyApp {
             pane_list.reset(rows.len());
             pane_list.set_follow_mode(FollowMode::Tail);
         } else if keys != t.keys {
-            let old = &t.keys;
-            let prefix = old.iter().zip(&keys).take_while(|(a, b)| a == b).count();
-            let max_suffix = old.len().min(keys.len()) - prefix;
-            let suffix = old.iter().rev().zip(keys.iter().rev()).take(max_suffix).take_while(|(a, b)| a == b).count();
-            pane_list.splice(prefix..old.len() - suffix, keys.len() - prefix - suffix);
+            for (range, count) in diff_splices(&t.keys, &keys) {
+                pane_list.splice(range, count);
+            }
         }
         t.rows = rows;
         t.keys = keys;
@@ -1780,5 +1869,33 @@ mod tests {
         let settled = fold_tool_runs(&msgs, &visible, false, false);
         assert_eq!(settled[1], Row::Msg(1));
         assert_eq!(tool_step_label(&msgs[1], true), "cargo test");
+    }
+
+    #[test]
+    fn diff_splices_keeps_middle_rows_untouched_when_top_and_bottom_change() {
+        // Simulates `Row::Older` changing at index 1 on the same frame as a new message at the tail.
+        let old = vec![100, 1, 10, 11, 12, 13, 14, 200];
+        let new = vec![100, 2, 10, 11, 12, 13, 14, 15, 200];
+        let ops = diff_splices(&old, &new);
+        assert_eq!(ops, vec![(7..7, 1), (1..2, 1)]);
+        // Middle indices 2..7 (rows 10..14) are never touched, so scroll_anchor cannot jump to top.
+        for (range, _) in &ops {
+            for mid in 2..7 {
+                assert!(!range.contains(&mid), "middle row {mid} should not be in {range:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn diff_splices_prepends_older_messages_without_wiping_existing_rows() {
+        let old = vec![100, 1, 50, 51, 52, 200];
+        let new = vec![100, 2, 47, 48, 49, 50, 51, 52, 200];
+        let ops = diff_splices(&old, &new);
+        assert_eq!(ops, vec![(1..2, 4)]);
+        for (range, _) in &ops {
+            for existing in 2..5 {
+                assert!(!range.contains(&existing));
+            }
+        }
     }
 }
