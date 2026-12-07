@@ -39,6 +39,9 @@ pub(crate) struct BrowserTab {
     pub title: String,
     /// HTML mockup rendered via `open_mockup` (no URL bar / navigation toolbar).
     pub is_mockup: bool,
+    /// Last HTML loaded into a mockup tab so Reload can re-mount it cleanly
+    /// (`WKWebView::reload` on `loadHTMLString` reloads `about:blank`).
+    pub mockup_html: Option<String>,
     pub view: Rc<WebView>,
     /// The URL bar, made in the window that shows the tab (an input belongs
     /// to one window, so popping out or docking makes a new one).
@@ -59,6 +62,16 @@ pub(crate) fn mockup_tab_name(name: &str) -> String {
 impl BrowserTab {
     fn label(&self) -> String {
         format!("browser-{}-{}", self.session_id, self.name)
+    }
+
+    pub(crate) fn reload(&self) {
+        if self.is_mockup {
+            if let Some(html) = self.mockup_html.as_deref() {
+                let _ = self.view.load_html(html);
+                return;
+            }
+        }
+        self.view.reload();
     }
 }
 
@@ -146,6 +159,7 @@ impl CodibyApp {
                                 name: name.clone(),
                                 title: frame.get("title").and_then(Value::as_str).unwrap_or(&name).to_owned(),
                                 is_mockup: false,
+                                mockup_html: None,
                                 view: Rc::new(view),
                                 url_input: None,
                                 last_url: url,
@@ -226,6 +240,7 @@ impl CodibyApp {
         if let Some(i) = self.browsers.find(session_id, &tab_key) {
             let tab = &mut self.browsers.tabs[i];
             tab.title = name.to_owned();
+            tab.mockup_html = Some(html.to_owned());
             let _ = tab.view.load_html(html);
         } else if let Some(parent) = self.browsers.parent_for(session_id) {
             let frame_rect = Rect { x: 0., y: 0., width: 1024., height: 768. };
@@ -238,6 +253,7 @@ impl CodibyApp {
                         name: tab_key.clone(),
                         title: name.to_owned(),
                         is_mockup: true,
+                        mockup_html: Some(html.to_owned()),
                         view: Rc::new(view),
                         url_input: None,
                         last_url: String::new(),
@@ -540,6 +556,8 @@ impl CodibyApp {
         // Dropping a tab on the bar's empty part moves it to the end of this card.
         let sid_drop = session_id.to_owned();
         let sid_pop_bar = session_id.to_owned();
+        let sid_reload = session_id.to_owned();
+        let name_reload = active_name.clone();
         let bar = div()
             .id(SharedString::from(format!("bcard-bar-{slot:?}")))
             .h(px(crate::ui::CARD_BAR_H))
@@ -547,7 +565,7 @@ impl CodibyApp {
             .px(px(9.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
             .drag_over::<BrowserDrag>(|s, _, _, _| s.bg(theme::alpha(theme::amber(), 0.06)))
             .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
                 if d.sid == sid_drop {
@@ -557,6 +575,15 @@ impl CodibyApp {
             .child(strip)
             .when(is_mockup, |d| {
                 d.child(
+                    crate::ui::bar_icon_button("bcard-mockup-reload", IconName::RotateCw, true)
+                        .tooltip(|window, cx| Tooltip::new("Reload mockup").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, _| {
+                            if let Some(i) = this.browsers.find(&sid_reload, &name_reload) {
+                                this.browsers.tabs[i].reload();
+                            }
+                        })),
+                )
+                .child(
                     crate::ui::bar_icon_button("bcard-mockup-popout", IconName::SquareArrowOutUpRight, true)
                         .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid_pop_bar, cx))),
@@ -629,8 +656,31 @@ impl CodibyApp {
         self.sync_browser_visibility();
         let tab = self.browsers.active_tab(session_id)?;
         let title = tab.title.clone();
+        let is_mockup = tab.is_mockup;
+        let active_name = tab.name.clone();
         let sid = session_id.to_owned();
         let sid_open = sid.clone();
+        let sid_reload = sid.clone();
+        let reload_mockup = is_mockup.then(|| {
+            div()
+                .id("b-window-mockup-reload")
+                .flex_none()
+                .size(px(24.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::surface_light()))
+                .tooltip(|window, cx| Tooltip::new("Reload mockup").build(window, cx))
+                .child(icon(IconName::RotateCw, 12.5, theme::zinc_400()))
+                .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(move |this, _, _, _| {
+                    if let Some(i) = this.browsers.find(&sid_reload, &active_name) {
+                        this.browsers.tabs[i].reload();
+                    }
+                }))
+        });
         let go_session = div()
             .id("b-window-session")
             .flex_none()
@@ -681,6 +731,7 @@ impl CodibyApp {
                 }
             })
             .child(div().flex_1())
+            .children(reload_mockup)
             .child(go_session)
             .child(dock);
         let toolbar = (!tab.is_mockup).then(|| browser_toolbar(tab));
