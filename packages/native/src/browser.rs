@@ -617,16 +617,9 @@ impl CodibyApp {
                     d.child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).text_size(px(12.))))
                 });
             let sid_pop = session_id.to_owned();
-            let url_ext = tab.last_url.clone();
-            let external = crate::ui::bar_icon_button("bcard-external", IconName::SquareArrowOutUpRight, true)
-                .tooltip(|window, cx| Tooltip::new("Open in browser").build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if url_ext.is_empty() || url_ext.starts_with("about:") {
-                        this.detach_browser(&sid_pop, cx);
-                    } else {
-                        cx.open_url(&url_ext);
-                    }
-                }));
+            let popout = crate::ui::bar_icon_button("bcard-external", IconName::SquareArrowOutUpRight, true)
+                .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid_pop, cx)));
             div()
                 .h(px(38.))
                 .flex_none()
@@ -638,7 +631,7 @@ impl CodibyApp {
                 .child(crate::ui::bar_icon_button("bcard-fwd", IconName::ArrowRight, view.can_go_forward()).on_click(move |_, _, _| v2.go_forward()))
                 .child(crate::ui::bar_icon_button("bcard-reload", IconName::RotateCw, true).on_click(move |_, _, _| v3.reload()))
                 .child(url_pill)
-                .child(external)
+                .child(popout)
         });
         let host = browser_host(tab);
         Some(
