@@ -75,7 +75,11 @@ impl CodibyApp {
 
     /// Lite-subscribes to open sessions this client doesn't follow yet.
     pub(crate) fn track_open_sessions(&mut self) {
-        let open: Vec<String> = self.open_sessions().map(|s| s.id.clone()).collect();
+        let open: Vec<String> = self
+            .open_sessions()
+            .filter(|s| !crate::new_session::is_pending(&s.id))
+            .map(|s| s.id.clone())
+            .collect();
         for id in &open {
             if self.activity.tracked.insert(id.clone()) {
                 self.activity.conn.entry(id.clone()).or_insert_with(|| "connecting".into());

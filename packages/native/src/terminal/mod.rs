@@ -215,6 +215,9 @@ impl CodibyApp {
 
     /// Loads a session's terminal list once (`fetchTerminals` on subscribe).
     pub(crate) fn ensure_terminals(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if crate::new_session::is_pending(session_id) {
+            return;
+        }
         if !self.terminals.fetched.insert(session_id.to_owned()) {
             return;
         }

@@ -133,6 +133,10 @@ pub(crate) struct Launch {
     pub error: Option<String>,
     /// Placeholder rows (`pending:…`) merged into the sidebar.
     pub pending: Vec<SessionInfo>,
+    /// Real session ids already known on the host when each pending placeholder
+    /// was created, so a WS `sessions` broadcast that arrives before `POST /sessions`
+    /// returns is matched 1-to-1 and suppressed instead of showing a duplicate row.
+    pub pending_baseline: HashMap<String, HashSet<String>>,
     /// Direct chats waiting for the agent's route, by session id.
     pub direct: HashMap<String, DirectContext>,
     /// Replies whose route was already acted on, once each.
@@ -558,6 +562,8 @@ impl CodibyApp {
             self.quotes.pending.remove(old_id);
         }
 
+        let baseline = self.current_real_session_ids();
+        self.launch.pending_baseline.insert(pid.clone(), baseline);
         self.launch.pending.push(placeholder);
         self.launch.instant.insert(pid.clone(), InstantCreate { generation: 1, ..Default::default() });
         let chat = self.chats.entry(pid.clone()).or_default();
@@ -585,6 +591,7 @@ impl CodibyApp {
             "provider": provider,
             "permissionMode": mode,
             "ungrouped": true,
+            "defer_start": true,
         });
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { api::create_session(port, &body) }).await;
@@ -596,11 +603,22 @@ impl CodibyApp {
                     if let Ok(v) = res {
                         if let Some(stale_id) = v.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) {
                             let stale_id = stale_id.to_owned();
-                            cx.background_executor()
-                                .spawn(async move {
-                                    let _ = api::send_json(port, "DELETE", &format!("/sessions/{stale_id}?purge=1"), &Value::Null);
-                                })
-                                .detach();
+                            this.launch.deleting.insert(stale_id.clone());
+                            this.remove_session_row(&stale_id);
+                            this.refresh_session_rows();
+                            let cleanup_id = stale_id.clone();
+                            cx.spawn(async move |this, cx| {
+                                let _ = cx
+                                    .background_executor()
+                                    .spawn(async move {
+                                        api::send_json(port, "DELETE", &format!("/sessions/{stale_id}?purge=1"), &Value::Null)
+                                    })
+                                    .await;
+                                let _ = this.update(cx, |this, _| {
+                                    this.launch.deleting.remove(&cleanup_id);
+                                });
+                            })
+                            .detach();
                         }
                     }
                     return;
@@ -608,6 +626,7 @@ impl CodibyApp {
 
                 let state = this.launch.instant.remove(&pid).unwrap_or_default();
                 this.launch.pending.retain(|s| s.id != pid);
+                this.launch.pending_baseline.remove(&pid);
                 match res {
                     Ok(v) => {
                         let real_id = v["id"].as_str().unwrap_or_default().to_owned();
@@ -616,6 +635,11 @@ impl CodibyApp {
                             this.refresh_session_rows();
                             cx.notify();
                             return;
+                        }
+                        // Ensure any other concurrent pending creation knows `real_id`
+                        // already belongs to this completed request and won't suppress it.
+                        for set in this.launch.pending_baseline.values_mut() {
+                            set.insert(real_id.clone());
                         }
                         // Upsert the real session locally so it never flickers out while
                         // waiting for the bridge's WS `sessions` broadcast.
@@ -775,6 +799,8 @@ impl CodibyApp {
                     p.effort = None;
                 }
             }
+            let baseline = self.current_real_session_ids();
+            self.launch.pending_baseline.insert(sid.clone(), baseline);
             self.refresh_session_rows();
             self.refresh_git_branch(cx);
             self.spawn_instant_backend(sid, next_gen, target_cwd, target_host, target_provider, mode, cx);
@@ -857,11 +883,23 @@ impl CodibyApp {
         self.refresh_session_rows();
     }
 
-    /// Discards an instant pending session deleted from the sidebar before its
-    /// background `POST /sessions` finishes.
+    /// Discards an instant pending session deleted or closed from the sidebar
+    /// before its background `POST /sessions` finishes.
     pub(crate) fn discard_pending_session(&mut self, pid: &str) {
+        if let (Some(placeholder), Some(baseline)) = (
+            self.launch.pending.iter().find(|s| s.id == pid),
+            self.launch.pending_baseline.get(pid),
+        ) {
+            // If the bridge already broadcast the real session over WS while
+            // POST /sessions was still running, keep it hidden until the stale
+            // completion handler deletes it on the bridge.
+            if let Some(real_id) = self.find_matching_real_session(placeholder, baseline) {
+                self.launch.deleting.insert(real_id);
+            }
+        }
         self.launch.instant.remove(pid);
         self.launch.pending.retain(|s| s.id != pid);
+        self.launch.pending_baseline.remove(pid);
     }
 
     // ── Sending ────────────────────────────────────────────────────────────
@@ -958,6 +996,8 @@ impl CodibyApp {
             "disposable_ttl_ms": direct::DIRECT_TTL_MS,
         }))
         .expect("placeholder session");
+        let baseline = self.current_real_session_ids();
+        self.launch.pending_baseline.insert(pid.clone(), baseline);
         self.launch.pending.push(placeholder);
         self.refresh_session_rows();
 
@@ -996,9 +1036,13 @@ impl CodibyApp {
             let res = cx.background_executor().spawn(async move { job.run() }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.launch.pending.retain(|s| s.id != pid);
+                this.launch.pending_baseline.remove(&pid);
                 let from = this.chats.remove(&pid);
                 match res {
                     Ok((id, ctx, prompt)) => {
+                        for set in this.launch.pending_baseline.values_mut() {
+                            set.insert(id.clone());
+                        }
                         let chat = this.chats.entry(id.clone()).or_default();
                         if let Some(from) = from {
                             chat.messages = from.messages;

@@ -487,6 +487,11 @@ impl CodibyApp {
     }
 
     pub(crate) fn load_resources(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if crate::new_session::is_pending(sid) {
+            self.right.resources.clear();
+            self.right.resources_loading = false;
+            return;
+        }
         self.right.resources_loading = true;
         let sid_owned = sid.to_owned();
         self.rp_get::<Vec<Resource>>(format!("/sessions/{}/resources", enc(sid)), cx, move |this, res, _| {
@@ -498,6 +503,10 @@ impl CodibyApp {
     }
 
     fn load_notes(&mut self, sid: &str, _window: &mut Window, cx: &mut Context<Self>) {
+        if crate::new_session::is_pending(sid) {
+            self.right.notes = None;
+            return;
+        }
         let sid_owned = sid.to_owned();
         let port = self.active_port();
         let path = format!("/sessions/{}/notes", enc(sid));

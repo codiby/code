@@ -831,6 +831,13 @@ impl CodibyApp {
                 self.activity_left(&prev);
             }
         }
+        if crate::new_session::is_pending(id) {
+            self.discard_pending_session(id);
+            self.chats.remove(id);
+            self.refresh_session_rows();
+            cx.notify();
+            return;
+        }
         if let Some(s) = self.sessions.iter_mut().find(|s| s.id == id) {
             s.status = "archived".into();
         }

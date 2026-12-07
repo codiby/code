@@ -472,26 +472,36 @@ impl CodibyApp {
         self.merge_sessions();
     }
 
-    /// `mergeSessionsByOwner`: one row per id, the owner's.
-    pub(crate) fn merge_sessions(&mut self) {
-        let mut out: Vec<SessionInfo> = self
-            .remotes
+    /// Snapshot of every real session id currently known across local + remote hosts.
+    pub(crate) fn current_real_session_ids(&self) -> HashSet<String> {
+        let mut ids: HashSet<String> = self.remotes.local_sessions.iter().map(|s| s.id.clone()).collect();
+        for r in &self.remotes.list {
+            ids.extend(r.sessions.iter().map(|s| s.id.clone()));
+        }
+        ids
+    }
+
+    /// Finds a newly arrived real session matching an in-flight placeholder (if the
+    /// bridge already broadcast it over WS before `POST /sessions` returned).
+    pub(crate) fn find_matching_real_session(&self, placeholder: &SessionInfo, baseline: &HashSet<String>) -> Option<String> {
+        self.remotes
             .local_sessions
             .iter()
-            .filter(|s| !self.launch.deleting.contains(&s.id))
-            .cloned()
-            .collect();
-        let mut seen: HashSet<String> = out.iter().map(|s| s.id.clone()).collect();
-        for r in &self.remotes.list {
-            for s in &r.sessions {
-                if !self.launch.deleting.contains(&s.id) && seen.insert(s.id.clone()) {
-                    out.push(s.clone());
-                }
-            }
-        }
-        // Rows the stage put up while their session is being created.
-        out.extend(self.launch.pending.iter().filter(|p| seen.insert(p.id.clone())).cloned());
-        self.sessions = out;
+            .chain(self.remotes.list.iter().flat_map(|r| r.sessions.iter()))
+            .find(|s| !self.launch.deleting.contains(&s.id) && !baseline.contains(&s.id) && pending_matches_real(placeholder, s))
+            .map(|s| s.id.clone())
+    }
+
+    /// `mergeSessionsByOwner`: one row per id, the owner's.
+    pub(crate) fn merge_sessions(&mut self) {
+        let remotes: Vec<&[SessionInfo]> = self.remotes.list.iter().map(|r| r.sessions.as_slice()).collect();
+        self.sessions = merge_session_rows(
+            &self.remotes.local_sessions,
+            &remotes,
+            &self.launch.deleting,
+            &self.launch.pending,
+            &self.launch.pending_baseline,
+        );
     }
 
     /// The prefs the sidebar renders: the local ones plus every remote's
@@ -820,13 +830,68 @@ fn enc(s: &str) -> String {
         .collect()
 }
 
+/// True when a newly broadcast real session `real` corresponds to an in-flight
+/// optimistic placeholder `pending` whose `POST /sessions` has not returned yet.
+pub(crate) fn pending_matches_real(pending: &SessionInfo, real: &SessionInfo) -> bool {
+    if real.status == "archived" {
+        return false;
+    }
+    if real.remote_id != pending.remote_id || real.provider != pending.provider {
+        return false;
+    }
+    if !pending.cwd.is_empty() {
+        real.cwd == pending.cwd
+    } else {
+        real.disposable_ttl_ms.is_some()
+    }
+}
+
+/// Merges local sessions, remote sessions, and optimistic pending placeholders
+/// into a single deduplicated sidebar list. Real sessions that arrived via WS
+/// before their `POST /sessions` HTTP response returned are suppressed 1-to-1
+/// against matching pending placeholders so a single click never renders two rows.
+pub(crate) fn merge_session_rows(
+    local: &[SessionInfo],
+    remotes: &[&[SessionInfo]],
+    deleting: &HashSet<String>,
+    pending: &[SessionInfo],
+    pending_baseline: &HashMap<String, HashSet<String>>,
+) -> Vec<SessionInfo> {
+    let mut real: Vec<SessionInfo> = local.iter().filter(|s| !deleting.contains(&s.id)).cloned().collect();
+    let mut seen: HashSet<String> = real.iter().map(|s| s.id.clone()).collect();
+    for list in remotes {
+        for s in *list {
+            if !deleting.contains(&s.id) && seen.insert(s.id.clone()) {
+                real.push(s.clone());
+            }
+        }
+    }
+
+    let mut suppressed: HashSet<String> = HashSet::new();
+    for p in pending {
+        let Some(baseline) = pending_baseline.get(&p.id) else {
+            continue;
+        };
+        if let Some(matched) = real.iter().find(|s| {
+            !baseline.contains(&s.id) && !suppressed.contains(&s.id) && pending_matches_real(p, s)
+        }) {
+            suppressed.insert(matched.id.clone());
+        }
+    }
+
+    let mut out: Vec<SessionInfo> = real.into_iter().filter(|s| !suppressed.contains(&s.id)).collect();
+    let mut out_ids: HashSet<String> = out.iter().map(|s| s.id.clone()).collect();
+    out.extend(pending.iter().filter(|p| out_ids.insert(p.id.clone())).cloned());
+    out
+}
+
 #[cfg(test)]
 mod tests {
-    use std::collections::HashSet;
+    use std::collections::{HashMap, HashSet};
 
     use serde_json::{Value, json};
 
-    use super::{merge_remote_groups, remote_of_group_key};
+    use super::{merge_remote_groups, merge_session_rows, remote_of_group_key};
     use crate::api::SessionInfo;
     use crate::tree::{self, Hosts, Prefs};
 
@@ -881,5 +946,74 @@ mod tests {
         assert_eq!(secs[0].name, "Codiby");
         assert_eq!(secs[0].count, 2);
         assert_eq!(secs[1].count, 1);
+    }
+
+    fn sess(id: &str, cwd: &str, provider: &str, remote: Option<&str>) -> SessionInfo {
+        let mut v: SessionInfo = serde_json::from_value(json!({
+            "id": id,
+            "name": id,
+            "cwd": cwd,
+            "status": "open",
+            "provider": provider,
+        }))
+        .unwrap();
+        v.remote_id = remote.map(str::to_owned);
+        v
+    }
+
+    #[test]
+    fn suppresses_ws_created_session_while_instant_placeholder_is_pending() {
+        let existing = sess("existing-1", "/Users/jovaz/src/up", "antigravity", None);
+        let arrived = sess("new-real-1", "/Users/jovaz/src/up", "antigravity", None);
+        let placeholder = sess("pending:instant:abc", "/Users/jovaz/src/up", "antigravity", None);
+
+        let mut baseline = HashMap::new();
+        baseline.insert(placeholder.id.clone(), HashSet::from([existing.id.clone()]));
+
+        // Bridge broadcasts `new-real-1` over WS before POST /sessions returns:
+        // existing session stays, `new-real-1` is suppressed while placeholder is active.
+        let rows = merge_session_rows(
+            &[existing.clone(), arrived.clone()],
+            &[],
+            &HashSet::new(),
+            &[placeholder.clone()],
+            &baseline,
+        );
+        let ids: Vec<&str> = rows.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["existing-1", "pending:instant:abc"]);
+
+        // Once POST /sessions finishes and the placeholder is cleared, `new-real-1` appears.
+        let rows_after = merge_session_rows(
+            &[existing, arrived],
+            &[],
+            &HashSet::new(),
+            &[],
+            &HashMap::new(),
+        );
+        let ids_after: Vec<&str> = rows_after.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids_after, vec!["existing-1", "new-real-1"]);
+    }
+
+    #[test]
+    fn concurrent_pending_sessions_suppress_one_to_one_and_keep_resolved_row() {
+        let p1 = sess("pending:instant:1", "/Users/jovaz/src/up", "antigravity", None);
+        let p2 = sess("pending:instant:2", "/Users/jovaz/src/up", "antigravity", None);
+        let s1 = sess("real-1", "/Users/jovaz/src/up", "antigravity", None);
+
+        let mut baseline = HashMap::new();
+        baseline.insert(p1.id.clone(), HashSet::new());
+        baseline.insert(p2.id.clone(), HashSet::new());
+
+        // S1 arrives while both P1 and P2 are pending: only 2 rows total (P1, P2).
+        let rows = merge_session_rows(&[s1.clone()], &[], &HashSet::new(), &[p1.clone(), p2.clone()], &baseline);
+        let ids: Vec<&str> = rows.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids, vec!["pending:instant:1", "pending:instant:2"]);
+
+        // P1 resolves to S1 and records S1 in P2's baseline: S1 + P2 both show.
+        baseline.remove(&p1.id);
+        baseline.get_mut(&p2.id).unwrap().insert(s1.id.clone());
+        let rows_after = merge_session_rows(&[s1], &[], &HashSet::new(), &[p2], &baseline);
+        let ids_after: Vec<&str> = rows_after.iter().map(|s| s.id.as_str()).collect();
+        assert_eq!(ids_after, vec!["real-1", "pending:instant:2"]);
     }
 }

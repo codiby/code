@@ -526,6 +526,10 @@ impl CodibyApp {
 
     /// Closes (archives) a session and shows a 6-second Undo toast.
     pub(crate) fn close_session_with_undo(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        if crate::new_session::is_pending(session_id) {
+            self.archive_session_by_id(session_id, cx);
+            return;
+        }
         let name = self
             .sessions
             .iter()
