@@ -528,6 +528,26 @@ impl WebView {
         !self.view.isHidden()
     }
 
+    /// Rounds the view's corners (its layer clips the page), so it can sit
+    /// inside a rounded card. Cheap to repeat: a no-op once set.
+    pub fn set_corner_radius(&self, radius: f64) {
+        unsafe {
+            let layer: *mut AnyObject = msg_send![&*self.view, layer];
+            if layer.is_null() {
+                let _: () = msg_send![&*self.view, setWantsLayer: true];
+            }
+            let layer: *mut AnyObject = msg_send![&*self.view, layer];
+            if layer.is_null() {
+                return;
+            }
+            let current: f64 = msg_send![layer, cornerRadius];
+            if (current - radius).abs() > f64::EPSILON {
+                let _: () = msg_send![layer, setCornerRadius: radius];
+                let _: () = msg_send![layer, setMasksToBounds: true];
+            }
+        }
+    }
+
     pub fn navigate(&self, url: &str) -> Result<()> {
         let u = NSURL::URLWithString(&NSString::from_str(url)).ok_or_else(|| Error(format!("bad url: {url}")))?;
         let req = NSURLRequest::requestWithURL(&u);

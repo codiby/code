@@ -6,6 +6,8 @@
 //! `explorer.rs` (panel, icon rail, file tree), `changes.rs` (git changes),
 //! `search.rs`, `cards.rs` (notes, MCP servers), `drawers.rs`, `preview.rs`.
 
+// Notes and Tools & MCP are off the side rail for now; their cards stay for a later slot.
+#[allow(dead_code)]
 mod cards;
 mod changes;
 mod drawers;
@@ -69,6 +71,7 @@ struct GitEntry {
 /// The rail's card tabs, in `DEFAULT_CARD_ORDER`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Card {
+    #[allow(dead_code)]
     Notes,
     Files,
     Changes,
@@ -124,6 +127,7 @@ pub(crate) struct Task {
 }
 
 #[derive(Clone, Debug, Deserialize)]
+#[allow(dead_code)]
 pub(crate) struct McpServer {
     pub name: String,
     #[serde(default, rename = "type")]
@@ -168,6 +172,7 @@ pub(crate) struct RightPanel {
     pub base_branch: Option<String>,
     pub changes_open: bool,
     pub mcp: Vec<McpServer>,
+    #[allow(dead_code)]
     pub mcp_open: bool,
     pub notes: Option<Notes>,
     pub notes_input: Option<Entity<TextareaState>>,

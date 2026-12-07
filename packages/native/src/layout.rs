@@ -60,7 +60,6 @@ pub(crate) const SPLIT_DEFAULT: [f32; 2] = [1., 1.35];
 const SPLIT_MIN_SHARE: f32 = 0.06;
 /// Handle thicknesses: `w-1` on the sidebar and panel edges, `w-1.5` between panes.
 pub(crate) const EDGE_HANDLE: f32 = 4.;
-pub(crate) const SPLIT_HANDLE: f32 = 6.;
 
 const K_SIDEBAR: &str = "tabBarVertWidth";
 const K_COLLAPSED: &str = "claude-ui-tabs-collapsed";
@@ -68,14 +67,43 @@ const K_PANEL: &str = "claude-ui-sidebar-width";
 const K_FILES: &str = "filesCardHeight";
 const K_CHANGES: &str = "changesCardHeight";
 const K_SPLIT: &str = "codiby-panels-ws:";
+const K_DOCK_W: &str = "dockPanelWidth";
+const K_DOCK_BOTTOM: &str = "dockBottomHeight";
+const K_DOCK_BROWSER: &str = "dockBrowserHeight";
+const K_DOCK_ROW: &str = "dockRowHeight";
+
+/// The panel column: at least 300px, at most 75% of the session view.
+pub(crate) const DOCK_MIN: f32 = 300.;
+pub(crate) const DOCK_MAX_FRAC: f32 = 0.75;
+pub(crate) const DOCK_DEFAULT: f32 = 460.;
+/// A card stacked over another keeps at least this height.
+pub(crate) const DOCK_CARD_MIN: f32 = 120.;
+pub(crate) const DOCK_BOTTOM_DEFAULT: f32 = 260.;
+pub(crate) const DOCK_ROW_DEFAULT: f32 = 300.;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Handle {
     Sidebar,
+    /// The old explorer panel's edge: only snapshots drag it now.
+    #[cfg_attr(not(feature = "snapshot"), allow(dead_code))]
     Panel,
     Split,
     FilesCard,
     ChangesCard,
+    /// The gap between the chat column and the panel column.
+    DockGap,
+    /// The gap above the terminal card under the chat.
+    DockBottom,
+    /// The gap between the browser card and the terminal card.
+    DockBrowser,
+    /// The gap above the panel row in the "below" arrangement.
+    DockRow,
+    /// Measured only: the session view's row of cards.
+    DockArea,
+    /// Measured only: the chat column.
+    DockChatCol,
+    /// Measured only: the panel column.
+    DockPanelCol,
 }
 
 impl Handle {
@@ -83,8 +111,9 @@ impl Handle {
     pub(crate) fn cursor(self) -> CursorStyle {
         match self {
             Handle::Sidebar => CursorStyle::ResizeLeftRight,
-            Handle::Panel | Handle::Split => CursorStyle::ResizeColumn,
-            Handle::FilesCard | Handle::ChangesCard => CursorStyle::ResizeRow,
+            Handle::Panel | Handle::Split | Handle::DockGap => CursorStyle::ResizeColumn,
+            Handle::FilesCard | Handle::ChangesCard | Handle::DockBottom | Handle::DockBrowser | Handle::DockRow => CursorStyle::ResizeRow,
+            Handle::DockArea | Handle::DockChatCol | Handle::DockPanelCol => CursorStyle::Arrow,
         }
     }
 }
@@ -117,6 +146,15 @@ pub(crate) struct Layout {
     /// `None` until the Explorer grip is first dragged: the body fills the panel.
     pub files_h: Option<f32>,
     pub changes_h: f32,
+    /// Width of the panel column.
+    pub dock_w: f32,
+    /// Height of the terminal card under the chat.
+    pub dock_bottom_h: f32,
+    /// Height of the browser card when a terminal card shares its column;
+    /// `None` splits the column in half.
+    pub dock_browser_h: Option<f32>,
+    /// Height of the panel row in the "below" arrangement.
+    pub dock_row_h: f32,
     splits: HashMap<String, [f32; 2]>,
     pub drag: Option<Drag>,
     /// Bounds of the elements a drag seeds from, measured as they paint.
@@ -186,6 +224,10 @@ impl Layout {
             panel_w: num(&map, K_PANEL).filter(|n| *n != 0.).map_or(PANEL_DEFAULT, |n| n.clamp(PANEL_MIN, PANEL_MAX)),
             files_h: num(&map, K_FILES).filter(|n| *n >= CARD_MIN),
             changes_h: num(&map, K_CHANGES).filter(|n| *n >= CARD_MIN).unwrap_or(CHANGES_DEFAULT),
+            dock_w: num(&map, K_DOCK_W).filter(|n| *n >= DOCK_MIN).unwrap_or(DOCK_DEFAULT),
+            dock_bottom_h: num(&map, K_DOCK_BOTTOM).filter(|n| *n >= DOCK_CARD_MIN).unwrap_or(DOCK_BOTTOM_DEFAULT),
+            dock_browser_h: num(&map, K_DOCK_BROWSER).filter(|n| *n >= DOCK_CARD_MIN),
+            dock_row_h: num(&map, K_DOCK_ROW).filter(|n| *n >= DOCK_CARD_MIN).unwrap_or(DOCK_ROW_DEFAULT),
             splits,
             drag: None,
             measured: Default::default(),
@@ -206,6 +248,13 @@ impl Layout {
             None => map.remove(K_FILES),
         };
         map.insert(K_CHANGES.into(), Value::from(self.changes_h.round() as i64));
+        map.insert(K_DOCK_W.into(), Value::from(self.dock_w.round() as i64));
+        map.insert(K_DOCK_BOTTOM.into(), Value::from(self.dock_bottom_h.round() as i64));
+        match self.dock_browser_h {
+            Some(h) => map.insert(K_DOCK_BROWSER.into(), Value::from(h.round() as i64)),
+            None => map.remove(K_DOCK_BROWSER),
+        };
+        map.insert(K_DOCK_ROW.into(), Value::from(self.dock_row_h.round() as i64));
         let mut splits: Vec<_> = self.splits.iter().collect();
         splits.sort_by(|a, b| a.0.cmp(b.0));
         for (sid, [a, b]) in splits {
@@ -248,12 +297,6 @@ impl Layout {
     /// Chat | side flex ratios for a session.
     pub(crate) fn split(&self, session_id: &str) -> [f32; 2] {
         self.splits.get(session_id).copied().unwrap_or(SPLIT_DEFAULT)
-    }
-
-    /// The share of the split the chat takes.
-    pub(crate) fn chat_share(&self, session_id: &str) -> f32 {
-        let [a, b] = self.split(session_id);
-        a / (a + b)
     }
 
     /// Advances the sidebar collapse/expand animation. Returns `true` while
@@ -322,7 +365,7 @@ impl Layout {
         self.drag.as_ref().is_some_and(|d| d.handle == handle)
     }
 
-    fn measured(&self, handle: Handle) -> Option<Bounds<Pixels>> {
+    pub(crate) fn measured(&self, handle: Handle) -> Option<Bounds<Pixels>> {
         self.measured.borrow().get(&handle).copied()
     }
 }
@@ -360,6 +403,18 @@ pub(crate) fn split_sizes(start: [f32; 2], dx: f32, span: f32) -> [f32; 2] {
 }
 
 /// `useCardResize`: at least 80px, at most `max_frac` of the window.
+/// The panel column dragged by `dx` (left grows it), in `300px..=75%` of the row.
+pub(crate) fn dock_width(start: f32, dx: f32, span: f32) -> f32 {
+    let max = if span > 0. { (span * DOCK_MAX_FRAC).max(DOCK_MIN) } else { f32::MAX };
+    (start - dx).clamp(DOCK_MIN, max)
+}
+
+/// A card stacked with another in a column of `span`: both keep `DOCK_CARD_MIN`.
+pub(crate) fn stacked_height(start: f32, grow: f32, span: f32) -> f32 {
+    let max = if span > 0. { (span - DOCK_CARD_MIN - 4.).max(DOCK_CARD_MIN) } else { f32::MAX };
+    (start + grow).clamp(DOCK_CARD_MIN, max)
+}
+
 pub(crate) fn card_height(start: f32, dy: f32, viewport_h: f32, max_frac: f32) -> f32 {
     (start + dy).min(viewport_h * max_frac).max(CARD_MIN)
 }
@@ -376,8 +431,19 @@ impl CodibyApp {
             // Seeds from the rendered height so the card does not jump.
             Handle::FilesCard => l.files_h.or_else(|| l.measured(handle).map(|b| f32::from(b.size.height))).unwrap_or(FILES_FALLBACK),
             Handle::ChangesCard => l.changes_h,
+            Handle::DockGap => l.measured(Handle::DockPanelCol).map_or(l.dock_w, |b| f32::from(b.size.width)),
+            Handle::DockBottom => l.dock_bottom_h,
+            Handle::DockBrowser => l.dock_browser_h.or_else(|| l.measured(Handle::DockPanelCol).map(|b| (f32::from(b.size.height) - 4.) / 2.)).unwrap_or(300.),
+            Handle::DockRow => l.dock_row_h,
+            Handle::DockArea | Handle::DockChatCol | Handle::DockPanelCol => 0.,
         };
-        let span = l.measured(Handle::Split).map_or(0., |b| f32::from(b.size.width));
+        let span = match handle {
+            Handle::DockGap => l.measured(Handle::DockArea).map_or(0., |b| f32::from(b.size.width)),
+            Handle::DockBottom => l.measured(Handle::DockChatCol).map_or(0., |b| f32::from(b.size.height)),
+            Handle::DockBrowser => l.measured(Handle::DockPanelCol).map_or(0., |b| f32::from(b.size.height)),
+            Handle::DockRow => l.measured(Handle::DockArea).map_or(0., |b| f32::from(b.size.height)),
+            _ => l.measured(Handle::Split).map_or(0., |b| f32::from(b.size.width)),
+        };
         self.layout.drag = Some(Drag { handle, origin, start, start_sizes, split_key, span });
         cx.notify();
     }
@@ -387,7 +453,7 @@ impl CodibyApp {
         let dx = f32::from(pos.x - d.origin.x);
         let dy = f32::from(pos.y - d.origin.y);
         let vh = f32::from(window.viewport_size().height);
-        let (handle, start) = (d.handle, d.start);
+        let (handle, start, span) = (d.handle, d.start, d.span);
         match handle {
             Handle::Sidebar => self.layout.sidebar_w = sidebar_width(start, dx),
             Handle::Panel => self.layout.panel_w = panel_width(start, dx),
@@ -399,8 +465,29 @@ impl CodibyApp {
             }
             Handle::FilesCard => self.layout.files_h = Some(card_height(start, dy, vh, 0.85)),
             Handle::ChangesCard => self.layout.changes_h = card_height(start, dy, vh, 0.8),
+            Handle::DockGap => self.layout.dock_w = dock_width(start, dx, span),
+            Handle::DockBottom => self.layout.dock_bottom_h = stacked_height(start, -dy, span),
+            Handle::DockBrowser => self.layout.dock_browser_h = Some(stacked_height(start, dy, span)),
+            Handle::DockRow => self.layout.dock_row_h = stacked_height(start, -dy, span),
+            Handle::DockArea | Handle::DockChatCol | Handle::DockPanelCol => {}
         }
         cx.notify();
+    }
+
+    /// Double click on a card gap: back to the default size. Returns whether
+    /// the handle has one.
+    pub(crate) fn reset_size(&mut self, handle: Handle, cx: &mut Context<Self>) -> bool {
+        match handle {
+            Handle::DockGap => self.layout.dock_w = DOCK_DEFAULT,
+            Handle::DockBottom => self.layout.dock_bottom_h = DOCK_BOTTOM_DEFAULT,
+            Handle::DockBrowser => self.layout.dock_browser_h = None,
+            Handle::DockRow => self.layout.dock_row_h = DOCK_ROW_DEFAULT,
+            _ => return false,
+        }
+        self.layout.drag = None;
+        self.layout.save();
+        cx.notify();
+        true
     }
 
     pub(crate) fn end_drag(&mut self, cx: &mut Context<Self>) {
@@ -429,6 +516,9 @@ impl CodibyApp {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
+                    if ev.click_count == 2 && this.reset_size(handle, cx) {
+                        return;
+                    }
                     this.begin_drag(handle, ev.position, cx);
                 }),
             )
@@ -453,41 +543,6 @@ impl CodibyApp {
             .w(px(EDGE_HANDLE))
             .when_held(held, theme::alpha(c, 0.6))
             .hover(move |s| s.bg(theme::alpha(c, 0.4)))
-    }
-
-    /// The right panel's left-edge handle: #7c5cff at 40% on hover, 60% held.
-    pub(crate) fn panel_handle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let held = self.layout.dragging(Handle::Panel);
-        let c = theme::rgb(0x7c5cff);
-        self.resize_handle(Handle::Panel, cx)
-            .absolute()
-            .top_0()
-            .left_0()
-            .h_full()
-            .w(px(EDGE_HANDLE))
-            .when_held(held, theme::alpha(c, 0.6))
-            .hover(move |s| s.bg(theme::alpha(c, 0.4)))
-    }
-
-    /// Between the chat and the side pane: a 2×32 bar, blue-500 at 50% on hover.
-    pub(crate) fn split_handle(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let held = self.layout.dragging(Handle::Split);
-        let blue = theme::alpha(theme::rgb(0x3b82f6), 0.5);
-        self.resize_handle(Handle::Split, cx)
-            .group("split-handle")
-            .w(px(SPLIT_HANDLE))
-            .h_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .w(px(2.))
-                    .h(px(32.))
-                    .rounded(px(4.))
-                    .bg(if held { blue } else { theme::border() })
-                    .group_hover("split-handle", move |s| s.bg(blue)),
-            )
     }
 
     /// `ResizeGrip`: the 8px bar under a card body, its pill #7c5cff on hover.

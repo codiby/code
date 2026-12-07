@@ -706,19 +706,6 @@ impl CodibyApp {
                 .flex_col()
                 .child(
                     div()
-                        .h(px(32.))
-                        .flex_none()
-                        .border_b_1()
-                        .border_color(theme::border())
-                        .flex()
-                        .items_center()
-                        .justify_end()
-                        .px(px(8.))
-                        .gap(px(2.))
-                        .child(self.render_header_chips(cx)),
-                )
-                .child(
-                    div()
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
@@ -735,19 +722,6 @@ impl CodibyApp {
             .min_w_0()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(px(32.))
-                    .flex_none()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .px(px(8.))
-                    .gap(px(2.))
-                    .child(self.render_header_chips(cx)),
-            )
             .child(
                 div()
                     .flex_1()

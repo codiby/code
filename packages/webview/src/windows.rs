@@ -389,6 +389,9 @@ impl WebView {
         self.shared.visible.get()
     }
 
+    /// Rounded corners are a macOS-only touch; WebView2 keeps square ones.
+    pub fn set_corner_radius(&self, _radius: f64) {}
+
     pub fn set_visible(&self, visible: bool) {
         self.shared.visible.set(visible);
         if let Some(core) = self.shared.core() {

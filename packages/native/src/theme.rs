@@ -56,6 +56,31 @@ fn remap(hex: u32) -> u32 {
 pub fn statusbar_bg() -> Rgba { pick(0x131418, 0xe9e8ee) }
 
 
+// ── Panel cards (the card layout of the session view) ─────────────────────
+// Dark values from the card mockup; light values sit on the existing light ramp.
+
+/// Panel cards (terminal, browser, side drawer).
+pub fn card_bg() -> Rgba { pick(0x0b0b0d, 0xfbfbfd) }
+/// The chat card.
+pub fn chat_card_bg() -> Rgba { pick(0x121214, 0xffffff) }
+pub fn card_border() -> Rgba { pick(0x232327, 0xdddbe5) }
+pub fn card_surface() -> Rgba { pick(0x17171a, 0xf0eff5) }
+pub fn card_surface_2() -> Rgba { pick(0x1d1d21, 0xe4e2ec) }
+pub fn card_line() -> Rgba { pick(0x26262b, 0xe6e4ed) }
+pub fn card_line_2() -> Rgba { pick(0x323238, 0xd4d2dd) }
+pub fn ink() -> Rgba { pick(0xe9e7e4, 0x1d1c24) }
+pub fn ink_2() -> Rgba { pick(0xb5b2ad, 0x3f3e49) }
+pub fn ink_muted() -> Rgba { pick(0x77746f, 0x7a7986) }
+pub fn amber() -> Rgba { pick(0xf0a33a, 0xc27a12) }
+pub fn amber_hi() -> Rgba { pick(0xffbf5e, 0xa86508) }
+/// Active button fill: dark brown under the amber text.
+pub fn amber_fill() -> Rgba { pick(0x2a1f12, 0xfdf3e3) }
+pub fn amber_edge() -> Rgba { pick(0x5a3f1c, 0xecd3a8) }
+pub fn card_violet() -> Rgba { pick(0x8b6cf6, 0x6d4fe0) }
+pub fn card_green() -> Rgba { pick(0x3fd68f, 0x1f9d6b) }
+pub fn card_red() -> Rgba { pick(0xff6b6b, 0xc9483b) }
+pub fn card_blue() -> Rgba { pick(0x6aa8ff, 0x2563eb) }
+
 pub const FONT_SANS: &str = "Geist";
 pub const FONT_MONO: &str = "Geist Mono";
 
