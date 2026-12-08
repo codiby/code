@@ -857,7 +857,7 @@ impl CodibyApp {
 
     /// Reconciles live terminals, docked browsers/mockups, file preview, and docked
     /// tools into `self.dock.panes[sid]`: prunes closed items and inserts new ones.
-    fn sync_session_panes(&mut self, sid: &str, in_split: bool) {
+    fn sync_session_panes(&mut self, sid: &str) {
         self.ensure_terminals_sync_check(sid);
         let mut alive: HashSet<PaneTab> = HashSet::new();
         let mut ordered_new: Vec<(PaneTab, Slot, bool)> = Vec::new();
@@ -873,28 +873,23 @@ impl CodibyApp {
             let names: Vec<String> = self.browsers.tabs_for(sid).map(|t| t.name.clone()).collect();
             for name in names {
                 let slot = self.browser_slot(sid, &name);
-                if in_split && slot == Slot::Below {
-                    continue;
-                }
                 let tab = PaneTab::Browser(name);
                 alive.insert(tab.clone());
                 ordered_new.push((tab, slot, false));
             }
         }
         // 3. Terminals
-        if !in_split {
-            let panel_open = self.terminals.open.contains(sid);
-            if let Some(list) = self.terminals.lists.get(sid).cloned() {
-                for sh in list {
-                    let tab = PaneTab::Term(sh.proc_id.clone());
-                    let existing_slot = self.dock.panes.get(sid).and_then(|sp| sp.find_tab_slot(&tab)).map(|(s, _)| s);
-                    let slot = existing_slot.unwrap_or_else(|| self.slot_of(&sh.proc_id));
-                    if slot == Slot::Panel && !panel_open {
-                        continue;
-                    }
-                    alive.insert(tab.clone());
-                    ordered_new.push((tab, slot, false));
+        let panel_open = self.terminals.open.contains(sid);
+        if let Some(list) = self.terminals.lists.get(sid).cloned() {
+            for sh in list {
+                let tab = PaneTab::Term(sh.proc_id.clone());
+                let existing_slot = self.dock.panes.get(sid).and_then(|sp| sp.find_tab_slot(&tab)).map(|(s, _)| s);
+                let slot = existing_slot.unwrap_or_else(|| self.slot_of(&sh.proc_id));
+                if slot == Slot::Panel && !panel_open {
+                    continue;
                 }
+                alive.insert(tab.clone());
+                ordered_new.push((tab, slot, false));
             }
         }
         // 4. Docked Tools (Explorer / Search / Changes)
@@ -1595,24 +1590,14 @@ impl CodibyApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let group = self.active_split_group();
-        let in_split = group.is_some();
-        if !in_split && self.is_session_empty(id) {
+        if self.is_session_empty(id) {
             self.ensure_stage_git(cx);
         }
         self.ensure_terminals(id, cx);
-        self.sync_session_panes(id, in_split);
+        self.sync_session_panes(id);
         let dragging = self.drag_active(cx);
         #[cfg(target_os = "macos")]
         self.sync_browser_visibility();
-
-        let chat = match &group {
-            Some(group) => {
-                let term_sheet = self.render_terminal_pane(id, true, window, cx);
-                let sheet = self.render_drawer(true, cx).or(term_sheet);
-                self.render_split_chats(group, sheet, window, cx).into_any_element()
-            }
-            None => self.render_chat(id, window, cx).into_any_element(),
-        };
 
         let (panel_tree, below_tree) = self
             .dock
@@ -1630,15 +1615,31 @@ impl CodibyApp {
 
         let mode = if panel_el.is_none() { PanelMode::Hidden } else { self.dock.mode };
 
-        let chat_card = card(theme::chat_card_bg())
-            .relative()
-            .size_full()
-            .child(header)
-            .children(banner)
-            .child(div().flex_1().min_h_0().w_full().child(chat))
-            .when(dragging != DragKind::None, |d| d.children(self.chat_drop_zones(id, dragging, mode, cx)));
+        let chat_area: AnyElement = match &group {
+            Some(group) => {
+                // Split view: each grouped agent gets its own standalone floating card.
+                let sheet = self.render_drawer(true, cx);
+                div()
+                    .relative()
+                    .size_full()
+                    .child(self.render_split_chats(group, sheet, banner, window, cx))
+                    .when(dragging != DragKind::None, |d| d.children(self.chat_drop_zones(id, dragging, mode, cx)))
+                    .into_any_element()
+            }
+            None => {
+                let chat = self.render_chat(id, window, cx).into_any_element();
+                card(theme::chat_card_bg())
+                    .relative()
+                    .size_full()
+                    .child(header)
+                    .children(banner)
+                    .child(div().flex_1().min_h_0().w_full().child(chat))
+                    .when(dragging != DragKind::None, |d| d.children(self.chat_drop_zones(id, dragging, mode, cx)))
+                    .into_any_element()
+            }
+        };
 
-        // The chat column: the chat card, and any split panes docked under it.
+        // The chat column: the chat card (or split agent cards), and any split panes docked under it.
         let chat_col = |below: Option<AnyElement>, this: &Self, cx: &mut Context<Self>| {
             div()
                 .relative()
@@ -1648,7 +1649,7 @@ impl CodibyApp {
                 .flex()
                 .flex_col()
                 .child(this.measure(Handle::DockChatCol))
-                .child(div().flex_1().min_h_0().child(chat_card))
+                .child(div().flex_1().min_h_0().child(chat_area))
                 .when_some(below, |d, b| {
                     d.child(this.gap_handle(Handle::DockBottom, cx))
                         .child(div().h(px(this.layout.dock_bottom_h)).flex_none().child(b))

@@ -433,7 +433,7 @@ impl CodibyApp {
             })
             .filter(|sid| self.session_has_browser(sid) && !self.browsers.detached.contains_key(*sid));
         let panel_shown = self.dock.mode != crate::dock::PanelMode::Hidden;
-        let below_shown = self.active_split_group().is_none();
+        let below_shown = true;
         for t in &self.browsers.tabs {
             let on = if self.browsers.detached.contains_key(&t.session_id) {
                 self.browsers.active.get(&t.session_id) == Some(&t.name)

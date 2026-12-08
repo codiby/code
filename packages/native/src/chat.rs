@@ -2,6 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::text::TextViewStyle;
@@ -755,24 +756,30 @@ impl CodibyApp {
             .children(self.render_terminals_bar(id, cx))
     }
 
-    /// Renders 2 or 3 Dia-grouped sessions side by side, each with its own
-    /// virtualized thread, header bar, ungroup button, and click-to-focus composer.
+    /// Renders 2 or 3 Dia-grouped sessions side by side as standalone floating
+    /// cards (`card(theme::chat_card_bg())`), each with its own header bar,
+    /// status dot, per-agent badges, virtualized thread, and composer.
     pub(crate) fn render_split_chats(
         &self,
         group: &[String],
         mut bottom_sheet: Option<AnyElement>,
+        mut update_banner: Option<AnyElement>,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let pal = self.active_space_palette();
         let n = group.len().min(3);
-        let mut row = div().size_full().min_w_0().flex().flex_row();
+        let mut row = div().size_full().min_w_0().flex().flex_row().gap(px(crate::ui::CARD_GAP));
 
         for (slot, sid) in group.iter().take(n).enumerate() {
-            self.sync_thread_slot(slot, sid, cx);
             let focused = self.active.as_deref() == Some(sid.as_str());
+            let is_empty = self.is_session_empty(sid);
+            if !is_empty {
+                self.sync_thread_slot(slot, sid, cx);
+            }
             let sess = self.sessions.iter().find(|s| s.id == *sid);
             let title = sess.map(|s| s.name.clone()).unwrap_or_else(|| "Session".into());
+            let is_bypass = sess.is_some_and(|s| s.permission_mode == "bypassPermissions");
             let dot = sess.map(|s| self.dot_state(s)).unwrap_or(crate::views::activity::Dot::Idle);
             let (dot_color, dot_filled) = match dot {
                 crate::views::activity::Dot::Working => (theme::dot_run(), true),
@@ -786,159 +793,295 @@ impl CodibyApp {
             let focus_id = sid.clone();
             let reply_id = sid.clone();
             let ungroup_id = sid.clone();
+            let empty_click_id = sid.clone();
 
             let pane_header = div()
                 .id(SharedString::from(format!("split-hdr-{sid}")))
                 .relative()
-                .h(px(34.))
+                .h(px(crate::ui::CARD_BAR_H))
+                .w_full()
                 .flex_none()
-                .px(px(10.))
+                .px(px(12.))
                 .border_b_1()
-                .border_color(theme::border())
-                .bg(if focused { theme::surface() } else { theme::surface_light() })
+                .border_color(theme::card_line())
                 .flex()
                 .items_center()
-                .gap(px(7.))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.active.as_deref() != Some(focus_id.as_str()) {
-                        this.select_session(focus_id.clone(), cx);
-                    }
-                }))
+                .justify_between()
+                .gap(px(8.))
+                .when(!focused, |d| d.cursor_pointer())
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                        if this.active.as_deref() != Some(focus_id.as_str()) {
+                            this.select_session(focus_id.clone(), cx);
+                        } else if ev.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    }),
+                )
                 .when(focused, |d| {
                     d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(pal.accent))
                 })
                 .child(
                     div()
-                        .size(px(6.5))
-                        .flex_none()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(dot_color)
-                        .when(dot_filled, |d| d.bg(dot_color)),
-                )
-                .child(
-                    div()
                         .flex_1()
                         .min_w_0()
-                        .truncate()
-                        .text_size(px(12.))
-                        .font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                        .text_color(if focused { theme::zinc_100() } else { theme::zinc_400() })
-                        .child(title.clone()),
-                )
-                .when(focused, |d| d.child(self.render_header_chips(cx)))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("split-ungroup-{sid}")))
-                        .size(px(22.))
-                        .flex_none()
-                        .rounded(px(5.))
+                        .overflow_hidden()
                         .flex()
                         .items_center()
-                        .justify_center()
-                        .hover(|s| s.bg(theme::surface_lighter()))
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.ungroup_session(&ungroup_id, cx);
-                        }))
-                        .child(icon(IconName::X, 12., theme::zinc_500())),
-                );
-
-            let thread = list(
-                self.pane_list(slot).clone(),
-                cx.processor(move |this, ix, window, cx| this.render_chat_row_slot(slot, ix, window, cx)),
-            )
-            .size_full();
-
-            let pane_focus_id = sid.clone();
-            let scroll_box = div()
-                .id(SharedString::from(format!("split-scroll-{slot}")))
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .when(focused, |d| {
-                    d.track_focus(&self.thread_focus)
-                        .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
-                })
-                .on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(move |this, _, window, cx| {
-                        if this.active.as_deref() != Some(pane_focus_id.as_str()) {
-                            this.select_session(pane_focus_id.clone(), cx);
-                        }
-                        this.thread_focus.focus(window, cx);
-                    }),
+                        .gap(px(7.))
+                        .when(slot == 0, |d| {
+                            d.children(self.render_sidebar_expand_btn(cx))
+                                .child(self.render_space_switcher_chip(cx))
+                        })
+                        .child(
+                            div()
+                                .size(px(6.5))
+                                .flex_none()
+                                .rounded_full()
+                                .border_1()
+                                .border_color(dot_color)
+                                .when(dot_filled, |d| d.bg(dot_color)),
+                        )
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.5))
+                                .font_weight(if focused { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                .text_color(if focused { theme::ink() } else { theme::ink_muted() })
+                                .child(title.clone()),
+                        )
+                        .when(is_bypass, |d| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .h(px(20.))
+                                    .px(px(6.))
+                                    .rounded(px(5.))
+                                    .bg(theme::amber_300_10())
+                                    .flex()
+                                    .items_center()
+                                    .text_size(px(10.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::amber_300())
+                                    .child("Bypass"),
+                            )
+                        }),
                 )
-                .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
-                .child(thread)
-                .when(focused, |d| d.children(self.render_chat_find(cx)));
-
-            let bottom: AnyElement = if focused {
-                div()
-                    .flex_none()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx)))
-                    .into_any_element()
-            } else {
-                div()
-                    .flex_none()
-                    .w_full()
-                    .px(px(14.))
-                    .pt(px(4.))
-                    .pb(px(12.))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("split-reply-{sid}")))
-                            .w_full()
-                            .h(px(42.))
-                            .px(px(14.))
-                            .rounded(px(14.))
-                            .bg(theme::surface_light())
-                            .border_1()
-                            .border_color(theme::border())
-                            .hover(|s| s.border_color(theme::border_light()).bg(theme::surface_lighter()))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.))
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.select_session(reply_id.clone(), cx);
-                                this.composer.update(cx, |s, cx| s.focus(window, cx));
-                            }))
-                            .child(div().flex_1().min_w_0().truncate().text_size(px(12.5)).text_color(theme::zinc_500()).child(format!("Reply to {title}…"))),
-                    )
-                    .into_any_element()
-            };
-
-            let pane_sheet = if focused { bottom_sheet.take() } else { None };
-            let pane = div()
-                .relative()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .overflow_hidden()
-                .when(slot + 1 < n, |d| d.border_r_1().border_color(theme::border()))
-                .flex()
-                .flex_col()
-                .child(pane_header)
                 .child(
                     div()
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .when(focused, |d| {
+                            d.children({
+                                #[cfg(target_os = "macos")]
+                                {
+                                    self.render_detached_browser_chip(cx)
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                {
+                                    None::<AnyElement>
+                                }
+                            })
+                            .children(self.render_remote_status())
+                            .when(!self.connected, |d| d.child(div().size(px(6.5)).rounded_full().bg(theme::dot_err())))
+                            .child(self.render_header_chips(cx))
+                        })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("split-ungroup-{sid}")))
+                                .size(px(22.))
+                                .flex_none()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(theme::card_surface_2()))
+                                .cursor_pointer()
+                                .tooltip(|window, cx| Tooltip::new("Remove from split").build(window, cx))
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.ungroup_session(&ungroup_id, cx);
+                                }))
+                                .child(icon(IconName::X, 12., theme::ink_muted())),
+                        ),
+                );
+
+            let pane_banner = if focused { update_banner.take() } else { None };
+            let pane_sheet = if focused { bottom_sheet.take() } else { None };
+
+            let body: AnyElement = if is_empty {
+                if focused {
+                    div().flex_1().min_h_0().min_w_0().w_full().child(self.render_stage_body(cx)).into_any_element()
+                } else {
+                    let draft_text = self.drafts.get(sid).map(|d| d.text.trim().to_owned()).filter(|t| !t.is_empty());
+                    div()
+                        .id(SharedString::from(format!("split-empty-{sid}")))
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
+                        .w_full()
+                        .cursor_pointer()
                         .flex()
-                        .child(scroll_box),
+                        .flex_col()
+                        .items_center()
+                        .justify_center()
+                        .gap(px(8.))
+                        .px(px(24.))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_session(empty_click_id.clone(), cx);
+                            this.composer.update(cx, |s, cx| s.focus(window, cx));
+                        }))
+                        .child(icon(IconName::MessageSquarePlus, 22., theme::ink_muted()))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme::ink_2())
+                                .child(title.clone()),
+                        )
+                        .child(
+                            div()
+                                .max_w(px(280.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(theme::ink_muted())
+                                .child(draft_text.unwrap_or_else(|| "Click to start chatting with this agent…".into())),
+                        )
+                        .into_any_element()
+                }
+            } else {
+                let thread = list(
+                    self.pane_list(slot).clone(),
+                    cx.processor(move |this, ix, window, cx| this.render_chat_row_slot(slot, ix, window, cx)),
                 )
-                .child(bottom)
+                .size_full();
+
+                let pane_focus_id = sid.clone();
+                let scroll_box = div()
+                    .id(SharedString::from(format!("split-scroll-{slot}")))
+                    .relative()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .when(focused, |d| {
+                        d.track_focus(&self.thread_focus)
+                            .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
+                    })
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            if this.active.as_deref() != Some(pane_focus_id.as_str()) {
+                                this.select_session(pane_focus_id.clone(), cx);
+                            }
+                            this.thread_focus.focus(window, cx);
+                        }),
+                    )
+                    .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
+                    .child(thread)
+                    .when(focused, |d| d.children(self.render_chat_find(cx)));
+
+                let bottom: AnyElement = if focused {
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx)))
+                        .into_any_element()
+                } else {
+                    let draft = self.drafts.get(sid).map(|d| d.text.trim().to_owned()).filter(|t| !t.is_empty());
+                    let has_draft = draft.is_some();
+                    let placeholder = draft.unwrap_or_else(|| format!("Reply to {title}…"));
+                    div()
+                        .flex_none()
+                        .w_full()
+                        .px(px(14.))
+                        .pt(px(4.))
+                        .pb(px(12.))
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("split-reply-{sid}")))
+                                .w_full()
+                                .h(px(42.))
+                                .px(px(14.))
+                                .rounded(px(14.))
+                                .bg(theme::surface_light())
+                                .border_1()
+                                .border_color(theme::border())
+                                .hover(|s| s.border_color(theme::border_light()).bg(theme::surface_lighter()))
+                                .cursor_pointer()
+                                .flex()
+                                .items_center()
+                                .gap(px(8.))
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.select_session(reply_id.clone(), cx);
+                                    this.composer.update(cx, |s, cx| s.focus(window, cx));
+                                }))
+                                .when(has_draft, |d| {
+                                    d.child(
+                                        div()
+                                            .flex_none()
+                                            .px(px(5.))
+                                            .py(px(1.))
+                                            .rounded(px(4.))
+                                            .bg(theme::amber_300_10())
+                                            .text_size(px(10.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme::amber_300())
+                                            .child("Draft"),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .truncate()
+                                        .text_size(px(12.5))
+                                        .text_color(if has_draft { theme::ink_2() } else { theme::zinc_500() })
+                                        .child(placeholder),
+                                ),
+                        )
+                        .into_any_element()
+                };
+
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().flex_1().min_h_0().min_w_0().flex().child(scroll_box))
+                    .child(bottom)
+                    .into_any_element()
+            };
+
+            let focus_border = if pal.is_tinted {
+                pal.accent_border
+            } else {
+                theme::alpha(pal.accent, 0.42)
+            };
+
+            let agent_card = crate::ui::card(theme::chat_card_bg())
+                .id(SharedString::from(format!("split-card-{sid}")))
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .when(focused, |d| d.border_color(focus_border))
+                .child(pane_header)
+                .children(pane_banner)
+                .child(body)
                 .when(focused, |d| d.children(self.render_terminals_bar(sid, cx)))
                 .children(pane_sheet);
 
-            row = row.child(pane);
+            row = row.child(agent_card);
         }
 
         row

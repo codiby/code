@@ -39,13 +39,76 @@ impl CodibyApp {
         self.workspace_frame(header, update_banner, content)
     }
 
+    pub(crate) fn render_sidebar_expand_btn(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.layout.sidebar_collapsed.then(|| {
+            div()
+                .id("canvas-expand-sidebar")
+                .size(px(26.))
+                .flex_none()
+                .rounded(px(7.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .hover(|s| s.bg(theme::surface_light()))
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+                .child(icon(IconName::PanelLeftOpen, 14., theme::zinc_400()))
+                .into_any_element()
+        })
+    }
+
+    pub(crate) fn render_space_switcher_chip(&self, cx: &mut Context<Self>) -> AnyElement {
+        let pal = self.active_space_palette();
+        let active_space = self.active_space_section();
+        let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "All Spaces".into());
+        div()
+            .id("project-switcher")
+            .h(px(24.))
+            .px(px(7.))
+            .flex_none()
+            .rounded(px(6.))
+            .bg(if active_space.is_some() { pal.accent_soft } else { theme::surface_light() })
+            .border_1()
+            .border_color(if active_space.is_some() { pal.accent_border } else { theme::border() })
+            .hover(|s| s.bg(theme::surface_lighter()))
+            .cursor_pointer()
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.spaces.switcher_open = !this.spaces.switcher_open;
+                this.spaces.tint_popover = false;
+                cx.notify();
+            }))
+            .child(if let Some(sec) = active_space {
+                div()
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(pal.accent)
+                    .child(crate::spaces::space_initial(&sec.name))
+                    .into_any_element()
+            } else {
+                icon(IconName::Layers, 11.5, theme::zinc_300()).into_any_element()
+            })
+            .child(
+                div()
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(if active_space.is_some() { pal.accent } else { theme::zinc_200() })
+                    .child(space_label),
+            )
+            .child(icon(IconName::ChevronsUpDown, 11., theme::zinc_500()))
+            .into_any_element()
+    }
+
     /// In-card Arc header (`canvas-header`): everything lives inside the floating
     /// rounded card — no separate outer titlebar or statusbar.
     fn render_canvas_header(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let pal = self.active_space_palette();
-        let active_space = self.active_space_section();
         let session = self.active_session();
-        let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "All Spaces".into());
         let title = match self.nav {
             NavView::Inbox => "Inbox".into(),
             NavView::Board => "Sessions Board".into(),
@@ -84,62 +147,8 @@ impl CodibyApp {
                     .flex()
                     .items_center()
                     .gap(px(7.))
-                    .when(self.layout.sidebar_collapsed, |d| {
-                        d.child(
-                            div()
-                                .id("canvas-expand-sidebar")
-                                .size(px(26.))
-                                .flex_none()
-                                .rounded(px(7.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .hover(|s| s.bg(theme::surface_light()))
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
-                                .child(icon(IconName::PanelLeftOpen, 14., theme::zinc_400())),
-                        )
-                    })
-                    .child(
-                        div()
-                            .id("project-switcher")
-                            .h(px(24.))
-                            .px(px(7.))
-                            .flex_none()
-                            .rounded(px(6.))
-                            .bg(if active_space.is_some() { pal.accent_soft } else { theme::surface_light() })
-                            .border_1()
-                            .border_color(if active_space.is_some() { pal.accent_border } else { theme::border() })
-                            .hover(|s| s.bg(theme::surface_lighter()))
-                            .cursor_pointer()
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.spaces.switcher_open = !this.spaces.switcher_open;
-                                this.spaces.tint_popover = false;
-                                cx.notify();
-                            }))
-                            .child(if let Some(sec) = active_space {
-                                div()
-                                    .font_family(theme::FONT_MONO)
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(pal.accent)
-                                    .child(crate::spaces::space_initial(&sec.name))
-                                    .into_any_element()
-                            } else {
-                                icon(IconName::Layers, 11.5, theme::zinc_300()).into_any_element()
-                            })
-                            .child(
-                                div()
-                                    .text_size(px(11.5))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(if active_space.is_some() { pal.accent } else { theme::zinc_200() })
-                                    .child(space_label),
-                            )
-                            .child(icon(IconName::ChevronsUpDown, 11., theme::zinc_500())),
-                    )
+                    .children(self.render_sidebar_expand_btn(cx))
+                    .child(self.render_space_switcher_chip(cx))
                     .child(
                         div()
                             .min_w_0()

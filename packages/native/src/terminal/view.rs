@@ -34,6 +34,7 @@ impl CodibyApp {
     /// Renders the terminal pane: as a responsive bottom sheet when inside a
     /// Dia split view (`as_sheet == true`), or as the standard side pane in
     /// normal single-session mode (`as_sheet == false`).
+    #[allow(dead_code)]
     pub(crate) fn render_terminal_pane(&mut self, sid: &str, as_sheet: bool, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.ensure_terminals(sid, cx);
         if !self.terminals.open.contains(sid) {

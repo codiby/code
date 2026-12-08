@@ -856,8 +856,6 @@ impl Render for CodibyApp {
         // Native `cx-html` views sit above the window's content: keep them
         // out of the way of anything drawn over the chat.
         let in_split = self.nav == NavView::Sessions && self.active_split_group().is_some();
-        let term_sheet_open = in_split
-            && self.active.as_deref().is_some_and(|sid| self.terminals.open.contains(sid));
         let drawer_sheet_open = in_split && self.right.drawer.is_some();
         #[cfg(target_os = "macos")]
         crate::markdown::begin_frame(
@@ -871,7 +869,6 @@ impl Render for CodibyApp {
                 || spotlight.is_some()
                 || self.dock.menu_open
                 || drawer_sheet_open
-                || term_sheet_open
                 || viewer.is_some(),
         );
         self.sync_right_panel(window, cx);
@@ -879,7 +876,6 @@ impl Render for CodibyApp {
             match self.right.drawer {
                 Some(crate::right_panel::Drawer::Resources) => Some("resources"),
                 Some(crate::right_panel::Drawer::Agents) => Some("agents"),
-                None if term_sheet_open => Some("terminal"),
                 None => None,
             }
         } else {
