@@ -13,7 +13,6 @@ import {
 import { homedir } from 'os';
 import { join } from 'path';
 import { z } from 'zod';
-import { tool } from '@anthropic-ai/claude-agent-sdk';
 import { log as bridgeLog } from '../lib/logger';
 import type {
   HttpMethod,
@@ -162,12 +161,16 @@ export function createPluginServerHost(
           `plugin "${manifest.id}" tool name "${prefixed}" is ${prefixed.length} chars (max ${TOOL_NAME_LIMIT}).`,
         );
       }
-      const def = tool(prefixed, description, inputShape, async (args) => {
-        const result = await (handler as (a: unknown) => Promise<SdkToolResult>)(args);
-        // CallToolResult shape: { content: [...], isError?: boolean }
-        return { content: result.content, ...(result.isError ? { isError: true } : {}) };
-      });
-      runtime.sdkTools.push(def as RegisteredSdkTool);
+      const def: RegisteredSdkTool = {
+        name: prefixed,
+        description,
+        inputSchema: inputShape,
+        handler: async (args) => {
+          const result = await (handler as (a: unknown) => Promise<SdkToolResult>)(args);
+          return { content: result.content, ...(result.isError ? { isError: true } : {}) };
+        },
+      };
+      runtime.sdkTools.push(def);
     },
 
     storage: makePluginStorage(manifest.id),

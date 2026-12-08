@@ -60,20 +60,43 @@ describe('PR link tools', () => {
     } finally { await client.close(); server.stop(true); }
   });
 
-  test('writing a mockup never raises an approval card', async () => {
+  test('exposes the unified session, browser, terminal, and mockup tools on codiby-code with no duplicates', async () => {
     const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: handleMcpRequest });
     const client = new Client({ name: 'mockup-test', version: '1' });
     try {
       await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', server.url)));
       const { tools } = await client.listTools();
-      expect(tools.some(t => t.name === 'ui_mockup_write')).toBe(true);
+      const names = new Set(tools.map(t => t.name));
+      // Every provider connects to the single `codiby-code` MCP server and gets
+      // the full browser, terminal, mockup, requirements, and session tool set.
+      for (const expected of [
+        'rename_session',
+        'mockup_write',
+        'mockup_edit',
+        'mockup_read',
+        'browser_open',
+        'browser_close',
+        'browser_snapshot',
+        'browser_click',
+        'browser_type',
+        'browser_navigate',
+        'spawn_terminal',
+        'suggest_archive',
+        'suggest_new_session',
+      ]) {
+        expect(names.has(expected)).toBe(true);
+      }
+      // Legacy duplicated `ui_*` mirrors are gone.
+      for (const legacy of ['ui_rename_session', 'ui_mockup_write', 'ui_browser_open', 'ui_browser_close', 'ui_suggest_archive']) {
+        expect(names.has(legacy)).toBe(false);
+      }
       // The mockup IS the answer the user asked for; a prompt in front of it
-      // can only delay it. Both servers expose the write, so both are listed.
-      expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code__ui_mockup_write')).toBe(true);
-      expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code-sdk__mockup_write')).toBe(true);
+      // can only delay it.
+      expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code__mockup_write')).toBe(true);
+      expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code__rename_session')).toBe(true);
       // Running the requirements executes shell commands — it stays behind the
       // normal flow, and is the nearest neighbour worth guarding against drift.
-      expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code-sdk__run_requirements')).toBe(false);
+      expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code__run_requirements')).toBe(false);
     } finally { await client.close(); server.stop(true); }
   });
 

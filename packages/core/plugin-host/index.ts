@@ -1,7 +1,7 @@
 /**
  * Plugin host singleton — loads plugins from `~/.codiby/plugins/<id>/` at
  * bridge startup, dispatches `/plugins/<id>/...` HTTP requests, and exposes
- * registered SDK tools to the in-process `codiby-code-sdk` MCP server.
+ * registered tools on the unified `codiby-code` MCP server.
  *
  * Plugins are sideloaded folders with this layout:
  *
@@ -16,7 +16,7 @@
  *   - `dispatch(req, url)`          handle a `/plugins/<id>/<path>` request
  *   - `serveStatic(url)`            serve `/plugins/<id>/static/...` files
  *   - `getPluginListEntries()`      payload for `GET /plugins`
- *   - `getSdkToolDefs()`            tools to merge into `codiby-code-sdk`
+ *   - `getSdkToolDefs()`            tools to merge into `codiby-code`
  */
 import { existsSync, readFileSync, readdirSync, statSync } from 'fs';
 import { join, extname } from 'path';

@@ -80,17 +80,12 @@ export const PLAN_READ_ONLY_TOOLS = new Set(['Read', 'Glob', 'Grep']);
 export const PLAN_DENY_TOOLS = new Set(['Edit', 'Write', 'NotebookEdit', 'Bash']);
 
 /**
- * In-process SDK MCP tools that are always auto-approved regardless of
+ * Built-in `codiby-code` MCP tools that are always auto-approved regardless of
  * permission mode. These are safe, UI-only operations (no filesystem or
  * network side effects) that the model should be able to trigger freely.
  */
 export const ALWAYS_AUTO_APPROVE_TOOLS = new Set([
-  'mcp__codiby-code-sdk__rename_session',
-  // Same operation over HTTP. Codex and OpenCode never see the SDK server
-  // (neither can re-host an in-process one), so this is the only rename tool
-  // they have — it needs the same pre-approval or the naming policy in the
-  // system prompt would raise an approval card on their very first turn.
-  'mcp__codiby-code__ui_rename_session',
+  'mcp__codiby-code__rename_session',
   // Invoking the plan tool is not the decision point — the tool's own handler
   // (mcp.ts) raises a second, richer permission request carrying the plan
   // markdown, and that's what the user actually approves or rejects. Prompting
@@ -101,11 +96,11 @@ export const ALWAYS_AUTO_APPROVE_TOOLS = new Set([
   // requirements panel, and a requirement only becomes binding once the user
   // approves it. `run_requirements` is deliberately NOT here — it executes
   // shell commands and goes through the normal permission flow.
-  'mcp__codiby-code-sdk__set_target',
-  'mcp__codiby-code-sdk__add_requirements',
-  'mcp__codiby-code-sdk__edit_requirement',
-  'mcp__codiby-code-sdk__attach_requirement_image',
-  'mcp__codiby-code-sdk__propose_change',
+  'mcp__codiby-code__set_target',
+  'mcp__codiby-code__add_requirements',
+  'mcp__codiby-code__edit_requirement',
+  'mcp__codiby-code__attach_requirement_image',
+  'mcp__codiby-code__propose_change',
   // Read-only view of this session's own port forwards. Opening one binds a
   // public listener and stays behind the normal permission flow; reading the
   // list back does nothing and the agent has to check it before forwarding.
@@ -124,16 +119,13 @@ export const ALWAYS_AUTO_APPROVE_TOOLS = new Set([
   // pure friction: the mockup IS the answer the user asked for, so the only
   // thing the prompt can do is delay it. Auto-approved in every mode,
   // including plan — sketching a UI is exactly what planning looks like.
-  'mcp__codiby-code__ui_mockup_write',
-  'mcp__codiby-code-sdk__mockup_write',
+  'mcp__codiby-code__mockup_write',
   // Suggesting an archive only puts a dismissible pill above the composer;
   // archiving itself still takes the user's click or shortcut.
-  'mcp__codiby-code__ui_suggest_archive',
-  'mcp__codiby-code-sdk__suggest_archive',
+  'mcp__codiby-code__suggest_archive',
   // Same for offering a new session: it shows a card, and creating the
   // session takes the user's click.
-  'mcp__codiby-code__ui_suggest_new_session',
-  'mcp__codiby-code-sdk__suggest_new_session',
+  'mcp__codiby-code__suggest_new_session',
 ]);
 
 /**

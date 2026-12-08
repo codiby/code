@@ -9,15 +9,9 @@ import {
 import { ALWAYS_AUTO_APPROVE_TOOLS } from '../config/config';
 
 describe('Codiby system prompt', () => {
-  test('names a rename tool each provider can actually reach', () => {
-    // Only Claude gets the in-process SDK server; Codex and OpenCode cannot
-    // re-host one, so the prompt has to offer the HTTP tool as the fallback or
-    // two of the three providers are told to call something they don't have.
+  test('names a rename tool every provider can reach on the unified MCP server', () => {
     expect(CODIBY_CODE_SYSTEM_PROMPT_APPEND).toContain('rename_session');
-    expect(CODIBY_CODE_SYSTEM_PROMPT_APPEND).toContain('ui_rename_session');
-    for (const tool of ['mcp__codiby-code-sdk__rename_session', 'mcp__codiby-code__ui_rename_session']) {
-      expect(ALWAYS_AUTO_APPROVE_TOOLS.has(tool)).toBe(true);
-    }
+    expect(ALWAYS_AUTO_APPROVE_TOOLS.has('mcp__codiby-code__rename_session')).toBe(true);
   });
 
   test('tells every provider to link PRs without being asked', () => {

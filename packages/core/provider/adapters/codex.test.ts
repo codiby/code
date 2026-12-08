@@ -37,7 +37,7 @@ test('carries Codiby UI steering on thread/start, alongside per-session extras',
   const instructions = start.params.developerInstructions as string;
   // Codex never sees the in-process SDK server, so the shared prompt has to
   // point it at the HTTP rename tool and the PR-link tools it does have.
-  expect(instructions).toContain('ui_rename_session');
+  expect(instructions).toContain('rename_session');
   expect(instructions).toContain('ui_link_pr');
   expect(instructions).toContain('Remote viewer briefing.');
   await h.session.close();

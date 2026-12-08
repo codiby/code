@@ -1,17 +1,17 @@
 /**
- * In-process SDK MCP server — tools that run inside the bridge process
- * with direct access to session state (no HTTP hop). Built per-session so
- * each tool closure captures the session id it belongs to.
+ * Session-scoped MCP tools that run inside the bridge process with direct
+ * access to session state and the WebSocket broadcaster. Exposed on the
+ * unified `codiby-code` Streamable HTTP MCP server so every provider
+ * (Claude, Codex, OpenCode, Antigravity) gets the exact same tool set.
  *
- * Add more tools here by appending to the `tools` array in
- * `buildSessionSdkMcpServer`.
+ * Add more tools here by appending to `buildSessionTools`.
  */
 
 import { randomUUID } from 'crypto';
 import { promises as fs } from 'fs';
 import { homedir } from 'os';
 import { basename, dirname, extname, join } from 'path';
-import { createSdkMcpServer, tool } from '@anthropic-ai/claude-agent-sdk';
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { inheritFromChain, sessionGroupChain } from '../config/group-chain';
 
@@ -292,11 +292,83 @@ function maybeFocusBrowser(sessionId: string, name: string, deps: SdkToolDeps): 
   deps.broadcastToSession(sessionId, { type: 'focus_browser', sessionId, name });
 }
 
-export function buildSessionSdkMcpServer(sessionId: string, deps: SdkToolDeps) {
-  return createSdkMcpServer({
-    name: 'codiby-code-sdk',
-    version: '1.0.0',
-    tools: [
+export interface SessionToolDef {
+  name: string;
+  description: string;
+  inputSchema: z.ZodRawShape;
+  handler: (args: any) => Promise<CallToolResult>;
+}
+
+function tool<T extends z.ZodRawShape>(
+  name: string,
+  description: string,
+  inputSchema: T,
+  handler: (args: z.infer<z.ZodObject<T>>) => Promise<CallToolResult>,
+): SessionToolDef {
+  return { name, description, inputSchema, handler };
+}
+
+/** Convert a Zod raw shape into a standard MCP JSON Schema object. */
+export function zodShapeToMcpSchema(shape: z.ZodRawShape): {
+  type: 'object';
+  properties: Record<string, unknown>;
+  required?: string[];
+  [key: string]: unknown;
+} {
+  const raw = z.toJSONSchema(z.object(shape)) as Record<string, unknown>;
+  const { $schema: _s, additionalProperties: _ap, ...rest } = raw;
+  return {
+    type: 'object',
+    properties: (rest.properties as Record<string, unknown>) ?? {},
+    ...rest,
+  } as { type: 'object'; properties: Record<string, unknown>; required?: string[] };
+}
+
+const NOOP_DEPS: SdkToolDeps = {
+  broadcastToSession: () => {},
+  sendBrowserRequest: async () => { throw new Error('MCP deps not initialized'); },
+  broadcastSessionList: () => {},
+  loadPreferences: () => ({}),
+};
+
+/** List all session + plugin tool descriptors for MCP `tools/list`. */
+export function listSessionMcpTools(sessionId: string = '', deps?: SdkToolDeps) {
+  return buildSessionTools(sessionId, deps ?? NOOP_DEPS).map(def => ({
+    name: def.name,
+    description: def.description,
+    inputSchema: zodShapeToMcpSchema(def.inputSchema),
+  }));
+}
+
+/** Execute a session or plugin tool by name, validating arguments with Zod.
+ *  Returns `null` if `name` is not registered here. */
+export async function executeSessionMcpTool(
+  name: string,
+  rawArgs: Record<string, unknown>,
+  sessionId: string,
+  deps: SdkToolDeps | null,
+): Promise<CallToolResult | null> {
+  const defs = buildSessionTools(sessionId, deps ?? NOOP_DEPS);
+  const def = defs.find(t => t.name === name);
+  if (!def) return null;
+  if (!deps) {
+    return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
+  }
+  if (!sessionId && name !== 'suggest_archive' && name !== 'suggest_new_session' && !getPluginSdkToolDefs().some(p => p.name === name)) {
+    return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
+  }
+  const parsed = z.object(def.inputSchema).safeParse(rawArgs ?? {});
+  if (!parsed.success) {
+    const detail = parsed.error.issues
+      .map(i => `${i.path.length ? i.path.join('.') + ': ' : ''}${i.message}`)
+      .join('; ');
+    return { content: [{ type: 'text', text: `Invalid arguments for ${name}: ${detail}` }], isError: true };
+  }
+  return await def.handler(parsed.data);
+}
+
+export function buildSessionTools(sessionId: string, deps: SdkToolDeps): SessionToolDef[] {
+  return [
       tool(
         'open_file_in_editor',
         'Open a file in the editor side-panel of Codiby Code. Use when the user would benefit from reviewing a file inline alongside the chat. Optional `line` jumps to a specific line.',
@@ -1362,10 +1434,8 @@ export function buildSessionSdkMcpServer(sessionId: string, deps: SdkToolDeps) {
           return { content: [{ type: 'text', text: formatRunSummary(summary) }] };
         },
       ),
-      // Plugin-contributed SDK tools — already prefixed with `<pluginId>_`
-      // and built with the bridge's installed `tool()`/`z` so they're
-      // shape-compatible with the built-ins above.
-      ...getPluginSdkToolDefs(),
-    ],
-  });
+      // Plugin-contributed tools — already prefixed with `<pluginId>_`
+      // and built with the bridge's installed `z`.
+      ...(getPluginSdkToolDefs() as SessionToolDef[]),
+  ];
 }

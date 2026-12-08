@@ -21,40 +21,21 @@ import { sessionNotesTool } from '../handlers/session-notes';
 import {
   addWorkingDirectories, describeWorkspace, removeWorkingDirectory, resolveDirectory, setWorkingDirectory,
 } from '../session/workspace';
-import { SUGGEST_ARCHIVE_DESCRIPTION, SUGGEST_ARCHIVE_REASON } from '../session/archive-suggestion';
-import {
-  SUGGEST_NEW_SESSION_CWD,
-  SUGGEST_NEW_SESSION_DESCRIPTION,
-  SUGGEST_NEW_SESSION_PROMPT,
-  SUGGEST_NEW_SESSION_REASON,
-  SUGGEST_NEW_SESSION_TITLE,
-} from '../session/new-session-suggestion';
 import {
   handleCreateSession,
   handleRestartSession,
   handleRenameSession,
   handleDeleteSession,
 } from '../handlers/sessions';
-import { addMessage, getSessionState, isSubagentChatter } from '../session/state';
-import type { ChatMessage } from '../session/state';
+import { getSessionState, isSubagentChatter } from '../session/state';
 import { createWorktree, applyWorktreeSetup } from '../handlers/worktree';
-import { randomUUID } from 'crypto';
-import { promises as fs } from 'fs';
-import { extname, basename, resolve as resolvePath } from 'path';
+import { resolve as resolvePath } from 'path';
 import { homedir } from 'os';
-import { saveResource, purgeSessionResources } from '../handlers/resources';
+import { purgeSessionResources } from '../handlers/resources';
 import {
-  IMAGE_MEDIA_TYPES,
-  mockupsFor,
-  sanitizeMockupName,
-  persistMockup,
-  loadMockup,
-  listPersistedMockups,
-  sanitizeBrowserUrl,
-  sanitizeBrowserName,
-  sanitizeCookieJar,
-  setBrowserPreview,
-  getBrowserPreview,
+  listSessionMcpTools,
+  executeSessionMcpTool,
+  type SdkToolDeps,
 } from '../provider/sdk-tools';
 import { findPendingDecision, requestPermissionDecision } from '../provider/bridge';
 import type { PermissionDecision } from '../provider/types';
@@ -102,11 +83,10 @@ type McpDeps = {
     images?: { media_type: string; data: string }[],
   ) => Promise<{ ok: boolean; error?: string }>;
   broadcastSessionList: () => void;
-  /** Push a WS message to every client subscribed to a single session.
-   *  Used by the new ui_open_file_in_editor / ui_post_system_note /
-   *  ui_post_image_to_session / ui_mockup_* tools to render side-panel
-   *  state changes in the chat tab the model is running in. */
+  /** Push a WS message to every client subscribed to a single session. */
   broadcastToSession: (sessionId: string, msg: object) => void;
+  /** Send a browser automation request (`browser_request`) to a subscribed client. */
+  sendBrowserRequest: SdkToolDeps['sendBrowserRequest'];
   /** Merge-patch the UI preferences blob, persist, and broadcast to frontends. */
   updatePreferences: (partial: Record<string, unknown>) => Record<string, unknown>;
   /** Read the current preferences blob (tabGroups, tabGroupMap, etc.). */
@@ -663,7 +643,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: 'ui_update_session',
       description:
         'Update an existing Codiby Code session (chat tab) by id. Pass only the fields you want to change — omitted fields are left alone.\n\n' +
-        'A session may only rename itself; use ui_rename_session for that. Cross-session name changes are rejected to prevent one tab from receiving another tab\'s title.\n\n' +
+        'A session may only rename itself; use rename_session for that. Cross-session name changes are rejected to prevent one tab from receiving another tab\'s title.\n\n' +
         '`status` controls tab visibility and is fully reversible: `archived` hides the tab (the session, its history and its worktree all stay on disk), `open` brings it back. ' +
         'Prefer ui_archive_session / ui_unarchive_session for the common case — they take a list of ids. ' +
         'To destroy a session for good, use ui_delete_session instead (irreversible).\n\n' +
@@ -829,29 +809,6 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
       },
     },
     {
-      name: 'ui_open_file_in_editor',
-      description: 'Open a file in the editor side-panel of Codiby Code (the chat tab the model is running in). Use when the user would benefit from reviewing a file inline alongside the chat. Optional `line` jumps to a specific line.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          path: { type: 'string', description: 'Absolute path of the file to open.' },
-          line: { type: 'number', description: '1-based line number to jump to.' },
-        },
-        required: ['path'],
-      },
-    },
-    {
-      name: 'ui_rename_session',
-      description: 'Rename the current Codiby Code session (the chat tab the model is running in). Aim for ≤ 24 chars. Format: "{TICKET-ID} {SHORT DESCRIPTION}". Call once per session — the user can rename manually after.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string', description: 'New session name. Aim for ≤ 24 chars so it fits a narrow tab. Format: "{TICKET-ID} {3-4 word description}". Omit ticket id if none was mentioned.' },
-        },
-        required: ['name'],
-      },
-    },
-    {
       name: 'ui_set_working_directory',
       description: "Change the current session's working directory. The Codiby Code editor's file tree, file watcher, git status and new terminals switch to it, and it is saved with the session. The previous working directory stays available as an additional directory unless `keep_previous` is false. Your shell does not move by itself: `cd` into the new directory before running commands there. Use when the work moves to another repository or folder.",
       inputSchema: {
@@ -903,116 +860,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
       description: 'Append a follow-up, pending task, decision or next step to the persistent Notes tab in the right sidebar of your current session. Preserves existing notes. Use Markdown; do not include credentials. Does not schedule work or send a chat message.',
       inputSchema: { type: 'object' as const, properties: { content: { type: 'string', minLength: 1, maxLength: 100000, description: 'Follow-up note in Markdown.' } }, required: ['content'], additionalProperties: false },
     },
-    {
-      name: 'ui_post_system_note',
-      description: "Post a non-model system note into the current session's chat log (separator-style). Use sparingly for status updates the user should see (e.g. \"Deployed commit abc123\"). Not visible to the model in future turns.",
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          content: { type: 'string', description: 'Short note text (<= 500 chars).' },
-        },
-        required: ['content'],
-      },
-    },
-    {
-      name: 'ui_suggest_archive',
-      description: SUGGEST_ARCHIVE_DESCRIPTION,
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          reason: { type: 'string', minLength: 1, maxLength: 120, description: SUGGEST_ARCHIVE_REASON },
-        },
-        required: ['reason'],
-      },
-    },
-    {
-      name: 'ui_suggest_new_session',
-      description: SUGGEST_NEW_SESSION_DESCRIPTION,
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          title: { type: 'string', minLength: 1, maxLength: 40, description: SUGGEST_NEW_SESSION_TITLE },
-          reason: { type: 'string', minLength: 1, maxLength: 120, description: SUGGEST_NEW_SESSION_REASON },
-          prompt: { type: 'string', minLength: 1, maxLength: 1500, description: SUGGEST_NEW_SESSION_PROMPT },
-          cwd: { type: 'string', description: SUGGEST_NEW_SESSION_CWD },
-        },
-        required: ['title', 'reason', 'prompt'],
-      },
-    },
-    {
-      name: 'ui_post_image_to_session',
-      description: "Post an image into the current session's chat log inline. Reads the file from a local absolute path and embeds it as base64 — supported formats: PNG, JPEG, GIF, WebP. Not visible to the model in future turns.",
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          path: { type: 'string', description: 'Absolute path to an image file (.png, .jpg, .jpeg, .gif, or .webp).' },
-          caption: { type: 'string', description: 'Optional short caption shown beneath the image (<= 500 chars).' },
-        },
-        required: ['path'],
-      },
-    },
-    {
-      name: 'ui_mockup_write',
-      description: 'Create or replace an HTML mockup and open it in the live preview side-panel of the current session. Authors a self-contained HTML document (inline CSS/JS, CDN scripts allowed; sandboxed iframe). Replaces any existing mockup with the same `name`. Persisted to ~/.codiby/mockups/<sessionId>/<name>.html.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string', description: 'Identifier for this mockup (letters, digits, dot, dash, underscore, space; 1–80 chars; no slashes). Reuse the same name to update the same preview.' },
-          html: { type: 'string', description: 'Full HTML document. Inline all CSS/JS — the iframe is sandboxed and cannot reach the parent. CDN scripts/fonts work.' },
-        },
-        required: ['name', 'html'],
-      },
-    },
-    {
-      name: 'ui_mockup_edit',
-      description: 'Edit an existing HTML mockup by replacing a string, then re-render and rewrite the file on disk. `old_string` must occur exactly once unless `replace_all` is true. Falls back to disk when the in-memory copy was lost.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string', description: 'Name of the mockup to edit (must already exist on disk or in memory).' },
-          old_string: { type: 'string', description: 'Exact substring to replace. Must match uniquely unless replace_all is true.' },
-          new_string: { type: 'string', description: 'Replacement text (may be empty to delete).' },
-          replace_all: { type: 'boolean', description: 'Replace every occurrence instead of requiring uniqueness.' },
-        },
-        required: ['name', 'old_string', 'new_string'],
-      },
-    },
-    {
-      name: 'ui_mockup_read',
-      description: 'Read the current HTML source of a mockup previously created with `ui_mockup_write`. Useful before calling `ui_mockup_edit`. Looks in memory first, then falls back to disk.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string', description: 'Name of the mockup to read.' },
-        },
-        required: ['name'],
-      },
-    },
-    {
-      name: 'ui_browser_open',
-      description: 'Open an http(s) URL in a named browser preview tab inside Codiby Code. Multiple previews can co-exist per session — choose a stable kebab/snake-case `name` (e.g. "qa-admin-workflow") and reuse it for follow-up tools. Re-opening with the same name navigates the existing preview without losing state. Use `cookieJar` to isolate cookies across previews; previews sharing the same jar share cookies/storage, different jars are isolated. Omitting `cookieJar` uses the shared "default" jar.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string', description: 'Stable identifier for this browser preview within the session. Letters/digits/dash/underscore only, 1–40 chars, must start with a letter or digit. Example: "qa-admin-workflow".' },
-          url: { type: 'string', description: 'Absolute http:// or https:// URL.' },
-          title: { type: 'string', description: 'Short label shown in the panel tab. Defaults to the `name`.' },
-          cookieJar: { type: 'string', description: 'Cookie jar name. Previews sharing the same jar share cookies; different jars are isolated. Letters/digits/dash/underscore only, 1–40 chars, must start with a letter or digit. Defaults to "default".' },
-        },
-        required: ['name', 'url'],
-      },
-    },
-    {
-      name: 'ui_browser_close',
-      description: 'Close a named browser preview for the current session. Other previews stay open. No-op if the named preview wasn\'t open.',
-      inputSchema: {
-        type: 'object' as const,
-        properties: {
-          name: { type: 'string', description: 'The `name` passed to ui_browser_open. The preview must still be open.' },
-        },
-        required: ['name'],
-      },
-    },
+    ...listSessionMcpTools(uiSessionId, _deps ?? undefined),
     {
       name: 'ui_list_automations',
       description: 'List every automation defined on this bridge, with its trigger, target folder or session, agent and next run. Call this before creating one so you extend or reuse an existing automation instead of adding a near-duplicate. Rows marked "managed by the agent" (heartbeat, reminders) are read-only here.',
@@ -1134,6 +982,8 @@ export async function executeLocalMcpTool(
         sessionName: sessions.get(uiSessionId)?.name ?? 'An agent',
       });
     }
+    const sessionToolResult = await executeSessionMcpTool(name, args ?? {}, uiSessionId, _deps);
+    if (sessionToolResult) return sessionToolResult;
     switch (name) {
       case 'ui_search': {
         const params = new URLSearchParams({ root: args!.root as string, q: args!.query as string });
@@ -1675,7 +1525,7 @@ export async function executeLocalMcpTool(
         if (args!.name !== undefined) {
           if (!canRenameOwnedSession(uiSessionId, sessionId)) {
             return {
-              content: [{ type: 'text', text: 'A session may only rename itself. Use ui_rename_session in the target session.' }],
+              content: [{ type: 'text', text: 'A session may only rename itself. Use rename_session in the target session.' }],
               isError: true,
             };
           }
@@ -1931,29 +1781,6 @@ export async function executeLocalMcpTool(
         }));
         return answer(decision);
       }
-      case 'ui_open_file_in_editor': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const path = typeof args!.path === 'string' ? args!.path : '';
-        const line = typeof args!.line === 'number' && args!.line > 0 ? Math.floor(args!.line as number) : null;
-        if (!path) return { content: [{ type: 'text', text: 'path is required' }], isError: true };
-        _deps.broadcastToSession(uiSessionId, { type: 'open_file', sessionId: uiSessionId, path, line });
-        const where = line != null ? `${path}:${line}` : path;
-        return { content: [{ type: 'text', text: `Opened ${where} in the side editor.` }] };
-      }
-      case 'ui_rename_session': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const session = sessions.get(uiSessionId);
-        if (!session) return { content: [{ type: 'text', text: `Session ${uiSessionId} not found.` }], isError: true };
-        const next = typeof args!.name === 'string' ? args!.name.trim() : '';
-        if (!next) return { content: [{ type: 'text', text: 'Name cannot be empty or whitespace.' }], isError: true };
-        const previous = session.name;
-        session.name = next;
-        saveSessions();
-        _deps.broadcastSessionList();
-        return { content: [{ type: 'text', text: `Renamed session from "${previous}" to "${next}".` }] };
-      }
       case 'ui_set_working_directory':
       case 'ui_add_working_directory':
       case 'ui_remove_working_directory': {
@@ -2008,212 +1835,6 @@ export async function executeLocalMcpTool(
         return sessionNotesTool(uiSessionId);
       case 'ui_add_follow_up_note':
         return sessionNotesTool(uiSessionId, args?.content ?? null);
-      case 'ui_post_system_note': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const content = typeof args!.content === 'string' ? args!.content : '';
-        if (!content) return { content: [{ type: 'text', text: 'content is required' }], isError: true };
-        const msg: ChatMessage = {
-          id: randomUUID(),
-          role: 'system',
-          content,
-          timestamp: Date.now(),
-        };
-        if (addMessage(uiSessionId, msg)) {
-          _deps.broadcastToSession(uiSessionId, { type: 'message', sessionId: uiSessionId, message: msg });
-        }
-        return { content: [{ type: 'text', text: `Posted note: ${content}` }] };
-      }
-      case 'ui_suggest_archive': {
-        const reason = typeof args?.reason === 'string' ? args.reason.trim() : '';
-        if (!reason) return { content: [{ type: 'text', text: 'reason is required' }], isError: true };
-        return { content: [{ type: 'text', text: `Suggested archiving the session: ${reason}` }] };
-      }
-      case 'ui_suggest_new_session': {
-        const title = typeof args?.title === 'string' ? args.title.trim() : '';
-        const prompt = typeof args?.prompt === 'string' ? args.prompt.trim() : '';
-        if (!title || !prompt) return { content: [{ type: 'text', text: 'title and prompt are required' }], isError: true };
-        return { content: [{ type: 'text', text: `Offered a new session "${title}". The user decides from the card; end your turn now and do not start the work here.` }] };
-      }
-      case 'ui_post_image_to_session': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const path = typeof args!.path === 'string' ? args!.path : '';
-        if (!path) return { content: [{ type: 'text', text: 'path is required' }], isError: true };
-        const caption = typeof args!.caption === 'string' ? args!.caption : undefined;
-        const mediaType = IMAGE_MEDIA_TYPES[extname(path).toLowerCase()];
-        if (!mediaType) {
-          return { content: [{ type: 'text', text: `Unsupported image extension for ${path}. Supported: .png, .jpg, .jpeg, .gif, .webp.` }], isError: true };
-        }
-        let buf: Buffer;
-        try {
-          buf = await fs.readFile(path);
-        } catch (e) {
-          const err = e instanceof Error ? e.message : String(e);
-          return { content: [{ type: 'text', text: `Failed to read image at ${path}: ${err}` }], isError: true };
-        }
-        const msg: ChatMessage = {
-          id: randomUUID(),
-          role: 'system',
-          content: caption ?? '',
-          timestamp: Date.now(),
-          images: [{ media_type: mediaType, data: buf.toString('base64') }],
-        };
-        if (addMessage(uiSessionId, msg)) {
-          _deps.broadcastToSession(uiSessionId, { type: 'message', sessionId: uiSessionId, message: msg });
-        }
-        // Also file the image under the session's browsable resources so it
-        // shows up in the Resources panel. Never let this fail the post.
-        try {
-          saveResource(uiSessionId, { data: buf.toString('base64'), name: basename(path), kind: 'image', mime: mediaType });
-        } catch (e) {
-          log(`ui_post_image_to_session: failed to register resource: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        const sizeKb = Math.max(1, Math.round(buf.length / 1024));
-        const tail = caption ? ` — "${caption}"` : '';
-        return { content: [{ type: 'text', text: `Posted ${mediaType} (${sizeKb} KB) from ${path}${tail}.` }] };
-      }
-      case 'ui_mockup_write': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const rawName = typeof args!.name === 'string' ? args!.name : '';
-        const html = typeof args!.html === 'string' ? args!.html : '';
-        if (!html) return { content: [{ type: 'text', text: 'html is required' }], isError: true };
-        const name = sanitizeMockupName(rawName);
-        if (!name) {
-          return { content: [{ type: 'text', text: `Invalid mockup name "${rawName}". Use letters, digits, dot, dash, underscore, or space (1–80 chars), no slashes.` }], isError: true };
-        }
-        mockupsFor(uiSessionId).set(name, html);
-        try {
-          await persistMockup(uiSessionId, name, html);
-        } catch (e) {
-          const err = e instanceof Error ? e.message : String(e);
-          return { content: [{ type: 'text', text: `Mockup "${name}" rendered but failed to persist to disk: ${err}` }], isError: true };
-        }
-        _deps.broadcastToSession(uiSessionId, { type: 'open_mockup', sessionId: uiSessionId, name, html });
-        // Register (or overwrite) the mockup in the session's resources so it's
-        // browsable in the Resources panel; dedupe by name to mirror the
-        // in-place overwrite semantics of mockup_write.
-        try {
-          saveResource(uiSessionId, { content: html, name: `${name}.html`, kind: 'mockup', mime: 'text/html' }, { dedupeByName: true });
-        } catch (e) {
-          log(`ui_mockup_write: failed to register resource: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        const sizeKb = Math.max(1, Math.round(Buffer.byteLength(html, 'utf8') / 1024));
-        return { content: [{ type: 'text', text: `Mockup "${name}" rendered and saved (${sizeKb} KB).` }] };
-      }
-      case 'ui_mockup_edit': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const rawName = typeof args!.name === 'string' ? args!.name : '';
-        const oldStr = typeof args!.old_string === 'string' ? args!.old_string : '';
-        const newStr = typeof args!.new_string === 'string' ? args!.new_string : '';
-        const replaceAll = !!args!.replace_all;
-        if (!oldStr) return { content: [{ type: 'text', text: 'old_string is required' }], isError: true };
-        const name = sanitizeMockupName(rawName);
-        if (!name) return { content: [{ type: 'text', text: `Invalid mockup name "${rawName}".` }], isError: true };
-        const current = await loadMockup(uiSessionId, name);
-        if (current == null) {
-          return { content: [{ type: 'text', text: `Mockup "${name}" not found in memory or on disk. Create it with ui_mockup_write first.` }], isError: true };
-        }
-        if (oldStr === newStr) {
-          return { content: [{ type: 'text', text: 'old_string and new_string are identical — nothing to do.' }], isError: true };
-        }
-        let next: string;
-        let count: number;
-        if (replaceAll) {
-          const parts = current.split(oldStr);
-          count = parts.length - 1;
-          if (count === 0) {
-            return { content: [{ type: 'text', text: `old_string not found in mockup "${name}".` }], isError: true };
-          }
-          next = parts.join(newStr);
-        } else {
-          const idx = current.indexOf(oldStr);
-          if (idx === -1) {
-            return { content: [{ type: 'text', text: `old_string not found in mockup "${name}".` }], isError: true };
-          }
-          const second = current.indexOf(oldStr, idx + oldStr.length);
-          if (second !== -1) {
-            return { content: [{ type: 'text', text: `old_string is not unique in mockup "${name}" (matched at least twice). Pass replace_all: true or include more surrounding context.` }], isError: true };
-          }
-          next = current.slice(0, idx) + newStr + current.slice(idx + oldStr.length);
-          count = 1;
-        }
-        mockupsFor(uiSessionId).set(name, next);
-        try {
-          await persistMockup(uiSessionId, name, next);
-        } catch (e) {
-          const err = e instanceof Error ? e.message : String(e);
-          return { content: [{ type: 'text', text: `Mockup "${name}" updated in memory but failed to persist to disk: ${err}` }], isError: true };
-        }
-        _deps.broadcastToSession(uiSessionId, { type: 'open_mockup', sessionId: uiSessionId, name, html: next });
-        try {
-          saveResource(uiSessionId, { content: next, name: `${name}.html`, kind: 'mockup', mime: 'text/html' }, { dedupeByName: true });
-        } catch (e) {
-          log(`ui_mockup_edit: failed to register resource: ${e instanceof Error ? e.message : String(e)}`);
-        }
-        return { content: [{ type: 'text', text: `Mockup "${name}" updated (${count} replacement${count === 1 ? '' : 's'}) and saved.` }] };
-      }
-      case 'ui_mockup_read': {
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const rawName = typeof args!.name === 'string' ? args!.name : '';
-        const name = sanitizeMockupName(rawName);
-        if (!name) return { content: [{ type: 'text', text: `Invalid mockup name "${rawName}".` }], isError: true };
-        const html = await loadMockup(uiSessionId, name);
-        if (html == null) {
-          const inMem = [...mockupsFor(uiSessionId).keys()];
-          const onDisk = await listPersistedMockups(uiSessionId);
-          const available = [...new Set([...inMem, ...onDisk])].sort();
-          const tail = available.length ? ` Available: ${available.join(', ')}.` : ' No mockups exist in this session yet.';
-          return { content: [{ type: 'text', text: `Mockup "${name}" not found.${tail}` }], isError: true };
-        }
-        return { content: [{ type: 'text', text: html }] };
-      }
-      case 'ui_browser_open': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const rawName = typeof args!.name === 'string' ? args!.name : '';
-        const rawUrl = typeof args!.url === 'string' ? args!.url : '';
-        const rawTitle = typeof args!.title === 'string' ? args!.title : '';
-        const rawJar = typeof args!.cookieJar === 'string' ? args!.cookieJar : '';
-        const name = sanitizeBrowserName(rawName);
-        if (!name) {
-          return { content: [{ type: 'text', text: `Invalid browser name "${rawName}". Letters/digits/dash/underscore only, 1–40 chars, must start with a letter or digit.` }], isError: true };
-        }
-        const target = sanitizeBrowserUrl(rawUrl);
-        if (!target) {
-          return { content: [{ type: 'text', text: `Invalid URL "${rawUrl}". Must be an absolute http:// or https:// URL.` }], isError: true };
-        }
-        const cookieJar = sanitizeCookieJar(rawJar);
-        if (!cookieJar) {
-          return { content: [{ type: 'text', text: `Invalid cookieJar "${rawJar}". Letters/digits/dash/underscore only, 1–40 chars, must start with a letter or digit.` }], isError: true };
-        }
-        const title = rawTitle.trim() || name;
-        setBrowserPreview(uiSessionId, name, { url: target.toString(), title, cookieJar });
-        _deps.broadcastToSession(uiSessionId, {
-          type: 'open_browser',
-          sessionId: uiSessionId,
-          name,
-          url: target.toString(),
-          title,
-          cookieJar,
-        });
-        return { content: [{ type: 'text', text: `Opened browser preview "${name}" (jar "${cookieJar}") → ${target.toString()}.` }] };
-      }
-      case 'ui_browser_close': {
-        if (!_deps) return { content: [{ type: 'text', text: 'MCP deps not initialized' }], isError: true };
-        if (!uiSessionId) return { content: [{ type: 'text', text: 'No owning session — caller did not set the x-session-id header.' }], isError: true };
-        const rawName = typeof args!.name === 'string' ? args!.name : '';
-        const name = sanitizeBrowserName(rawName);
-        if (!name) {
-          return { content: [{ type: 'text', text: `Invalid browser name "${rawName}".` }], isError: true };
-        }
-        const had = !!getBrowserPreview(uiSessionId, name);
-        setBrowserPreview(uiSessionId, name, null);
-        _deps.broadcastToSession(uiSessionId, { type: 'close_browser', sessionId: uiSessionId, name });
-        return { content: [{ type: 'text', text: had ? `Closed browser preview "${name}".` : `No browser preview named "${name}" was open.` }] };
-      }
       default:
         return { content: [{ type: 'text', text: `Unknown tool: ${name}` }], isError: true };
     }

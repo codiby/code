@@ -5,7 +5,7 @@
  *   1. User-level   — `~/.claude/settings.json` › `mcpServers`
  *   2. Project-level — `<session.cwd>/.mcp.json`  › `mcpServers`
  *
- * Built-in servers (`codiby-code`, `codiby-code-sdk`) are layered on top of
+ * The built-in server (`codiby-code`) is layered on top of
  * the merged result in `lifecycle.ts`, so they always win on name collision.
  */
 

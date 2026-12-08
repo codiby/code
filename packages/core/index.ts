@@ -3258,6 +3258,7 @@ setMcpDeps({
   sendMessageToSession,
   broadcastSessionList,
   broadcastToSession,
+  sendBrowserRequest,
   updatePreferences,
   loadPreferences,
   maybeAutoGroupSession,

@@ -4,7 +4,6 @@
  * live in `src/lib/plugin-types.ts` and are re-exported here for ergonomics.
  */
 import type { z, ZodRawShape } from 'zod';
-import type { SdkMcpToolDefinition } from '@anthropic-ai/claude-agent-sdk';
 
 export type {
   PluginManifest,
@@ -54,12 +53,16 @@ export interface SdkToolResult {
 }
 
 /**
- * Concrete SDK tool descriptor produced by `registerSdkTool` and merged into
- * `codiby-code-sdk`. We use `<any>` here because `createSdkMcpServer` types
- * its `tools` array as `SdkMcpToolDefinition<any>[]` — narrowing the schema
- * causes an incompatible-handler-arg variance error at the merge point.
+ * Concrete tool descriptor produced by `registerSdkTool` and exposed on the
+ * unified `codiby-code` MCP server for every provider (Claude, Codex,
+ * OpenCode, Antigravity).
  */
-export type RegisteredSdkTool = SdkMcpToolDefinition<any>;
+export interface RegisteredSdkTool {
+  name: string;
+  description: string;
+  inputSchema: ZodRawShape;
+  handler: (args: any) => Promise<SdkToolResult>;
+}
 
 export interface PluginServerHost {
   /** Plugin id (manifest.id; matches its folder name). */
@@ -75,7 +78,7 @@ export interface PluginServerHost {
   registerRoute(method: HttpMethod, path: string, handler: PluginRouteHandler): void;
 
   /**
-   * Add an MCP tool that will run inside the bridge process (codiby-code-sdk MCP server).
+   * Add an MCP tool that runs inside the bridge process (on the unified `codiby-code` MCP server).
    * The exposed tool name is `<pluginId>_<name>`. Tool names must remain ≤60 chars
    * after prefixing (Claude's tool-name limit is 64).
    */

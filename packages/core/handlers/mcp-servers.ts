@@ -6,11 +6,11 @@
  *   - scope "project" → <cwd>/.mcp.json          › mcpServers
  *
  * The UI surfaces a merged, read-friendly list (GET), and writes a single
- * entry at a time (POST add / DELETE remove). Built-in bridge servers
- * (`codiby-code`, `codiby-code-sdk`) are layered on top at spawn time in
- * lifecycle.ts and are NOT stored in these files — we synthesise them into the
- * list as non-removable rows so the user sees the full picture without being
- * able to break the bridge's own wiring.
+ * entry at a time (POST add / DELETE remove). The built-in bridge server
+ * (`codiby-code`) is layered on top at spawn time in lifecycle.ts and is NOT
+ * stored in these files — we synthesise it into the list as a non-removable
+ * row so the user sees the full picture without being able to break the
+ * bridge's own wiring.
  *
  * Changes here only take effect on the next provider spawn, so callers should
  * suggest a session restart after a successful add/remove.
@@ -26,7 +26,7 @@ const USER_SETTINGS_PATH = join(homedir(), '.claude', 'settings.json');
 const PROJECT_CONFIG_FILENAME = '.mcp.json';
 
 /** Names owned by the bridge — injected at spawn, not stored in config. */
-const BUILTIN_NAMES = new Set(['codiby-code', 'codiby-code-sdk']);
+const BUILTIN_NAMES = new Set(['codiby-code']);
 
 type Scope = 'user' | 'project';
 
@@ -95,11 +95,9 @@ export function handleListMcpServers(cwd?: string | null): Response {
     const out: McpServerView[] = [];
     const seen = new Set<string>();
 
-    // Built-ins — synthesised, non-removable.
+    // Built-in — synthesised, non-removable.
     out.push(describe('codiby-code', { type: 'http', url: `http://localhost:${PORT}/mcp` }, 'builtin', false));
-    out.push(describe('codiby-code-sdk', { type: 'sdk' }, 'builtin', false));
     seen.add('codiby-code');
-    seen.add('codiby-code-sdk');
 
     const user = readServers(USER_SETTINGS_PATH);
     const project = cwd ? readServers(join(cwd, PROJECT_CONFIG_FILENAME)) : {};

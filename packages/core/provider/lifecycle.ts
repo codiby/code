@@ -8,9 +8,7 @@ import { clearPendingDecisionsForSession, createBridgeEvents } from './bridge';
 import { randomUUID } from 'crypto';
 import { addMessage, getSessionState, healOrphanedToolUses, markSessionActivity, updateSessionState } from '../session/state';
 import type { BridgeDeps } from './bridge';
-import { buildSessionSdkMcpServer } from './sdk-tools';
 import { loadExternalMcpServers } from '../mcp/mcp-config';
-import { loadPreferences } from '../session/storage';
 import { effectiveModel } from './default-model';
 import { startSessionWatcher } from '../session/watcher';
 import { remoteViewerSystemPrompt } from '../network/remote-viewer';
@@ -52,17 +50,6 @@ export function startProviderSession(session: Session, port: number, resumeSessi
       // of approval cards. A day is effectively "no deadline" while still
       // letting a genuinely wedged call die eventually.
       timeoutMs: 24 * 60 * 60 * 1000,
-    },
-    // In-process SDK tools — run inside the bridge with access to session
-    // state and the WebSocket broadcaster (no HTTP hop).
-    'codiby-code-sdk': {
-      type: 'sdk',
-      server: buildSessionSdkMcpServer(session.id, {
-        broadcastToSession: bridgeDeps.broadcastToSession,
-        sendBrowserRequest: bridgeDeps.sendBrowserRequest,
-        broadcastSessionList: bridgeDeps.broadcastSessionList,
-        loadPreferences,
-      }),
     },
   };
 
