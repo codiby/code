@@ -1817,7 +1817,7 @@ fn tool_row_in_list(
         .tool_input
         .as_ref()
         .and_then(|v| {
-            ["file_path", "command", "pattern", "path", "url", "description", "query"]
+            ["file_path", "Path", "command", "pattern", "path", "url", "description", "query"]
                 .iter()
                 .find_map(|k| v.get(*k).and_then(Value::as_str).map(str::to_owned))
         })
@@ -1886,9 +1886,38 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>,
     };
     let clip = |t: &str, n: usize| if t.chars().count() > n { format!("{}…", t.chars().take(n).collect::<String>()) } else { t.to_owned() };
     let mut body = div().ml(px(18.)).mt(px(2.)).mb(px(4.)).flex().flex_col().gap(px(4.));
-    if let Some(fp) = s("file_path") {
+    let file_path = s("file_path").or_else(|| s("Path")).or_else(|| s("path"));
+    if let Some(fp) = file_path {
         body = body.child(div().font_family(theme::FONT_MONO).text_size(px(10.)).text_color(theme::zinc_500()).truncate().child(fp.to_owned()));
     }
+    let result_pics = result.and_then(|r| crate::images::tool_result_images(r).map(|p| (r, p)));
+    let local_read_pic = if result_pics.is_none() && !result.is_some_and(|r| r.is_error) && crate::images::is_read_tool(name) {
+        file_path
+            .filter(|fp| crate::images::is_image_path(fp))
+            .and_then(|fp| crate::images::get_file(fp).map(|pic| (fp, pic)))
+    } else {
+        None
+    };
+
+    if let Some((img_path, pic)) = local_read_pic {
+        let dims = format!("{} × {}", pic.width as u32, pic.height as u32);
+        body = body.child(
+            div()
+                .w_full()
+                .rounded(px(4.))
+                .border_1()
+                .border_color(theme::border())
+                .bg(gpui_kit::rgb(0x0d0d0d))
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(crate::images::file_thumb(img_path, &pic, 760., 360., open.clone()))
+                .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(dims)),
+        );
+        return body;
+    }
+
     match (name, s("old_string"), s("new_string"), s("command"), s("content")) {
         ("Edit", Some(old), Some(new), _, _) => {
             body = body.child(
@@ -1901,6 +1930,7 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>,
         }
         ("Bash", _, _, Some(cmd), _) => body = body.child(block(format!("$ {cmd}"), theme::green_400())),
         ("Write", _, _, _, Some(content)) => body = body.child(block(clip(content, 10000), theme::zinc_300())),
+        _ if crate::images::is_read_tool(name) && result_pics.is_some() => {}
         _ => {
             if let Some(v) = input.filter(|v| !v.is_null()) {
                 let pretty = serde_json::to_string_pretty(v).unwrap_or_default();
@@ -1908,7 +1938,7 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>,
             }
         }
     }
-    if let Some((r, pics)) = result.and_then(|r| crate::images::tool_result_images(r).map(|p| (r, p))) {
+    if let Some((r, pics)) = result_pics {
         // `ToolResultContent`: the pictures and the text beside them, not the JSON.
         let open = open.clone();
         body = body.child(
