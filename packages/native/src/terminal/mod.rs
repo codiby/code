@@ -297,11 +297,28 @@ impl CodibyApp {
         .detach();
     }
 
+    /// Returns `(session_id, proc_id, slot)` when a live terminal pane currently holds keyboard focus.
+    pub(crate) fn focused_terminal(&self, window: &Window, cx: &App) -> Option<(String, String, crate::dock::Slot)> {
+        let sid = self.active.as_deref()?;
+        for sh in self.terminals.lists.get(sid)? {
+            if let Some(live) = self.terminals.live.get(&sh.proc_id) {
+                if live.view.focus_handle(cx).contains_focused(window, cx) {
+                    return Some((sid.to_owned(), sh.proc_id.clone(), self.slot_of(&sh.proc_id)));
+                }
+            }
+        }
+        None
+    }
+
     /// The titlebar's terminal button (`spawnNewTerminal`): a bare shell in
-    /// the active session's folder. The tab appears on `terminal_created`.
+    /// the active session's folder. The tab appears on `terminal_created`,
+    /// targeting whichever terminal panel currently has focus.
     pub(crate) fn spawn_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.active_session() else { return };
         let (sid, cwd) = (s.id.clone(), if s.cwd.is_empty() { "/".to_owned() } else { s.cwd.clone() });
+        if let Some((_, _, crate::dock::Slot::Below)) = self.focused_terminal(window, cx) {
+            self.dock.spawn_below.insert(sid.clone());
+        }
         self.create_terminal(sid, json!({"cwd": cwd}), cx);
         self.focus_terminal(window, cx);
     }

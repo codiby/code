@@ -328,6 +328,16 @@ impl CodibyApp {
         self.session_has_browser(session_id) && !self.browsers.detached.contains_key(session_id)
     }
 
+    /// Returns `(session_id, tab_name)` when a browser tab's URL input currently holds focus.
+    pub(crate) fn focused_browser_tab(&self, window: &Window, cx: &App) -> Option<(String, String)> {
+        for t in &self.browsers.tabs {
+            if t.url_input.as_ref().is_some_and(|(_, i)| i.read(cx).focus_handle(cx).is_focused(window)) {
+                return Some((t.session_id.clone(), t.name.clone()));
+            }
+        }
+        None
+    }
+
     /// Compact header pill shown while the active session's browser/mockup is
     /// popped out in an external window — frees the side pane back to the chat.
     pub(crate) fn render_detached_browser_chip(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -33,6 +33,7 @@ actions!(
         ToggleMarkdownPreview,
         CloseTab,
         NewSession,
+        NewSplitSession,
         ClearChat,
         ArchiveSession,
         ShowExplorerCard,
@@ -210,6 +211,9 @@ fn bind_static_keys(cx: &mut App) {
         KeyBinding::new("ctrl-cmd-left", PrevSpace, None),
         // Shift+Tab cycles permission mode globally in a session (and in composer).
         KeyBinding::new("shift-tab", CyclePermissionMode, None),
+        // Cmd+T opens a split agent beside the active chat when not focused in a Terminal
+        // (inside a Terminal, `new-terminal` in the `Terminal` context takes precedence).
+        KeyBinding::new("cmd-t", NewSplitSession, Some("!Terminal")),
         // Composer keys (`ChatComposer.tsx` handleChatKeyDown).
         KeyBinding::new("cmd-enter", QueueMessage, Some(IN_COMPOSER)),
         KeyBinding::new("alt-enter", QueueMessage, Some(IN_COMPOSER)),
@@ -443,6 +447,10 @@ impl CodibyApp {
             .on_action(cx.listener(|this, _: &NewSession, window, cx| {
                 fired("NewSession");
                 this.run_action(crate::palette::Run::NewSession, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &NewSplitSession, window, cx| {
+                fired("NewSplitSession");
+                this.create_split_session(window, cx);
             }))
             .on_action(cx.listener(|this, _: &ClearChat, _, cx| {
                 fired("ClearChat");
@@ -755,15 +763,46 @@ impl CodibyApp {
             self.close_chat_find(window, cx);
             return;
         }
-        if self.right.preview.take().is_some() {
-            fired("CloseTab: file");
-        } else if let Some(sid) = self.active.clone().filter(|s| self.terminals.open.contains(s)) {
+        // Context-aware close based on which panel currently holds keyboard focus:
+        // Terminal → close focused terminal tab; Preview → close preview;
+        // Browser → close browser tab; Tool Search → close tool drawer; Chat → close active chat.
+        if let Some((sid, pid, _slot)) = self.focused_terminal(window, cx) {
             fired("CloseTab: terminal");
-            self.terminals.open.remove(&sid);
+            self.kill_terminal(&sid, &pid, cx);
+            return;
+        }
+        if self.right.preview.as_ref().and_then(|p| p.editor.as_ref()).is_some_and(|ed| ed.focus_handle(cx).contains_focused(window, cx)) {
+            fired("CloseTab: file");
+            self.right.preview = None;
             self.composer.update(cx, |s, cx| s.focus(window, cx));
-        } else if let Some(id) = self.active.clone() {
+            cx.notify();
+            return;
+        }
+        #[cfg(target_os = "macos")]
+        if let Some((sid, name)) = self.focused_browser_tab(window, cx) {
+            fired("CloseTab: browser");
+            let frame = serde_json::json!({"sessionId": sid, "name": name});
+            self.on_browser_frame("close_browser", &frame, cx);
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+            cx.notify();
+            return;
+        }
+        if self.dock.tool.is_some()
+            && self.right.search_input.as_ref().is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+        {
+            fired("CloseTab: tool");
+            self.close_tool(cx);
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+            return;
+        }
+        if let Some(id) = self.active.clone() {
             fired("CloseTab: session");
-            self.archive_session(&id, cx);
+            let sibling = self.active_split_group().and_then(|g| g.into_iter().find(|x| x != &id));
+            self.close_session_with_undo(&id, cx);
+            if let Some(next) = sibling {
+                self.select_session(next, cx);
+            }
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
         }
         cx.notify();
     }

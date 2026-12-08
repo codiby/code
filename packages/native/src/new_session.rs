@@ -491,6 +491,48 @@ impl CodibyApp {
         self.spawn_instant_session(cwd, host, provider, mode, None, cx);
     }
 
+    /// `⌘T` in a chat: spawns a new agent session in the same folder/host to
+    /// the right of the active session, grouped in a Dia-style split pill.
+    pub(crate) fn create_split_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.launch.last_instant_create.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(400)) {
+            return;
+        }
+        self.launch.last_instant_create = Some(std::time::Instant::now());
+        self.launch.error = None;
+        let anchor = (self.nav == crate::model::NavView::Sessions)
+            .then(|| self.active.clone())
+            .flatten()
+            .and_then(|id| self.sessions.iter().find(|s| s.id == id && s.status != "archived").cloned());
+        let Some(anchor) = anchor else {
+            self.nav = crate::model::NavView::Sessions;
+            let (cwd, host) = self.initial_session_target();
+            let provider = self.draft_provider();
+            let mode = self.default_mode_for_host(host.as_deref());
+            self.spawn_instant_session(cwd, host, provider, mode, None, cx);
+            self.composer.update(cx, |s, cx| s.focus(window, cx));
+            return;
+        };
+        let cwd = if anchor.cwd.is_empty() { self.initial_session_target().0 } else { anchor.cwd.clone() };
+        let host = anchor.remote_id.clone();
+        let provider = if anchor.provider.is_empty() { self.draft_provider() } else { anchor.provider.clone() };
+        let mode = if anchor.permission_mode.is_empty() {
+            self.default_mode_for_host(host.as_deref())
+        } else {
+            anchor.permission_mode.clone()
+        };
+        let pid = self.spawn_instant_session(cwd, host, provider, mode, None, cx);
+        if crate::spaces::group_into_split(&mut self.spaces.split_groups, &pid, &anchor.id) {
+            self.save_split_groups();
+        }
+        // Keep the anchor live on the left side of the split after select_pending switched focus.
+        if !is_pending(&anchor.id) {
+            self.client_for(&anchor.id).subscribe(&anchor.id);
+        }
+        self.refresh_session_rows();
+        self.composer.update(cx, |s, cx| s.focus(window, cx));
+        cx.notify();
+    }
+
     /// Picks the initial `(cwd, remote_host)` for an instant session from the
     /// active Space, falling back to the most recent folder or `$HOME`.
     fn initial_session_target(&self) -> (String, Option<String>) {
@@ -536,7 +578,7 @@ impl CodibyApp {
         mode: String,
         replace_id: Option<&str>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> String {
         let pid = format!("{INSTANT_PREFIX}{}", new_message_id());
         let now = crate::app::now_ms();
         let placeholder: SessionInfo = serde_json::from_value(json!({
@@ -571,8 +613,9 @@ impl CodibyApp {
         self.refresh_session_rows();
         self.select_pending(&pid);
         self.refresh_git_branch(cx);
-        self.spawn_instant_backend(pid, 1, cwd, host, provider, mode, cx);
+        self.spawn_instant_backend(pid.clone(), 1, cwd, host, provider, mode, cx);
         cx.notify();
+        pid
     }
 
     fn spawn_instant_backend(
