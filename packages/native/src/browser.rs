@@ -61,10 +61,35 @@ impl NetFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum NetTab {
+    #[default]
+    Headers,
+    Payload,
+    Preview,
+    Response,
+    Timing,
+}
+
+impl NetTab {
+    const ALL: [Self; 5] = [Self::Headers, Self::Payload, Self::Preview, Self::Response, Self::Timing];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Headers => "Headers",
+            Self::Payload => "Payload",
+            Self::Preview => "Preview",
+            Self::Response => "Response",
+            Self::Timing => "Timing",
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct BrowserNetworkState {
     pub open: bool,
     pub filter: NetFilter,
+    pub tab: NetTab,
     pub filter_input: Option<(AnyWindowHandle, Entity<InputState>)>,
     pub selected_id: Option<u64>,
     pub last_fingerprint: (usize, usize),
@@ -623,7 +648,7 @@ impl CodibyApp {
                 .child(popout)
         });
         let host = browser_host(tab);
-        let net_drawer = (!is_mockup && net_open).then(|| self.render_network_panel(session_id, active_name, 260., cx));
+        let net_drawer = (!is_mockup && net_open).then(|| self.render_network_panel(session_id, active_name, cx));
         Some(
             div()
                 .flex_1()
@@ -931,7 +956,7 @@ impl CodibyApp {
             browser_toolbar(tab).child(net_btn)
         });
         let host = browser_host(tab);
-        let net_drawer = (!is_mockup && net_open).then(|| self.render_network_panel(session_id, &tab.name.clone(), 300., cx));
+        let net_drawer = (!is_mockup && net_open).then(|| self.render_network_panel(session_id, &tab.name.clone(), cx));
         let el = div()
             .size_full()
             .flex()
@@ -1383,6 +1408,36 @@ fn net_status_style(r: &NetworkRequest) -> (String, Rgba) {
     }
 }
 
+fn net_parse_query(url: &str) -> Vec<(String, String)> {
+    let Some((_, rest)) = url.split_once('?') else {
+        return Vec::new();
+    };
+    let query = rest.split('#').next().unwrap_or(rest);
+    if query.is_empty() {
+        return Vec::new();
+    }
+    query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|pair| {
+            let (k, v) = pair.split_once('=').unwrap_or((pair, ""));
+            (
+                crate::shell::percent_decode(&k.replace('+', " ")),
+                crate::shell::percent_decode(&v.replace('+', " ")),
+            )
+        })
+        .collect()
+}
+
+fn net_pretty_json(raw: &str) -> Option<String> {
+    let t = raw.trim();
+    if !(t.starts_with('{') || t.starts_with('[')) {
+        return None;
+    }
+    let val: Value = serde_json::from_str(t).ok()?;
+    serde_json::to_string_pretty(&val).ok()
+}
+
 impl CodibyApp {
     pub(crate) fn toggle_browser_network(&mut self, sid: &str, name: &str, cx: &mut Context<Self>) {
         if let Some(i) = self.browsers.find(sid, name) {
@@ -1397,7 +1452,9 @@ impl CodibyApp {
         }
     }
 
-    fn render_network_panel(&self, session_id: &str, tab_name: &str, height: f32, cx: &mut Context<Self>) -> AnyElement {
+    fn render_network_panel(&self, session_id: &str, tab_name: &str, cx: &mut Context<Self>) -> AnyElement {
+        use crate::layout::Handle;
+
         let Some(idx) = self.browsers.find(session_id, tab_name) else {
             return div().into_any_element();
         };
@@ -1405,6 +1462,7 @@ impl CodibyApp {
         let all = tab.view.network_requests();
         let total = all.len();
         let filter = tab.network.filter;
+        let active_tab = tab.network.tab;
         let query = tab
             .network
             .filter_input
@@ -1415,9 +1473,33 @@ impl CodibyApp {
         let rows: Vec<NetworkRequest> = all.into_iter().filter(|r| net_matches_filter(r, filter, &query)).collect();
         let shown = rows.len();
         let selected = selected_id.and_then(|id| rows.iter().find(|r| r.id == id).cloned());
+        let drawer_h = self.layout.browser_net_h;
+        let inspector_w = self.layout.browser_net_w;
 
         let (sid_clear, name_clear) = (session_id.to_owned(), tab_name.to_owned());
         let (sid_close, name_close) = (session_id.to_owned(), tab_name.to_owned());
+
+        // Top vertical resize bar (like Chrome DevTools horizontal splitter).
+        let held_h = self.layout.dragging(Handle::BrowserNetH);
+        let resize_top = self
+            .resize_handle(Handle::BrowserNetH, cx)
+            .w_full()
+            .h(px(6.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(if held_h { theme::alpha(theme::amber(), 0.22) } else { theme::card_surface() })
+            .border_t_1()
+            .border_color(if held_h { theme::amber() } else { theme::card_line() })
+            .hover(|s| s.bg(theme::alpha(theme::amber(), 0.14)))
+            .child(
+                div()
+                    .w(px(34.))
+                    .h(px(2.5))
+                    .rounded_full()
+                    .bg(if held_h { theme::amber() } else { theme::card_line() }),
+            );
 
         let mut filter_pills = div().flex_none().flex().items_center().gap(px(2.));
         for f in NetFilter::ALL {
@@ -1464,7 +1546,7 @@ impl CodibyApp {
             });
 
         let toolbar = div()
-            .h(px(32.))
+            .h(px(30.))
             .flex_none()
             .px(px(8.))
             .border_b_1()
@@ -1630,8 +1712,73 @@ impl CodibyApp {
 
         let inspector = selected.map(|req| {
             let (sid_x, name_x) = (session_id.to_owned(), tab_name.to_owned());
-            let copy_url = req.url.clone();
             let (status_txt, status_col) = net_status_style(&req);
+            let query_params = net_parse_query(&req.url);
+            let has_payload = !query_params.is_empty() || req.request_body.is_some();
+
+            // Left horizontal resize handle between table and inspector.
+            let held_w = self.layout.dragging(Handle::BrowserNetW);
+            let resize_left = self
+                .resize_handle(Handle::BrowserNetW, cx)
+                .w(px(5.))
+                .h_full()
+                .flex_none()
+                .bg(if held_w { theme::alpha(theme::amber(), 0.35) } else { theme::card_line() })
+                .hover(|s| s.bg(theme::alpha(theme::amber(), 0.30)));
+
+            // Chrome-style tab bar: [×] Headers | Payload | Preview | Response | Timing ... [Copy]
+            let mut tab_strip = div()
+                .id(SharedString::from(format!("net-tabs-{tab_name}")))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .overflow_x_scroll();
+            for nt in NetTab::ALL {
+                // Match Chrome: show Payload tab when request has query params or body, or if selected.
+                if nt == NetTab::Payload && !has_payload && active_tab != NetTab::Payload {
+                    continue;
+                }
+                let is_on = nt == active_tab;
+                let (sid_t, name_t) = (session_id.to_owned(), tab_name.to_owned());
+                tab_strip = tab_strip.child(
+                    div()
+                        .id(SharedString::from(format!("net-tab-{tab_name}-{nt:?}")))
+                        .relative()
+                        .h_full()
+                        .px(px(8.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .text_size(px(10.5))
+                        .font_weight(if is_on { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                        .text_color(if is_on { theme::ink() } else { theme::ink_muted() })
+                        .hover(|s| s.text_color(theme::ink()).bg(theme::card_surface_2()))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(i) = this.browsers.find(&sid_t, &name_t) {
+                                this.browsers.tabs[i].network.tab = nt;
+                                cx.notify();
+                            }
+                        }))
+                        .child(nt.label())
+                        .when(is_on, |d| d.child(div().absolute().bottom_0().left_0().right_0().h(px(2.)).bg(theme::amber()))),
+                );
+            }
+
+            let copy_text = match active_tab {
+                NetTab::Payload => req.request_body.clone().unwrap_or_else(|| req.url.clone()),
+                NetTab::Preview | NetTab::Response => req.response_body.clone().unwrap_or_else(|| req.url.clone()),
+                NetTab::Headers | NetTab::Timing => req.url.clone(),
+            };
+            let copy_tip = match active_tab {
+                NetTab::Payload if req.request_body.is_some() => "Copy payload",
+                NetTab::Preview | NetTab::Response if req.response_body.is_some() => "Copy response",
+                _ => "Copy URL",
+            };
+
             let kv = |k: &'static str, v: String, val_col: Rgba| {
                 div()
                     .w_full()
@@ -1639,10 +1786,10 @@ impl CodibyApp {
                     .items_start()
                     .gap(px(6.))
                     .text_size(px(10.5))
-                    .child(div().w(px(82.)).flex_none().font_weight(FontWeight::MEDIUM).text_color(theme::ink_muted()).child(k))
+                    .child(div().w(px(90.)).flex_none().font_weight(FontWeight::MEDIUM).text_color(theme::ink_muted()).child(k))
                     .child(div().flex_1().min_w_0().font_family(theme::FONT_MONO).text_color(val_col).child(v))
             };
-            let hdr_section = |title: String, pairs: &[(String, String)]| {
+            let pair_section = |title: String, pairs: &[(String, String)], empty_msg: &'static str| {
                 let mut sec = div()
                     .w_full()
                     .pt(px(8.))
@@ -1654,7 +1801,7 @@ impl CodibyApp {
                     .gap(px(3.))
                     .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(title));
                 if pairs.is_empty() {
-                    sec = sec.child(div().text_size(px(10.5)).text_color(theme::ink_muted()).child("None captured"));
+                    sec = sec.child(div().text_size(px(10.5)).text_color(theme::ink_muted()).child(empty_msg));
                 } else {
                     for (k, v) in pairs {
                         sec = sec.child(
@@ -1672,108 +1819,225 @@ impl CodibyApp {
                 }
                 sec
             };
+            let code_box = |text: String| {
+                div()
+                    .w_full()
+                    .p(px(8.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(theme::card_line())
+                    .bg(theme::card_surface())
+                    .font_family(theme::FONT_MONO)
+                    .text_size(px(10.5))
+                    .line_height(px(15.5))
+                    .text_color(theme::ink_2())
+                    .child(text)
+            };
 
-            div()
-                .w(px(280.))
-                .flex_none()
-                .h_full()
-                .border_l_1()
-                .border_color(theme::card_line())
-                .bg(theme::card_bg())
-                .flex()
-                .flex_col()
-                .child(
-                    div()
-                        .h(px(24.))
-                        .flex_none()
-                        .px(px(8.))
-                        .border_b_1()
-                        .border_color(theme::card_line())
-                        .bg(theme::card_surface())
-                        .flex()
-                        .items_center()
-                        .gap(px(4.))
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_family(theme::FONT_MONO)
-                                .text_size(px(10.5))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::ink())
-                                .child(net_short_name(&req.url)),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("net-copy-{tab_name}")))
-                                .size(px(18.))
-                                .flex_none()
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::card_surface_2()))
-                                .tooltip(|window, cx| Tooltip::new("Copy URL").build(window, cx))
-                                .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_url.clone())))
-                                .child(icon(IconName::Copy, 10.5, theme::ink_muted())),
-                        )
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("net-insp-x-{tab_name}")))
-                                .size(px(18.))
-                                .flex_none()
-                                .rounded(px(4.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(|s| s.bg(theme::card_surface_2()))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if let Some(i) = this.browsers.find(&sid_x, &name_x) {
-                                        this.browsers.tabs[i].network.selected_id = None;
-                                        cx.notify();
-                                    }
-                                }))
-                                .child(icon(IconName::X, 10.5, theme::ink_muted())),
-                        ),
-                )
-                .child(
-                    div()
-                        .id(SharedString::from(format!("net-insp-body-{tab_name}")))
-                        .flex_1()
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .p(px(8.))
+            let tab_body: AnyElement = match active_tab {
+                NetTab::Headers => div()
+                    .w_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("General"))
+                    .child(kv("Request URL", req.url.clone(), theme::ink_2()))
+                    .child(kv("Request Method", req.method.clone(), theme::ink_2()))
+                    .child(kv("Status Code", status_txt.clone(), status_col))
+                    .child(kv("Resource Type", req.resource_type.clone(), theme::ink_muted()))
+                    .when_some(req.mime_type.clone(), |d, m| d.child(kv("Content-Type", m, theme::ink_muted())))
+                    .when(req.from_cache, |d| d.child(kv("Cache", "Served from HTTP cache".into(), theme::card_blue())))
+                    .when_some(req.error.clone(), |d, e| d.child(kv("Error", e, theme::card_red())))
+                    .child(pair_section(format!("Response Headers ({})", req.response_headers.len()), &req.response_headers, "None captured"))
+                    .child(pair_section(format!("Request Headers ({})", req.request_headers.len()), &req.request_headers, "None captured"))
+                    .into_any_element(),
+                NetTab::Payload => {
+                    let mut col = div().w_full().flex().flex_col().gap(px(6.));
+                    if !query_params.is_empty() {
+                        col = col.child(pair_section(
+                            format!("Query String Parameters ({})", query_params.len()),
+                            &query_params,
+                            "",
+                        ));
+                    }
+                    if let Some(body) = &req.request_body {
+                        let shown_body = net_pretty_json(body).unwrap_or_else(|| body.clone());
+                        col = col
+                            .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Request Payload"))
+                            .child(code_box(shown_body));
+                    }
+                    if query_params.is_empty() && req.request_body.is_none() {
+                        col = col.child(div().py(px(12.)).text_size(px(11.)).text_color(theme::ink_muted()).child("No payload for this request."));
+                    }
+                    col.into_any_element()
+                }
+                NetTab::Preview => match &req.response_body {
+                    Some(body) if !body.trim().is_empty() => {
+                        let formatted = net_pretty_json(body).unwrap_or_else(|| body.clone());
+                        div().w_full().flex().flex_col().gap(px(6.)).child(code_box(formatted)).into_any_element()
+                    }
+                    _ => div()
+                        .py(px(12.))
                         .flex()
                         .flex_col()
                         .gap(px(4.))
-                        .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("General"))
-                        .child(kv("URL", req.url.clone(), theme::ink_2()))
-                        .child(kv("Method", req.method.clone(), theme::ink_2()))
-                        .child(kv("Status", status_txt, status_col))
-                        .child(kv("Type", req.resource_type.clone(), theme::ink_muted()))
-                        .when_some(req.mime_type.clone(), |d, m| d.child(kv("MIME", m, theme::ink_muted())))
-                        .child(kv("Size", net_format_size(&req), theme::ink_muted()))
-                        .child(kv("Time", net_format_duration(&req), theme::ink_muted()))
-                        .when(req.from_cache, |d| d.child(kv("Cache", "Served from HTTP cache".into(), theme::card_blue())))
-                        .when_some(req.error.clone(), |d, e| d.child(kv("Error", e, theme::card_red())))
-                        .child(hdr_section(format!("Response Headers ({})", req.response_headers.len()), &req.response_headers))
-                        .child(hdr_section(format!("Request Headers ({})", req.request_headers.len()), &req.request_headers)),
+                        .text_size(px(11.))
+                        .text_color(theme::ink_muted())
+                        .child("No response preview available for this resource.")
+                        .child(div().text_size(px(10.)).child("Previews are captured for Fetch and XHR text/JSON responses."))
+                        .into_any_element(),
+                },
+                NetTab::Response => match &req.response_body {
+                    Some(body) if !body.is_empty() => div().w_full().child(code_box(body.clone())).into_any_element(),
+                    _ => div()
+                        .py(px(12.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.))
+                        .text_size(px(11.))
+                        .text_color(theme::ink_muted())
+                        .child("This request has no captured response data.")
+                        .child(div().text_size(px(10.)).child("Response bodies are captured for Fetch and XHR text/JSON calls."))
+                        .into_any_element(),
+                },
+                NetTab::Timing => {
+                    let dur_ms = req.end_ts.map(|e| (e - req.ts).max(0.0)).unwrap_or(0.0);
+                    let frac = (dur_ms / 1000.0).clamp(0.06, 1.0) as f32;
+                    let bar_col = if net_is_error(&req) { theme::card_red() } else if req.from_cache { theme::card_blue() } else { theme::card_green() };
+                    let state_label = if req.error.is_some() {
+                        "Failed"
+                    } else if req.finished {
+                        "Finished"
+                    } else {
+                        "Pending"
+                    };
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .gap(px(8.))
+                        .child(div().text_size(px(10.5)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child("Request Timing"))
+                        .child(
+                            div()
+                                .w_full()
+                                .p(px(8.))
+                                .rounded(px(6.))
+                                .bg(theme::card_surface())
+                                .border_1()
+                                .border_color(theme::card_line())
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .text_size(px(10.5))
+                                        .child(div().text_color(theme::ink_2()).child("Total Duration"))
+                                        .child(div().font_family(theme::FONT_MONO).text_color(theme::ink()).child(net_format_duration(&req))),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(8.))
+                                        .rounded_full()
+                                        .bg(theme::card_surface_2())
+                                        .overflow_hidden()
+                                        .child(div().h_full().w(relative(frac)).rounded_full().bg(bar_col)),
+                                ),
+                        )
+                        .child(kv("State", state_label.into(), status_col))
+                        .child(kv("Size", net_format_size(&req), theme::ink_2()))
+                        .child(kv("Source", if req.from_cache { "HTTP Cache".into() } else { "Network".into() }, theme::ink_muted()))
+                        .into_any_element()
+                }
+            };
+
+            div()
+                .flex_none()
+                .h_full()
+                .flex()
+                .flex_row()
+                .child(resize_left)
+                .child(
+                    div()
+                        .w(px(inspector_w))
+                        .flex_none()
+                        .h_full()
+                        .bg(theme::card_bg())
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .h(px(26.))
+                                .flex_none()
+                                .px(px(4.))
+                                .border_b_1()
+                                .border_color(theme::card_line())
+                                .bg(theme::card_surface())
+                                .flex()
+                                .items_center()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("net-insp-x-{tab_name}")))
+                                        .size(px(20.))
+                                        .flex_none()
+                                        .rounded(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(theme::card_surface_2()))
+                                        .tooltip(|window, cx| Tooltip::new("Close inspector").build(window, cx))
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            if let Some(i) = this.browsers.find(&sid_x, &name_x) {
+                                                this.browsers.tabs[i].network.selected_id = None;
+                                                cx.notify();
+                                            }
+                                        }))
+                                        .child(icon(IconName::X, 11., theme::ink_muted())),
+                                )
+                                .child(tab_strip)
+                                .child(
+                                    div()
+                                        .id(SharedString::from(format!("net-copy-{tab_name}")))
+                                        .size(px(20.))
+                                        .flex_none()
+                                        .rounded(px(4.))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .cursor_pointer()
+                                        .hover(|s| s.bg(theme::card_surface_2()))
+                                        .tooltip(move |window, cx| Tooltip::new(copy_tip).build(window, cx))
+                                        .on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(copy_text.clone())))
+                                        .child(icon(IconName::Copy, 10.5, theme::ink_muted())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("net-insp-body-{tab_name}")))
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .p(px(8.))
+                                .child(tab_body),
+                        ),
                 )
         });
 
         div()
             .id(SharedString::from(format!("net-drawer-{tab_name}")))
-            .h(px(height))
+            .h(px(drawer_h))
             .w_full()
             .flex_none()
-            .border_t_1()
-            .border_color(theme::card_line())
             .bg(theme::card_bg())
             .flex()
             .flex_col()
+            .child(resize_top)
             .child(toolbar)
             .child(div().flex_1().min_h_0().w_full().flex().flex_row().child(table).children(inspector))
             .into_any_element()
@@ -1824,5 +2088,17 @@ mod network_ui_tests {
         assert!(!net_matches_filter(&ok_fetch, NetFilter::Errors, ""));
         assert!(net_matches_filter(&fail_xhr, NetFilter::Errors, "500"));
         assert!(net_matches_filter(&fail_xhr, NetFilter::All, "post"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn parses_query_params_and_pretty_prints_json() {
+        let params = net_parse_query("https://api.test/search?q=hello+world&page=2#top");
+        assert_eq!(params, vec![("q".into(), "hello world".into()), ("page".into(), "2".into())]);
+        assert!(net_parse_query("https://api.test/plain").is_empty());
+
+        let pretty = net_pretty_json(r#"{"ok":true,"n":3}"#).unwrap();
+        assert!(pretty.contains("\n"));
+        assert!(pretty.contains("\"ok\": true"));
+        assert!(net_pretty_json("plain text").is_none());
     }
 }

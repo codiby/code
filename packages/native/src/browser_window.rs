@@ -61,7 +61,11 @@ impl Render for BrowserWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(app) = self.app.upgrade() else { return div().into_any_element() };
         let sid = self.session_id.clone();
-        let Some((body, title)) = app.update(cx, |a, cx| a.render_browser_window(&sid, window, cx)) else {
+        let Some((body, title, drag_capture)) = app.update(cx, |a, cx| {
+            let (body, title) = a.render_browser_window(&sid, window, cx)?;
+            let drag_capture = a.render_drag_capture(cx);
+            Some((body, title, drag_capture))
+        }) else {
             return div().size_full().bg(theme::surface()).into_any_element();
         };
         let title = if title.is_empty() { "Browser".to_owned() } else { title };
@@ -70,6 +74,7 @@ impl Render for BrowserWindow {
             self.title = title;
         }
         div()
+            .relative()
             .size_full()
             .capture_any_mouse_down(|_, window, _| crate::browser::reclaim_keyboard(window))
             .on_action(cx.listener(|this, _: &crate::shortcuts::CloseTab, window, cx| {
@@ -80,6 +85,7 @@ impl Render for BrowserWindow {
                 window.remove_window();
             }))
             .child(body)
+            .children(drag_capture)
             .into_any_element()
     }
 }

@@ -43,6 +43,77 @@
       .observe({ entryTypes: ['resource', 'navigation'] });
   } catch (_) {}
 
+  // Capture request & response bodies for Fetch/XHR so the Network inspector's
+  // Payload / Preview / Response tabs show real bodies (capped at 160 KB).
+  try {
+    const MAX_BODY = 160 * 1024;
+    const trimBody = (s) => (typeof s === 'string' ? (s.length > MAX_BODY ? s.slice(0, MAX_BODY) + '\n…(truncated)' : s) : null);
+    const bodyToStr = (b) => {
+      if (b == null) return null;
+      if (typeof b === 'string') return trimBody(b);
+      if (b instanceof URLSearchParams) return trimBody(b.toString());
+      if (b instanceof FormData) {
+        const parts = [];
+        b.forEach((v, k) => parts.push(`${k}=${typeof v === 'string' ? v : `[File: ${v.name || 'blob'}]`}`));
+        return trimBody(parts.join('&'));
+      }
+      return null;
+    };
+    const resolveUrl = (u) => { try { return new URL(String(u), location.href).href; } catch (_) { return String(u); } };
+    const isTextMime = (ct) => !ct || /json|text|xml|javascript|html|css|form-urlencoded|graphql/i.test(ct);
+
+    if (typeof window.fetch === 'function') {
+      const origFetch = window.fetch.bind(window);
+      window.fetch = function (input, init) {
+        let url = '';
+        let method = 'GET';
+        let reqBody = null;
+        try {
+          url = resolveUrl(typeof input === 'string' || input instanceof URL ? input : input?.url || '');
+          method = String((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+          reqBody = bodyToStr(init && init.body);
+          if (reqBody) post({ kind: 'net_body', url, method, requestBody: reqBody });
+        } catch (_) {}
+        return origFetch(input, init).then((res) => {
+          try {
+            const ct = res.headers && res.headers.get('content-type');
+            if (isTextMime(ct)) {
+              res.clone().text().then((txt) => {
+                post({ kind: 'net_body', url: res.url || url, method, requestBody: reqBody, responseBody: trimBody(txt) });
+              }).catch(() => {});
+            }
+          } catch (_) {}
+          return res;
+        });
+      };
+    }
+
+    if (typeof XMLHttpRequest === 'function') {
+      const origOpen = XMLHttpRequest.prototype.open;
+      const origSend = XMLHttpRequest.prototype.send;
+      XMLHttpRequest.prototype.open = function (method, url) {
+        this.__cb_m = String(method || 'GET').toUpperCase();
+        this.__cb_u = resolveUrl(url);
+        return origOpen.apply(this, arguments);
+      };
+      XMLHttpRequest.prototype.send = function (body) {
+        const method = this.__cb_m || 'GET';
+        const url = this.__cb_u || '';
+        const reqBody = bodyToStr(body);
+        if (reqBody) post({ kind: 'net_body', url, method, requestBody: reqBody });
+        this.addEventListener('loadend', () => {
+          try {
+            const ct = this.getResponseHeader && this.getResponseHeader('content-type');
+            if ((this.responseType === '' || this.responseType === 'text') && isTextMime(ct)) {
+              post({ kind: 'net_body', url: this.responseURL || url, method, requestBody: reqBody, responseBody: trimBody(this.responseText) });
+            }
+          } catch (_) {}
+        });
+        return origSend.apply(this, arguments);
+      };
+    }
+  } catch (_) {}
+
   // ── Refs ──────────────────────────────────────────────────────────────
   let seq = 0;
   const refs = new Map();

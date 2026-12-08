@@ -80,6 +80,10 @@ pub struct NetworkRequest {
     pub request_headers: Vec<(String, String)>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub response_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request_body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub response_body: Option<String>,
     /// Matched to a Resource Timing entry (internal bookkeeping).
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]

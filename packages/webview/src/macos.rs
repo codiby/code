@@ -192,6 +192,31 @@ impl Shared {
             f(r);
         }
     }
+
+    fn merge_network_body(&self, v: &Value) {
+        let Some(url) = v.get("url").and_then(Value::as_str).filter(|u| !u.is_empty()) else {
+            return;
+        };
+        let method = v.get("method").and_then(Value::as_str).unwrap_or("");
+        let req_body = v.get("requestBody").and_then(Value::as_str).map(str::to_owned);
+        let res_body = v.get("responseBody").and_then(Value::as_str).map(str::to_owned);
+        let mut net = self.network.borrow_mut();
+        let idx = net
+            .iter()
+            .rposition(|r| r.url == url && (method.is_empty() || r.method.eq_ignore_ascii_case(method)))
+            .or_else(|| net.iter().rposition(|r| r.url == url));
+        if let Some(i) = idx {
+            let r = &mut net[i];
+            if let Some(b) = req_body {
+                if r.request_body.is_none() {
+                    r.request_body = Some(b);
+                }
+            }
+            if let Some(b) = res_body {
+                r.response_body = Some(b);
+            }
+        }
+    }
 }
 
 /// `_WKResourceLoadInfoResourceType`, in declaration order (WebKit's
@@ -244,6 +269,7 @@ define_class!(
                     }
                 }
                 Some("resource") => self.ivars().merge_resource_timing(&v),
+                Some("net_body") => self.ivars().merge_network_body(&v),
                 _ => {}
             }
         }
@@ -291,6 +317,13 @@ define_class!(
             let url = unsafe { request.URL() }.and_then(|u| ns(unsafe { u.absoluteString() })).unwrap_or_default();
             let method = ns(unsafe { request.HTTPMethod() }).unwrap_or_else(|| "GET".into());
             let request_headers = headers_from_ns_dict(unsafe { request.allHTTPHeaderFields() });
+            let request_body = unsafe { request.HTTPBody() }.and_then(|data| {
+                let slice = unsafe { data.as_bytes_unchecked() };
+                if slice.is_empty() || slice.len() > 160 * 1024 {
+                    return None;
+                }
+                Some(String::from_utf8_lossy(slice).into_owned())
+            });
             self.ivars().network.borrow_mut().push(NetworkRequest {
                 id,
                 method,
@@ -299,6 +332,7 @@ define_class!(
                 from_cache: cached.as_bool(),
                 ts: now_ms(),
                 request_headers,
+                request_body,
                 ..Default::default()
             });
         }
@@ -449,6 +483,9 @@ impl WebView {
         let shared = Rc::new(Shared::default());
         let handler = Handler::new(mtm, shared.clone());
         let config = unsafe { WKWebViewConfiguration::new(mtm) };
+        // Present as modern macOS Safari so sites like Google serve their modern
+        // layout and dark mode instead of legacy fallback HTML.
+        unsafe { config.setApplicationNameForUserAgent(Some(ns_string!("Version/18.3 Safari/605.1.15"))) };
         if let Some(jar) = jar.filter(|j| !j.is_empty() && *j != "default") {
             let uuid = NSUUID::initWithUUIDString(NSUUID::alloc(), &NSString::from_str(&jar_uuid(jar)))
                 .ok_or_else(|| Error("bad jar id".into()))?;

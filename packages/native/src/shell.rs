@@ -474,7 +474,7 @@ pub fn take_pending_open_files() -> Vec<PathBuf> {
     q.lock().map(|mut g| std::mem::take(&mut *g)).unwrap_or_default()
 }
 
-fn percent_decode(s: &str) -> String {
+pub(crate) fn percent_decode(s: &str) -> String {
     let mut out = Vec::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;

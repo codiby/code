@@ -80,6 +80,13 @@ pub(crate) const DOCK_DEFAULT: f32 = 460.;
 pub(crate) const DOCK_CARD_MIN: f32 = 120.;
 pub(crate) const DOCK_BOTTOM_DEFAULT: f32 = 260.;
 pub(crate) const DOCK_ROW_DEFAULT: f32 = 300.;
+pub(crate) const BROWSER_NET_H_DEFAULT: f32 = 260.;
+pub(crate) const BROWSER_NET_H_MIN: f32 = 120.;
+pub(crate) const BROWSER_NET_W_DEFAULT: f32 = 320.;
+pub(crate) const BROWSER_NET_W_MIN: f32 = 200.;
+pub(crate) const BROWSER_NET_W_MAX: f32 = 680.;
+const K_BROWSER_NET_H: &str = "codiby:browser-net-h";
+const K_BROWSER_NET_W: &str = "codiby:browser-net-w";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum Handle {
@@ -98,6 +105,10 @@ pub(crate) enum Handle {
     DockBrowser,
     /// The gap above the panel row in the "below" arrangement.
     DockRow,
+    /// Top border of the browser's Chrome-style Network drawer (vertical resize).
+    BrowserNetH,
+    /// Left border of the browser's Network inspector pane (horizontal resize).
+    BrowserNetW,
     /// Measured only: the session view's row of cards.
     DockArea,
     /// Measured only: the chat column.
@@ -111,8 +122,8 @@ impl Handle {
     pub(crate) fn cursor(self) -> CursorStyle {
         match self {
             Handle::Sidebar => CursorStyle::ResizeLeftRight,
-            Handle::Panel | Handle::Split | Handle::DockGap => CursorStyle::ResizeColumn,
-            Handle::FilesCard | Handle::ChangesCard | Handle::DockBottom | Handle::DockBrowser | Handle::DockRow => CursorStyle::ResizeRow,
+            Handle::Panel | Handle::Split | Handle::DockGap | Handle::BrowserNetW => CursorStyle::ResizeColumn,
+            Handle::FilesCard | Handle::ChangesCard | Handle::DockBottom | Handle::DockBrowser | Handle::DockRow | Handle::BrowserNetH => CursorStyle::ResizeRow,
             Handle::DockArea | Handle::DockChatCol | Handle::DockPanelCol => CursorStyle::Arrow,
         }
     }
@@ -155,6 +166,10 @@ pub(crate) struct Layout {
     pub dock_browser_h: Option<f32>,
     /// Height of the panel row in the "below" arrangement.
     pub dock_row_h: f32,
+    /// Height of the embedded browser's Network DevTools drawer.
+    pub browser_net_h: f32,
+    /// Width of the Network drawer's right-hand request inspector.
+    pub browser_net_w: f32,
     splits: HashMap<String, [f32; 2]>,
     pub drag: Option<Drag>,
     /// Bounds of the elements a drag seeds from, measured as they paint.
@@ -228,6 +243,8 @@ impl Layout {
             dock_bottom_h: num(&map, K_DOCK_BOTTOM).filter(|n| *n >= DOCK_CARD_MIN).unwrap_or(DOCK_BOTTOM_DEFAULT),
             dock_browser_h: num(&map, K_DOCK_BROWSER).filter(|n| *n >= DOCK_CARD_MIN),
             dock_row_h: num(&map, K_DOCK_ROW).filter(|n| *n >= DOCK_CARD_MIN).unwrap_or(DOCK_ROW_DEFAULT),
+            browser_net_h: num(&map, K_BROWSER_NET_H).filter(|n| *n >= BROWSER_NET_H_MIN).unwrap_or(BROWSER_NET_H_DEFAULT),
+            browser_net_w: num(&map, K_BROWSER_NET_W).map_or(BROWSER_NET_W_DEFAULT, |n| n.clamp(BROWSER_NET_W_MIN, BROWSER_NET_W_MAX)),
             splits,
             drag: None,
             measured: Default::default(),
@@ -255,6 +272,8 @@ impl Layout {
             None => map.remove(K_DOCK_BROWSER),
         };
         map.insert(K_DOCK_ROW.into(), Value::from(self.dock_row_h.round() as i64));
+        map.insert(K_BROWSER_NET_H.into(), Value::from(self.browser_net_h.round() as i64));
+        map.insert(K_BROWSER_NET_W.into(), Value::from(self.browser_net_w.round() as i64));
         let mut splits: Vec<_> = self.splits.iter().collect();
         splits.sort_by(|a, b| a.0.cmp(b.0));
         for (sid, [a, b]) in splits {
@@ -435,6 +454,8 @@ impl CodibyApp {
             Handle::DockBottom => l.dock_bottom_h,
             Handle::DockBrowser => l.dock_browser_h.or_else(|| l.measured(Handle::DockPanelCol).map(|b| (f32::from(b.size.height) - 4.) / 2.)).unwrap_or(300.),
             Handle::DockRow => l.dock_row_h,
+            Handle::BrowserNetH => l.browser_net_h,
+            Handle::BrowserNetW => l.browser_net_w,
             Handle::DockArea | Handle::DockChatCol | Handle::DockPanelCol => 0.,
         };
         let span = match handle {
@@ -472,6 +493,14 @@ impl CodibyApp {
             Handle::DockBottom => self.layout.dock_bottom_h = stacked_height(start, -dy, span),
             Handle::DockBrowser => self.layout.dock_browser_h = Some(stacked_height(start, dy, span)),
             Handle::DockRow => self.layout.dock_row_h = stacked_height(start, -dy, span),
+            Handle::BrowserNetH => {
+                let max_h = (vh * 0.78).max(BROWSER_NET_H_MIN);
+                self.layout.browser_net_h = (start - dy).clamp(BROWSER_NET_H_MIN, max_h);
+            }
+            Handle::BrowserNetW => {
+                let max_w = (f32::from(window.viewport_size().width) * 0.72).clamp(BROWSER_NET_W_MIN, BROWSER_NET_W_MAX);
+                self.layout.browser_net_w = (start - dx).clamp(BROWSER_NET_W_MIN, max_w);
+            }
             Handle::DockArea | Handle::DockChatCol | Handle::DockPanelCol => {}
         }
         cx.notify();
@@ -485,6 +514,8 @@ impl CodibyApp {
             Handle::DockBottom => self.layout.dock_bottom_h = DOCK_BOTTOM_DEFAULT,
             Handle::DockBrowser => self.layout.dock_browser_h = None,
             Handle::DockRow => self.layout.dock_row_h = DOCK_ROW_DEFAULT,
+            Handle::BrowserNetH => self.layout.browser_net_h = BROWSER_NET_H_DEFAULT,
+            Handle::BrowserNetW => self.layout.browser_net_w = BROWSER_NET_W_DEFAULT,
             _ => return false,
         }
         self.layout.drag = None;
