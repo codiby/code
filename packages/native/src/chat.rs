@@ -791,7 +791,6 @@ impl CodibyApp {
             };
 
             let focus_id = sid.clone();
-            let reply_id = sid.clone();
             let ungroup_id = sid.clone();
             let empty_click_id = sid.clone();
 
@@ -920,39 +919,64 @@ impl CodibyApp {
                 if focused {
                     div().flex_1().min_h_0().min_w_0().w_full().child(self.render_stage_body(cx)).into_any_element()
                 } else {
-                    let draft_text = self.drafts.get(sid).map(|d| d.text.trim().to_owned()).filter(|t| !t.is_empty());
+                    let cwd_label = sess
+                        .map(|s| s.cwd.as_str())
+                        .filter(|c| !c.is_empty())
+                        .map(crate::format::short_cwd)
+                        .unwrap_or_else(|| "folder".into());
+                    let prov_id = sess
+                        .map(|s| s.provider.as_str())
+                        .filter(|p| !p.is_empty())
+                        .unwrap_or("claude");
+                    let prov_label = crate::new_session::provider_label(prov_id);
                     div()
                         .id(SharedString::from(format!("split-empty-{sid}")))
                         .flex_1()
                         .min_h_0()
                         .min_w_0()
                         .w_full()
-                        .cursor_pointer()
                         .flex()
-                        .flex_col()
                         .items_center()
                         .justify_center()
-                        .gap(px(8.))
-                        .px(px(24.))
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_session(empty_click_id.clone(), cx);
-                            this.composer.update(cx, |s, cx| s.focus(window, cx));
-                        }))
-                        .child(icon(IconName::MessageSquarePlus, 22., theme::ink_muted()))
-                        .child(
-                            div()
-                                .text_size(px(13.))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(theme::ink_2())
-                                .child(title.clone()),
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, _, window, cx| {
+                                this.select_session(empty_click_id.clone(), cx);
+                                this.composer.update(cx, |s, cx| s.focus(window, cx));
+                            }),
                         )
                         .child(
                             div()
-                                .max_w(px(280.))
-                                .truncate()
-                                .text_size(px(12.))
-                                .text_color(theme::ink_muted())
-                                .child(draft_text.unwrap_or_else(|| "Click to start chatting with this agent…".into())),
+                                .w_full()
+                                .max_w(px(720.))
+                                .px(px(16.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(12.))
+                                .child(
+                                    div()
+                                        .px(px(12.))
+                                        .flex()
+                                        .flex_wrap()
+                                        .items_center()
+                                        .gap_x(px(8.))
+                                        .text_size(px(22.))
+                                        .font_weight(FontWeight::LIGHT)
+                                        .text_color(theme::zinc_400())
+                                        .child("New session in")
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .items_center()
+                                                .gap(px(6.))
+                                                .text_color(theme::zinc_200())
+                                                .child(icon(IconName::FolderClosed, 18., theme::zinc_500()))
+                                                .child(cwd_label),
+                                        )
+                                        .child("with")
+                                        .child(div().text_color(theme::zinc_200()).child(prov_label)),
+                                )
+                                .child(self.render_composer_inactive(sid, false, cx)),
                         )
                         .into_any_element()
                 }
@@ -987,69 +1011,26 @@ impl CodibyApp {
                     .child(thread)
                     .when(focused, |d| d.children(self.render_chat_find(cx)));
 
-                let bottom: AnyElement = if focused {
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .flex()
-                        .justify_center()
-                        .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx)))
-                        .into_any_element()
-                } else {
-                    let draft = self.drafts.get(sid).map(|d| d.text.trim().to_owned()).filter(|t| !t.is_empty());
-                    let has_draft = draft.is_some();
-                    let placeholder = draft.unwrap_or_else(|| format!("Reply to {title}…"));
-                    div()
-                        .flex_none()
-                        .w_full()
-                        .px(px(14.))
-                        .pt(px(4.))
-                        .pb(px(12.))
-                        .child(
-                            div()
-                                .id(SharedString::from(format!("split-reply-{sid}")))
-                                .w_full()
-                                .h(px(42.))
-                                .px(px(14.))
-                                .rounded(px(14.))
-                                .bg(theme::surface_light())
-                                .border_1()
-                                .border_color(theme::border())
-                                .hover(|s| s.border_color(theme::border_light()).bg(theme::surface_lighter()))
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.select_session(reply_id.clone(), cx);
-                                    this.composer.update(cx, |s, cx| s.focus(window, cx));
-                                }))
-                                .when(has_draft, |d| {
-                                    d.child(
-                                        div()
-                                            .flex_none()
-                                            .px(px(5.))
-                                            .py(px(1.))
-                                            .rounded(px(4.))
-                                            .bg(theme::amber_300_10())
-                                            .text_size(px(10.))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme::amber_300())
-                                            .child("Draft"),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_size(px(12.5))
-                                        .text_color(if has_draft { theme::ink_2() } else { theme::zinc_500() })
-                                        .child(placeholder),
-                                ),
-                        )
-                        .into_any_element()
-                };
+                let bottom: AnyElement = div()
+                    .flex_none()
+                    .w_full()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .max_w(px(896.))
+                            .px(px(14.))
+                            .pt(px(4.))
+                            .pb(px(12.))
+                            .child(if focused {
+                                self.render_composer(true, cx).into_any_element()
+                            } else {
+                                self.render_composer_inactive(sid, true, cx).into_any_element()
+                            }),
+                    )
+                    .into_any_element();
 
                 div()
                     .flex_1()

@@ -853,6 +853,302 @@ impl CodibyApp {
             ),
             )
     }
+
+    /// Full-fidelity composer rendered for an unfocused card in split view so
+    /// the composer never disappears or collapses when switching between split
+    /// agents. Clicking any area focuses that session and activates its input
+    /// or opens the clicked chip menu directly.
+    pub(crate) fn render_composer_inactive(&self, sid: &str, in_session: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let session = self.sessions.iter().find(|s| s.id == sid);
+        let streaming = self.chats.get(sid).is_some_and(|c| c.streaming);
+        let provider = session
+            .map(|s| s.provider.as_str())
+            .filter(|p| !p.is_empty())
+            .unwrap_or("claude");
+        let model_raw = session.and_then(|s| s.model.clone()).filter(|m| !m.is_empty());
+        let model_label = match model_raw {
+            Some(m) => self.model_label(&m),
+            None => {
+                let id = self
+                    .host_default_model(provider)
+                    .or_else(|| session.and_then(|s| s.provider_default_model.clone()));
+                match id {
+                    Some(id) => format!("Default ({})", self.model_label(&id)),
+                    None => "Default".into(),
+                }
+            }
+        };
+        let effort_raw = session.and_then(|s| s.effort.clone()).filter(|e| !e.is_empty());
+        let effort_bars = crate::menus::effort_bars_level(effort_raw.as_deref());
+        let effort = effort_raw
+            .map(|e| crate::menus::EFFORTS.iter().find(|(id, _)| *id == e).map(|(_, l)| l.to_string()).unwrap_or_else(|| capitalize(&e)))
+            .unwrap_or_else(|| "Effort".into());
+        let mode = session
+            .map(|s| s.permission_mode.as_str())
+            .filter(|m| !m.is_empty())
+            .unwrap_or("bypassPermissions");
+        let (mode_label, danger) = match mode {
+            "acceptEdits" => ("Accept Edits", false),
+            "plan" => ("Plan", false),
+            "default" => ("Default", false),
+            _ => ("Bypass All", true),
+        };
+        let draft = self.drafts.get(sid);
+        let draft_text = draft.map(|d| d.text.as_str()).unwrap_or("");
+        let has_images = draft.is_some_and(|d| !d.images.is_empty());
+        let has_files = draft.is_some_and(|d| !d.files.is_empty());
+        let has_text = !draft_text.trim().is_empty();
+        let is_term_mode = crate::composer_extras::terminal_mode_cmd(draft_text).is_some();
+        let send_active = streaming || has_images || has_files || has_text;
+        let is_empty = self.is_session_empty(sid);
+
+        let focus_click = |sid: String, open_menu: Option<Menu>, focus_input: bool| {
+            cx.listener(move |this, _, window, cx| {
+                cx.stop_propagation();
+                this.select_session(sid.clone(), cx);
+                if let Some(m) = open_menu {
+                    this.open_menu = Some(m);
+                    cx.notify();
+                } else if focus_input {
+                    this.composer.update(cx, |s, cx| s.focus(window, cx));
+                }
+            })
+        };
+
+        let make_chip = |id_suffix: &str, label: String, danger: bool, menu: Menu| {
+            let sid_c = sid.to_owned();
+            div()
+                .id(SharedString::from(format!("ic-chip-{sid}-{id_suffix}")))
+                .h(px(28.))
+                .flex_none()
+                .pl(px(10.))
+                .pr(px(8.))
+                .rounded(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .whitespace_nowrap()
+                .text_size(px(12.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(if danger { theme::amber_300() } else { theme::zinc_400() })
+                .hover(|s| s.bg(theme::surface_lighter()))
+                .cursor_pointer()
+                .on_click(focus_click(sid_c, Some(menu), false))
+                .child(label)
+                .child(icon(IconName::ChevronDown, 12., theme::zinc_500()))
+        };
+
+        let sid_text = sid.to_owned();
+        let sid_attach = sid.to_owned();
+        let sid_send = sid.to_owned();
+        let sid_prov = sid.to_owned();
+        let sid_folder = sid.to_owned();
+        let sid_effort = sid.to_owned();
+
+        let provider_label = crate::new_session::provider_label(provider);
+        let provider_dot = crate::new_session::provider_color(provider);
+        let cwd_label = session
+            .map(|s| s.cwd.as_str())
+            .filter(|c| !c.is_empty())
+            .map(crate::format::short_cwd);
+
+        let text_display: String = if has_text {
+            draft_text.to_owned()
+        } else {
+            "Send a message…".to_owned()
+        };
+
+        div()
+            .id(SharedString::from(format!("ic-frame-{sid}")))
+            .w_full()
+            .min_w_0()
+            .rounded(px(18.))
+            .bg(theme::composer_frame())
+            .border_1()
+            .border_color(if is_term_mode { Hsla::from(theme::emerald_500()) } else { gpui_kit::transparent_black() })
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .shadow(vec![
+                BoxShadow { color: hsla(0., 0., 1., 0.12), offset: point(px(0.), px(1.)), blur_radius: px(0.), spread_radius: px(0.), inset: true },
+                BoxShadow { color: hsla(0., 0., 0., 0.28), offset: point(px(0.), px(8.)), blur_radius: px(22.), spread_radius: px(0.), inset: false },
+                BoxShadow { color: hsla(0., 0., 1., 0.06), offset: point(px(0.), px(0.)), blur_radius: px(0.), spread_radius: px(1.), inset: false },
+            ])
+            .child(
+                div()
+                    .id(SharedString::from(format!("ic-input-{sid}")))
+                    .w_full()
+                    .min_h(px(48.))
+                    .pt(px(14.))
+                    .px(px(16.))
+                    .pb(px(4.))
+                    .cursor_text()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            cx.stop_propagation();
+                            this.select_session(sid_text.clone(), cx);
+                            this.composer.update(cx, |s, cx| s.focus(window, cx));
+                        }),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .max_h(px(120.))
+                            .overflow_hidden()
+                            .text_size(px(14.))
+                            .line_height(px(20.))
+                            .text_color(if has_text { theme::zinc_200() } else { theme::zinc_500() })
+                            .child(text_display),
+                    ),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_w_0()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .pt(px(6.))
+                    .flex()
+                    .items_end()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(4.))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ic-attach-{sid}")))
+                                    .size(px(28.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(theme::border_light())
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .hover(|s| s.bg(theme::surface_lighter()))
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        this.select_session(sid_attach.clone(), cx);
+                                        this.pick_attachments(cx);
+                                    }))
+                                    .child(icon(IconName::Plus, 14., theme::zinc_400())),
+                            )
+                            .when(in_session, |d| {
+                                d.child(
+                                    div()
+                                        .id(SharedString::from(format!("ic-prov-{sid}")))
+                                        .h(px(28.))
+                                        .flex_none()
+                                        .pl(px(9.))
+                                        .pr(px(8.))
+                                        .rounded(px(9.))
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(6.))
+                                        .whitespace_nowrap()
+                                        .text_size(px(12.))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(theme::zinc_300())
+                                        .hover(|s| s.bg(theme::surface_lighter()))
+                                        .cursor_pointer()
+                                        .on_click(focus_click(sid_prov, Some(Menu::Provider), false))
+                                        .child(div().size(px(10.)).flex_none().rounded(px(3.)).bg(provider_dot))
+                                        .child(provider_label)
+                                        .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
+                                )
+                                .when(is_empty, |d| {
+                                    d.child(
+                                        div()
+                                            .id(SharedString::from(format!("ic-folder-{sid}")))
+                                            .h(px(28.))
+                                            .flex_none()
+                                            .pl(px(9.))
+                                            .pr(px(8.))
+                                            .rounded(px(9.))
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(5.))
+                                            .whitespace_nowrap()
+                                            .text_size(px(12.))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme::zinc_400())
+                                            .hover(|s| s.bg(theme::surface_lighter()))
+                                            .cursor_pointer()
+                                            .on_click(focus_click(sid_folder, Some(Menu::Folder), false))
+                                            .child(icon(IconName::FolderClosed, 12., theme::zinc_500()))
+                                            .child(cwd_label.unwrap_or_else(|| "Folder".into()))
+                                            .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
+                                    )
+                                })
+                            })
+                            .child(make_chip("model", model_label, false, Menu::Model))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ic-effort-{sid}")))
+                                    .h(px(28.))
+                                    .flex_none()
+                                    .pl(px(10.))
+                                    .pr(px(8.))
+                                    .rounded(px(9.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .whitespace_nowrap()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme::zinc_400())
+                                    .hover(|s| s.bg(theme::surface_lighter()))
+                                    .cursor_pointer()
+                                    .on_click(focus_click(sid_effort, Some(Menu::Effort), false))
+                                    .when(effort_bars > 0, |d| d.child(crate::menus::render_effort_bars(effort_bars)))
+                                    .child(effort)
+                                    .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),
+                            )
+                            .child(make_chip("mode", mode_label.into(), danger, Menu::Mode)),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .child(icon(IconName::Mic, 15., theme::zinc_500()))
+                            .child(
+                                div()
+                                    .id(SharedString::from(format!("ic-send-{sid}")))
+                                    .size(px(30.))
+                                    .flex_none()
+                                    .rounded_full()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(if send_active { theme::rgb(0x6d4ee0) } else { theme::surface_light() })
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        cx.stop_propagation();
+                                        if streaming {
+                                            this.client_for(&sid_send).interrupt(&sid_send);
+                                        } else {
+                                            this.select_session(sid_send.clone(), cx);
+                                            this.composer.update(cx, |s, cx| s.focus(window, cx));
+                                        }
+                                    }))
+                                    .child(if streaming {
+                                        div().size(px(10.)).rounded(px(2.)).bg(gpui_kit::white()).into_any_element()
+                                    } else {
+                                        icon(IconName::Send, 14., if send_active { gpui_kit::white().into() } else { Hsla::from(theme::zinc_600()) })
+                                            .into_any_element()
+                                    }),
+                            ),
+                    ),
+            )
+    }
 }
 
 #[cfg(test)]
