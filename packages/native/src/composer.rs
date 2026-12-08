@@ -203,6 +203,18 @@ impl CodibyApp {
         target.map(str::to_owned).unwrap_or_else(|| "__new__".to_owned())
     }
 
+    /// True when session `sid` has an unsent draft (text, image, or attached file).
+    pub(crate) fn session_has_draft(&self, sid: &str, cx: &Context<Self>) -> bool {
+        if self.draft_owner == sid {
+            return !self.composer.read(cx).value().trim().is_empty()
+                || !self.pasted_images.is_empty()
+                || !self.attached_files.is_empty();
+        }
+        self.drafts.get(sid).is_some_and(|d| {
+            !d.text.trim().is_empty() || !d.images.is_empty() || !d.files.is_empty()
+        })
+    }
+
     /// Saves the active composer's current text into `self.drafts` and flushes
     /// local draft storage on every keystroke.
     pub(crate) fn persist_active_draft(&mut self, cx: &mut Context<Self>) {

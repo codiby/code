@@ -196,8 +196,14 @@ fn bind_static_keys(cx: &mut App) {
         // The session switcher keys (`ChatApp.tsx`); the real Ctrl, not Cmd.
         KeyBinding::new("ctrl-tab", NextSession, None),
         KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
-        // Spaces / project scope shortcuts (`⌃\`` = All Spaces, `⌃1`–`⌃9` = Space N).
+        // Spaces / project scope shortcuts (Ctrl + key left of `1` across ANSI/ISO layouts,
+        // or Ctrl+0 = All Spaces; `⌃1`–`⌃9` = Space N).
         KeyBinding::new("ctrl-`", SpaceAll, None),
+        KeyBinding::new("ctrl-º", SpaceAll, None),
+        KeyBinding::new("ctrl-°", SpaceAll, None),
+        KeyBinding::new("ctrl-§", SpaceAll, None),
+        KeyBinding::new("ctrl-|", SpaceAll, None),
+        KeyBinding::new("ctrl-0", SpaceAll, None),
         KeyBinding::new("ctrl-1", Space1, None),
         KeyBinding::new("ctrl-2", Space2, None),
         KeyBinding::new("ctrl-3", Space3, None),
@@ -1078,5 +1084,13 @@ mod tests {
         assert_eq!(wrap_text("", false), ("``".into(), 1));
         assert_eq!(wrap_text("a\nb\n", true), ("```\na\nb\n```".into(), 11));
         assert_eq!(wrap_text("", true), ("```\n\n```".into(), 4));
+    }
+
+    #[test]
+    fn space_all_iso_and_ansi_chords_parse() {
+        for chord in ["ctrl-`", "ctrl-º", "ctrl-°", "ctrl-§", "ctrl-|", "ctrl-0"] {
+            let ks = Keystroke::parse(chord).unwrap_or_else(|e| panic!("{chord}: {e}"));
+            assert!(ks.modifiers.control, "{chord} must require control");
+        }
     }
 }

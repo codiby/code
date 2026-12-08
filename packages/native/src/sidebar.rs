@@ -1127,6 +1127,7 @@ impl CodibyApp {
                 theme::zinc_300()
             };
 
+            let has_draft = !active && self.session_has_draft(&s.id, cx);
             capsule = capsule.child(
                 div()
                     .id(SharedString::from(format!("split-tab-{}", s.id)))
@@ -1179,7 +1180,8 @@ impl CodibyApp {
                             .border_color(dot_color)
                             .when(dot_filled, |d| d.bg(dot_color)),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(s.name.clone())),
+                    .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
+                    .when(has_draft, |d| d.child(icon(IconName::Pencil, 10., theme::amber_300()))),
             );
         }
 
@@ -1243,6 +1245,24 @@ impl CodibyApp {
                 )
                 .child(div().flex_1().min_w_0().child(Input::new(&renaming.input).appearance(false).text_size(px(12.5))));
         }
+
+        let has_draft = !active && self.session_has_draft(&s.id, cx);
+        let draft_badge = has_draft.then(|| {
+            div()
+                .flex_none()
+                .h(px(17.))
+                .px(px(5.))
+                .rounded(px(4.))
+                .bg(theme::amber_300_10())
+                .flex()
+                .items_center()
+                .gap(px(3.))
+                .text_size(px(9.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::amber_300())
+                .child(icon(IconName::Pencil, 9., theme::amber_300()))
+                .child("Draft")
+        });
 
         let close_id = s.id.clone();
         let close_btn = div()
@@ -1337,6 +1357,7 @@ impl CodibyApp {
                     .when(dot_filled, |d| d.bg(dot_color)),
             )
             .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
+            .children(draft_badge)
             .children(self.session_remote_badge(s))
             .child(close_btn)
             .when(pinned || active, |d| d.child(pin_btn))
