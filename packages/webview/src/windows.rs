@@ -583,6 +583,16 @@ impl WebView {
         self.shared.network.borrow().rows.clone()
     }
 
+    pub fn clear_network_requests(&self) {
+        self.shared.network.borrow_mut().rows.clear();
+    }
+
+    pub fn network_fingerprint(&self) -> (usize, usize) {
+        let net = self.shared.network.borrow();
+        let finished = net.rows.iter().filter(|r| r.finished).count();
+        (net.rows.len(), finished)
+    }
+
     pub fn pending_dialog(&self) -> Option<Dialog> {
         self.shared.dialog.borrow().as_ref().map(|d| d.dialog.clone())
     }

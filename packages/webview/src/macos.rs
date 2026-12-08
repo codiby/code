@@ -290,6 +290,7 @@ define_class!(
             let cached: Bool = unsafe { msg_send![load, loadedFromCache] };
             let url = unsafe { request.URL() }.and_then(|u| ns(unsafe { u.absoluteString() })).unwrap_or_default();
             let method = ns(unsafe { request.HTTPMethod() }).unwrap_or_else(|| "GET".into());
+            let request_headers = headers_from_ns_dict(unsafe { request.allHTTPHeaderFields() });
             self.ivars().network.borrow_mut().push(NetworkRequest {
                 id,
                 method,
@@ -297,6 +298,7 @@ define_class!(
                 resource_type: resource_type(kind).into(),
                 from_cache: cached.as_bool(),
                 ts: now_ms(),
+                request_headers,
                 ..Default::default()
             });
         }
@@ -304,10 +306,16 @@ define_class!(
         #[unsafe(method(webView:resourceLoad:didReceiveResponse:))]
         fn net_response(&self, _wv: &AnyObject, load: &AnyObject, response: &NSURLResponse) {
             let id: u64 = unsafe { msg_send![load, resourceLoadID] };
-            let (status, mime) = response_info(response);
+            let (status, mime, content_length, response_headers) = response_info(response);
             self.ivars().with_request(id, |r| {
                 r.status = status;
                 r.mime_type = mime;
+                if content_length.is_some() {
+                    r.content_length = content_length;
+                }
+                if !response_headers.is_empty() {
+                    r.response_headers = response_headers;
+                }
             });
         }
 
@@ -317,9 +325,15 @@ define_class!(
             let info = response.map(response_info);
             let err = error.map(|e| e.localizedDescription().to_string());
             self.ivars().with_request(id, |r| {
-                if let Some((status, mime)) = info {
+                if let Some((status, mime, content_length, response_headers)) = info {
                     r.status = r.status.or(status);
                     r.mime_type = r.mime_type.take().or(mime);
+                    if r.content_length.is_none() {
+                        r.content_length = content_length;
+                    }
+                    if r.response_headers.is_empty() && !response_headers.is_empty() {
+                        r.response_headers = response_headers;
+                    }
                 }
                 r.error = err;
                 r.finished = true;
@@ -329,12 +343,41 @@ define_class!(
     }
 );
 
-fn response_info(response: &NSURLResponse) -> (Option<i64>, Option<String>) {
+fn headers_from_ns_dict(dict: Option<Retained<NSDictionary<NSString, NSString>>>) -> Vec<(String, String)> {
+    let Some(dict) = dict else { return Vec::new() };
+    let (keys, vals) = dict.to_vecs();
+    let mut out: Vec<(String, String)> = keys.into_iter().zip(vals).map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    out.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    out
+}
+
+fn any_headers_from_ns_dict(dict: &NSDictionary) -> Vec<(String, String)> {
+    let (keys, vals) = dict.to_vecs();
+    let mut out: Vec<(String, String)> = keys
+        .into_iter()
+        .zip(vals)
+        .map(|(k, v)| {
+            let ks: Retained<NSString> = unsafe { msg_send![&*k, description] };
+            let vs: Retained<NSString> = unsafe { msg_send![&*v, description] };
+            (ks.to_string(), vs.to_string())
+        })
+        .collect();
+    out.sort_by(|a, b| a.0.to_ascii_lowercase().cmp(&b.0.to_ascii_lowercase()));
+    out
+}
+
+fn response_info(response: &NSURLResponse) -> (Option<i64>, Option<String>, Option<i64>, Vec<(String, String)>) {
     let mime = ns(unsafe { response.MIMEType() });
-    let status = response
-        .downcast_ref::<NSHTTPURLResponse>()
-        .map(|h| unsafe { h.statusCode() } as i64);
-    (status, mime)
+    let expected = unsafe { response.expectedContentLength() };
+    let content_length = (expected >= 0).then_some(expected);
+    let (status, headers) = match response.downcast_ref::<NSHTTPURLResponse>() {
+        Some(h) => {
+            let dict = unsafe { h.allHeaderFields() };
+            (Some(unsafe { h.statusCode() } as i64), any_headers_from_ns_dict(&dict))
+        }
+        None => (None, Vec::new()),
+    };
+    (status, mime, content_length, headers)
 }
 
 impl Handler {
@@ -736,6 +779,17 @@ impl WebView {
 
     pub fn network_requests(&self) -> Vec<NetworkRequest> {
         self.shared.network.borrow().clone()
+    }
+
+    pub fn clear_network_requests(&self) {
+        self.shared.network.borrow_mut().clear();
+    }
+
+    /// Cheap change-detection fingerprint `(total, finished_count)` for UI polling.
+    pub fn network_fingerprint(&self) -> (usize, usize) {
+        let net = self.shared.network.borrow();
+        let finished = net.iter().filter(|r| r.finished).count();
+        (net.len(), finished)
     }
 
     pub fn pending_dialog(&self) -> Option<Dialog> {

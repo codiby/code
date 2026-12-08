@@ -73,6 +73,13 @@ pub struct NetworkRequest {
     /// Milliseconds since the epoch: request sent / finished.
     pub ts: f64,
     pub end_ts: Option<f64>,
+    /// Approximate response body size in bytes (from `expectedContentLength` / `Content-Length`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_length: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_headers: Vec<(String, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_headers: Vec<(String, String)>,
     /// Matched to a Resource Timing entry (internal bookkeeping).
     #[serde(skip)]
     #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
