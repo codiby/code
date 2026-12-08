@@ -652,14 +652,16 @@ impl CodibyApp {
             }
             Row::Bottom => return div().w_full().h(px(16.)).into_any_element(),
             Row::Msg(i) => c.messages.get(i).and_then(|m| {
-                crate::selection::with_owner(m.id.clone().into(), crate::selection::order_base(i), || render_message(m, &c.messages, &env, window, cx))
+                crate::selection::with_owner(m.id.clone().into(), crate::selection::order_base(i), || {
+                    render_message_in_list(m, &c.messages, &env, Some(pane_list.clone()), window, cx)
+                })
             }),
             Row::ToolRun { indices, is_tail } => {
                 let live = is_tail && c.streaming && c.partial_text.is_empty();
                 Some(tool_run_row(&indices, live, &c.messages, &env, pane_list, window, cx))
             }
             Row::Perm => c.perm_request.as_ref().map(|req| self.render_permission(&sid, req, cx)),
-            Row::Thinking => Some(thought_row(&c.partial_thinking).into_any_element()),
+            Row::Thinking => Some(thought_row_in_list(&format!("thinking-{sid}"), &c.partial_thinking, Some(pane_list)).into_any_element()),
             Row::Partial => Some(assistant_text(&c.partial_text, env.streaming_ctx("partial"), window, cx).into_any_element()),
             Row::Working => Some(working_row().into_any_element()),
             Row::Queued(i) => c.queued.get(i).map(|q| {
@@ -1294,7 +1296,14 @@ impl CodibyApp {
 
 /// One thread entry. `all` is the whole thread `env` was built from, so a
 /// tool call can find its result.
-pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadEnv, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+pub(crate) fn render_message_in_list(
+    m: &ChatMessage,
+    all: &[ChatMessage],
+    env: &ThreadEnv,
+    pane_list: Option<ListState>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
     if m.is_tool_result || env.hidden.contains(&m.id) {
         return None;
     }
@@ -1336,13 +1345,13 @@ pub(crate) fn render_message(m: &ChatMessage, all: &[ChatMessage], env: &ThreadE
             .text_color(theme::zinc_500())
             .child(text)
             .into_any_element(),
-        _ if m.is_thinking => thought_row(&text).into_any_element(),
+        _ if m.is_thinking => thought_row_in_list(&m.id, &text, pane_list).into_any_element(),
         _ if m.tool_name.is_some() => {
             let result = env.result_of(&m.id, all);
             if let Some(bar) = mockup_write_row(m, result, open_mockup_fn(env)) {
                 bar
             } else {
-                tool_row(m, result, open_image(env), window, cx).into_any_element()
+                tool_row_in_list(m, result, open_image(env), pane_list, window, cx).into_any_element()
             }
         }
         _ => assistant_text(&text, env.ctx(m.id.clone()), window, cx).into_any_element(),
@@ -1538,19 +1547,58 @@ pub(crate) fn markdown_style() -> TextViewStyle {
     }
 }
 
-pub(crate) fn thought_row(text: &str) -> impl IntoElement {
-    let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
-    div()
+pub(crate) fn thought_row_in_list(id: &str, text: &str, pane_list: Option<ListState>) -> impl IntoElement {
+    let key = format!("thought-open:{id}");
+    let open = markdown::state::get::<Option<bool>>(&key).unwrap_or(false);
+    let trimmed = text.trim();
+    let first = trimmed.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim().to_owned();
+    let header = div()
+        .id(SharedString::from(format!("thought-{id}")))
         .w_full()
         .py(px(4.))
+        .px(px(4.))
+        .mx(px(-4.))
+        .rounded(px(6.))
         .flex()
-        .items_start()
+        .items_center()
         .gap(px(6.))
         .text_size(px(12.))
-        .child(icon(IconName::ChevronRight, 12., theme::zinc_500()))
+        .cursor_pointer()
+        .hover(|s| s.bg(theme::alpha(theme::surface_lighter(), 0.45)))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, _| {
+            markdown::state::set(&key, Some(!open));
+            if let Some(list) = &pane_list {
+                list.remeasure();
+            }
+            window.refresh();
+        })
+        .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::zinc_500()))
         .child(icon(IconName::Sparkles, 12., theme::zinc_500()))
-        .child(div().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_500()).child("THOUGHT"))
-        .child(div().flex_1().min_w_0().truncate().italic().text_color(Hsla::from(theme::zinc_500()).opacity(0.8)).child(first))
+        .child(div().flex_none().text_size(px(10.)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_500()).child("THOUGHT"))
+        .when(!open, |d| {
+            d.child(div().flex_1().min_w_0().truncate().italic().text_color(Hsla::from(theme::zinc_500()).opacity(0.8)).child(first))
+        });
+
+    let mut col = div().w_full().flex().flex_col().child(header);
+    if open && !trimmed.is_empty() {
+        col = col.child(
+            div()
+                .ml(px(7.))
+                .mt(px(2.))
+                .mb(px(6.))
+                .pl(px(12.))
+                .py(px(4.))
+                .border_l_2()
+                .border_color(theme::border_light())
+                .text_size(px(12.))
+                .line_height(px(18.))
+                .italic()
+                .text_color(theme::zinc_400())
+                .child(trimmed.to_owned()),
+        );
+    }
+    col
 }
 
 /// Animated teal loader matching Electron's `ToolSteps` (`RunLine`) spinner.
@@ -1661,6 +1709,7 @@ fn tool_run_row(
         .when(has_history, |d| {
             d.cursor_pointer()
                 .hover(|s| s.text_color(theme::zinc_300()))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(move |_, window, _| {
                     markdown::state::set(&key_toggle, Some(!open));
                     list_toggle.remeasure();
@@ -1737,7 +1786,7 @@ fn tool_run_row(
                 continue;
             }
             if m.is_thinking {
-                steps = steps.child(thought_row(&m.text()));
+                steps = steps.child(thought_row_in_list(&m.id, &m.text(), Some(pane_list.clone())));
             } else {
                 steps = steps.child(tool_row_in_list(m, env.result_of(&m.id, all), open_image(env), Some(pane_list.clone()), window, cx));
             }
@@ -1748,16 +1797,6 @@ fn tool_run_row(
 }
 
 /// A tool call: one line, and on click (`MessageBubble.tsx`) its input and result.
-pub(crate) fn tool_row(
-    m: &ChatMessage,
-    result: Option<&ChatMessage>,
-    open_image: Option<Rc<dyn Fn(String, &mut Window, &mut App)>>,
-    window: &mut Window,
-    cx: &mut App,
-) -> impl IntoElement {
-    tool_row_in_list(m, result, open_image, None, window, cx)
-}
-
 fn tool_row_in_list(
     m: &ChatMessage,
     result: Option<&ChatMessage>,
@@ -1792,6 +1831,7 @@ fn tool_row_in_list(
         .gap(px(6.))
         .text_size(px(12.))
         .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, _| {
             markdown::state::set(&key, Some(!open));
             if let Some(list) = &pane_list {

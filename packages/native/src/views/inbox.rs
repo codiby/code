@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use super::{ago, initials, local_time, mix, model_label, person_color, plain_preview};
 use crate::api::{self, SessionInfo};
 use crate::app::{CodibyApp, now_ms};
-use crate::chat::{assistant_text, markdown_style, render_message, thought_row};
+use crate::chat::{assistant_text, markdown_style, render_message_in_list, thought_row_in_list};
 use crate::model::NavView;
 use crate::theme;
 use crate::ui::icon;
@@ -1611,14 +1611,23 @@ impl CodibyApp {
             .into_any_element(),
             InlineRow::Msg(i) => {
                 let Some(c) = self.chats.get(&sid) else { return div().into_any_element() };
-                match c.messages.get(i).and_then(|m| render_message(m, &c.messages, &env, window, cx)) {
+                match c.messages.get(i).and_then(|m| {
+                    render_message_in_list(m, &c.messages, &env, Some(self.inbox.inline_list.clone()), window, cx)
+                }) {
                     Some(el) => center(col.pt(px(4.)).child(el)).into_any_element(),
                     None => div().into_any_element(),
                 }
             }
             InlineRow::Thinking => {
                 let Some(c) = self.chats.get(&sid) else { return div().into_any_element() };
-                center(col.pt(px(4.)).child(thought_row(&c.partial_thinking))).into_any_element()
+                center(
+                    col.pt(px(4.)).child(thought_row_in_list(
+                        &format!("ib-thinking-{sid}"),
+                        &c.partial_thinking,
+                        Some(self.inbox.inline_list.clone()),
+                    )),
+                )
+                .into_any_element()
             }
             InlineRow::Partial => {
                 let Some(c) = self.chats.get(&sid) else { return div().into_any_element() };
