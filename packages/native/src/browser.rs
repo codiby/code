@@ -429,6 +429,7 @@ impl CodibyApp {
                     && self.overlays.modal.is_none()
                     && self.dock.spotlight.is_none()
                     && !self.dock.menu_open
+                    && self.dock.drag_kind.get() == crate::dock::DragKind::None
             })
             .filter(|sid| self.session_has_browser(sid) && !self.browsers.detached.contains_key(*sid));
         let panel_shown = self.dock.mode != crate::dock::PanelMode::Hidden;
@@ -437,13 +438,12 @@ impl CodibyApp {
             let on = if self.browsers.detached.contains_key(&t.session_id) {
                 self.browsers.active.get(&t.session_id) == Some(&t.name)
             } else if docked == Some(&t.session_id) {
-                // Docked: the front tab of each card, while that card is drawn.
-                let slot = self.browser_slot(&t.session_id, &t.name);
-                let shown = match slot {
-                    crate::dock::Slot::Panel => panel_shown,
-                    crate::dock::Slot::Below => below_shown,
-                };
-                shown && self.browser_slot_active(&t.session_id, slot).as_deref() == Some(t.name.as_str())
+                self.is_pane_tab_visible(
+                    &t.session_id,
+                    &crate::dock_panes::PaneTab::Browser(t.name.clone()),
+                    panel_shown,
+                    below_shown,
+                )
             } else {
                 false
             };
@@ -487,9 +487,75 @@ impl CodibyApp {
         }
     }
 
+    /// Renders just the body of a browser/mockup tab (optional URL nav bar for
+    /// web tabs + rounded WKWebView host) so unified mixed panes can embed it
+    /// alongside terminals, file previews, and tools.
+    pub(crate) fn render_browser_body(
+        &mut self,
+        session_id: &str,
+        active_name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.ensure_url_inputs(session_id, window, cx);
+        let tab = &self.browsers.tabs[self.browsers.find(session_id, active_name)?];
+        let is_mockup = tab.is_mockup;
+        let nav = (!is_mockup).then(|| {
+            let view = tab.view.clone();
+            let (v1, v2, v3) = (view.clone(), view.clone(), view.clone());
+            let url_pill = div()
+                .flex_1()
+                .min_w_0()
+                .h(px(28.))
+                .mx(px(4.))
+                .px(px(10.))
+                .rounded_full()
+                .bg(theme::card_surface())
+                .border_1()
+                .border_color(theme::card_line())
+                .flex()
+                .items_center()
+                .gap(px(7.))
+                .text_size(px(12.))
+                .text_color(theme::ink_2())
+                .child(icon(IconName::Globe, 12., theme::ink_muted()))
+                .when_some(tab.url_input.as_ref(), |d, (_, input)| {
+                    d.child(div().flex_1().min_w_0().child(Input::new(input).appearance(false).text_size(px(12.))))
+                });
+            let sid_pop = session_id.to_owned();
+            let popout = crate::ui::bar_icon_button(SharedString::from(format!("bcard-external-{active_name}")), IconName::SquareArrowOutUpRight, true)
+                .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid_pop, cx)));
+            div()
+                .h(px(38.))
+                .flex_none()
+                .px(px(9.))
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .child(crate::ui::bar_icon_button(SharedString::from(format!("bcard-back-{active_name}")), IconName::ArrowLeft, view.can_go_back()).on_click(move |_, _, _| v1.go_back()))
+                .child(crate::ui::bar_icon_button(SharedString::from(format!("bcard-fwd-{active_name}")), IconName::ArrowRight, view.can_go_forward()).on_click(move |_, _, _| v2.go_forward()))
+                .child(crate::ui::bar_icon_button(SharedString::from(format!("bcard-reload-{active_name}")), IconName::RotateCw, true).on_click(move |_, _, _| v3.reload()))
+                .child(url_pill)
+                .child(popout)
+        });
+        let host = browser_host(tab);
+        Some(
+            div()
+                .flex_1()
+                .min_h_0()
+                .flex()
+                .flex_col()
+                .children(nav)
+                .child(div().flex_1().min_h_0().px(px(8.)).pb(px(8.)).pt(px(2.)).flex().flex_col().child(host.rounded(px(8.))))
+                .into_any_element(),
+        )
+    }
+
     /// The browser / mockup card of the session view: pill tabs, the
     /// navigation row with the URL in a pill, and the page inset in its own
     /// rounded frame. `None` while the session has no docked browser.
+    #[allow(dead_code)]
     pub(crate) fn render_browser_card(&mut self, session_id: &str, slot: crate::dock::Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         use crate::dock::{BrowserDrag, CardDrag, CardKind, DragGhost, DragKind, Slot};
         if !self.session_has_docked_browser(session_id) {

@@ -17,6 +17,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use crate::app::CodibyApp;
+use crate::dock_panes::{DockPane, DropEdge, PaneNode, PaneTab, SessionPanes, SplitAxis};
 use crate::layout::{Handle, ease_out_cubic};
 use crate::model::NavView;
 use crate::right_panel::Card;
@@ -193,6 +194,24 @@ pub(crate) struct CardDrag {
     pub dot: Rgba,
 }
 
+/// A single tab dragged from any unified dock pane (terminal, browser/mockup, preview, or tools).
+#[derive(Clone)]
+pub(crate) struct PaneTabDrag {
+    pub sid: String,
+    pub tab: PaneTab,
+    pub label: String,
+    pub dot: Rgba,
+}
+
+/// An entire dock pane dragged from its header bar (moves/splits/merges all its tabs together).
+#[derive(Clone)]
+pub(crate) struct PaneCardDrag {
+    pub sid: String,
+    pub pane_id: u64,
+    pub label: String,
+    pub dot: Rgba,
+}
+
 /// What kind of tab or card is being dragged, so the drop zones can show.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum DragKind {
@@ -201,6 +220,10 @@ pub(crate) enum DragKind {
     Term,
     Browser,
     Card(CardKind),
+    /// `(from_pane_id, from_pane_tab_count)` for a single dragged tab.
+    PaneTab(u64, usize),
+    /// `from_pane_id` for a dragged pane header.
+    PaneCard(u64),
 }
 
 /// The pill under the cursor while a tab is dragged; `dot` is its kind's colour.
@@ -262,6 +285,11 @@ pub(crate) struct Dock {
     pub bottom_active: HashMap<String, String>,
     /// Sessions whose next new terminal goes under the chat (its `+` was used).
     pub spawn_below: HashSet<String>,
+    /// Sessions whose next new terminal goes directly into a specific dock pane (`+` or `⌘T`).
+    pub spawn_pane: HashMap<String, u64>,
+    /// Per-session recursive split-pane trees (`Panel` and `Below` slots).
+    pub panes: HashMap<String, SessionPanes>,
+    next_pane_id: u64,
     /// The drawer tab asked for; `None` while closed or closing.
     pub tool: Option<Tool>,
     /// The tab shown while the drawer animates closed.
@@ -408,7 +436,7 @@ impl CodibyApp {
         self.dock.tick()
     }
 
-    fn drag_active(&self, cx: &App) -> DragKind {
+    pub(crate) fn drag_active(&self, cx: &App) -> DragKind {
         if cx.has_active_drag() { self.dock.drag_kind.get() } else { DragKind::None }
     }
 
@@ -727,144 +755,837 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Reorders `kind` in `slot` relative to `target` (used when dropping a single tab
-    /// onto another card's before/after drop zone).
-    fn reorder_in_slot(&mut self, slot: Slot, kind: CardKind, target: CardKind, after: bool) {
-        let order = match slot {
-            Slot::Panel => &mut self.dock.panel_order,
-            Slot::Below => &mut self.dock.below_order,
+    // ── Unified split-pane & mixed-tab reconciliation ──────────────────────
+
+    fn alloc_pane_id(&mut self) -> u64 {
+        self.dock.next_pane_id += 1;
+        self.dock.next_pane_id
+    }
+
+    pub(crate) fn pane_of_tab(&self, sid: &str, tab: &PaneTab) -> Option<(Slot, u64)> {
+        self.dock.panes.get(sid)?.find_tab_slot(tab)
+    }
+
+    /// True when `tab` is currently the active tab of a visible pane in `sid`.
+    pub(crate) fn is_pane_tab_visible(&self, sid: &str, tab: &PaneTab, panel_shown: bool, below_shown: bool) -> bool {
+        let Some(sp) = self.dock.panes.get(sid) else {
+            return false;
         };
-        reorder_card_list(order, kind, Some((target, after)));
+        let in_panel = panel_shown && sp.panel.as_ref().is_some_and(|n| n.is_tab_active(tab));
+        let in_below = below_shown && sp.below.as_ref().is_some_and(|n| n.is_tab_active(tab));
+        in_panel || in_below
+    }
+
+    /// Inserts a newly created terminal `pid` straight into `pane_id` (or falls
+    /// back to showing it normally if `pane_id` no longer exists).
+    pub(crate) fn insert_term_into_pane(&mut self, sid: &str, pid: &str, pane_id: u64, cx: &mut Context<Self>) {
+        let tab = PaneTab::Term(pid.to_owned());
+        let slot_found = self.dock.panes.get_mut(sid).and_then(|sp| {
+            let slot = sp.find_pane(pane_id).map(|(s, _)| s)?;
+            if let Some(p) = sp.find_pane_mut(pane_id) {
+                if !p.tabs.contains(&tab) {
+                    p.tabs.push(tab.clone());
+                }
+                p.activate(&tab);
+            }
+            Some(slot)
+        });
+        match slot_found {
+            Some(Slot::Below) => {
+                self.dock.bottom_terms.insert(pid.to_owned());
+                self.dock.bottom_active.insert(sid.to_owned(), pid.to_owned());
+                self.ensure_live(sid, pid, cx);
+            }
+            Some(Slot::Panel) => {
+                self.dock.bottom_terms.remove(pid);
+                self.show_terminal(sid, pid, cx);
+                self.reveal_panel(cx);
+            }
+            None => {
+                self.show_terminal(sid, pid, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Keeps `self.dock.bottom_terms` / `browser_below` / `preview_slot` / `tools_slot`
+    /// synchronized with the authoritative `SessionPanes` tree for `sid`.
+    fn sync_slot_flags_from_panes(&mut self, sid: &str) {
+        let Some(sp) = self.dock.panes.get(sid) else { return };
+        let mut panel_tabs = HashSet::new();
+        let mut below_tabs = HashSet::new();
+        if let Some(n) = &sp.panel {
+            n.collect_tabs(&mut panel_tabs);
+        }
+        if let Some(n) = &sp.below {
+            n.collect_tabs(&mut below_tabs);
+        }
+        let mut any_panel_term = false;
+        for t in &panel_tabs {
+            match t {
+                PaneTab::Term(pid) => {
+                    self.dock.bottom_terms.remove(pid);
+                    any_panel_term = true;
+                }
+                PaneTab::Browser(name) => {
+                    self.dock.browser_below.remove(&browser_key(sid, name));
+                }
+                PaneTab::Preview => self.dock.preview_slot = Slot::Panel,
+                PaneTab::Tools => self.dock.tools_slot = Some(Slot::Panel),
+            }
+        }
+        for t in &below_tabs {
+            match t {
+                PaneTab::Term(pid) => {
+                    self.dock.bottom_terms.insert(pid.clone());
+                }
+                PaneTab::Browser(name) => {
+                    self.dock.browser_below.insert(browser_key(sid, name));
+                }
+                PaneTab::Preview => self.dock.preview_slot = Slot::Below,
+                PaneTab::Tools => self.dock.tools_slot = Some(Slot::Below),
+            }
+        }
+        if any_panel_term {
+            self.terminals.open.insert(sid.to_owned());
+        } else if self.terminals.lists.get(sid).is_some_and(|l| !l.is_empty()) {
+            // All existing terminals live in `Below`, so no panel-slot terminal card needs to stay open.
+            self.terminals.open.remove(sid);
+        }
         self.persist_card_layout();
     }
 
-    /// Renders a single card kind for `slot` if it currently has content in `slot`.
-    fn render_card_in_slot(
+    /// Reconciles live terminals, docked browsers/mockups, file preview, and docked
+    /// tools into `self.dock.panes[sid]`: prunes closed items and inserts new ones.
+    fn sync_session_panes(&mut self, sid: &str, in_split: bool) {
+        self.ensure_terminals_sync_check(sid);
+        let mut alive: HashSet<PaneTab> = HashSet::new();
+        let mut ordered_new: Vec<(PaneTab, Slot, bool)> = Vec::new();
+
+        // 1. File preview
+        if self.right.preview.is_some() {
+            alive.insert(PaneTab::Preview);
+            ordered_new.push((PaneTab::Preview, self.dock.preview_slot, true));
+        }
+        // 2. Docked browser / mockup tabs
+        #[cfg(target_os = "macos")]
+        if self.session_has_docked_browser(sid) {
+            let names: Vec<String> = self.browsers.tabs_for(sid).map(|t| t.name.clone()).collect();
+            for name in names {
+                let slot = self.browser_slot(sid, &name);
+                if in_split && slot == Slot::Below {
+                    continue;
+                }
+                let tab = PaneTab::Browser(name);
+                alive.insert(tab.clone());
+                ordered_new.push((tab, slot, false));
+            }
+        }
+        // 3. Terminals
+        if !in_split {
+            let panel_open = self.terminals.open.contains(sid);
+            if let Some(list) = self.terminals.lists.get(sid).cloned() {
+                for sh in list {
+                    let tab = PaneTab::Term(sh.proc_id.clone());
+                    let existing_slot = self.dock.panes.get(sid).and_then(|sp| sp.find_tab_slot(&tab)).map(|(s, _)| s);
+                    let slot = existing_slot.unwrap_or_else(|| self.slot_of(&sh.proc_id));
+                    if slot == Slot::Panel && !panel_open {
+                        continue;
+                    }
+                    alive.insert(tab.clone());
+                    ordered_new.push((tab, slot, false));
+                }
+            }
+        }
+        // 4. Docked Tools (Explorer / Search / Changes)
+        if let (Some(slot), Some(_)) = (self.dock.tools_slot, self.dock.tool) {
+            alive.insert(PaneTab::Tools);
+            ordered_new.push((PaneTab::Tools, slot, false));
+        }
+
+        let mut next_id = self.dock.next_pane_id;
+        let mut alloc = || {
+            next_id += 1;
+            next_id
+        };
+
+        let sp = self.dock.panes.entry(sid.to_owned()).or_default();
+        if let Some(n) = &mut sp.panel {
+            n.retain_tabs(&alive);
+        }
+        if let Some(n) = &mut sp.below {
+            n.retain_tabs(&alive);
+        }
+        sp.prune_all();
+
+        let mut placed = HashSet::new();
+        if let Some(n) = &sp.panel {
+            n.collect_tabs(&mut placed);
+        }
+        if let Some(n) = &sp.below {
+            n.collect_tabs(&mut placed);
+        }
+
+        for (tab, slot, front) in ordered_new {
+            if placed.contains(&tab) {
+                continue;
+            }
+            placed.insert(tab.clone());
+            // Group newly created tabs of the same kind into an existing pane in that slot.
+            let same_kind = |p: &DockPane| match &tab {
+                PaneTab::Term(_) => p.tabs.iter().any(|t| matches!(t, PaneTab::Term(_))),
+                PaneTab::Browser(_) => p.tabs.iter().any(|t| matches!(t, PaneTab::Browser(_))),
+                PaneTab::Preview => p.tabs.iter().any(|t| matches!(t, PaneTab::Preview)),
+                PaneTab::Tools => p.tabs.iter().any(|t| matches!(t, PaneTab::Tools)),
+            };
+            if let Some(existing) = sp.root_mut(slot).as_mut().and_then(|n| n.find_first_matching_mut(&same_kind)) {
+                existing.tabs.push(tab.clone());
+                existing.activate(&tab);
+            } else {
+                sp.append_pane(slot, DockPane::new(alloc(), vec![tab]), front);
+            }
+        }
+        self.dock.next_pane_id = next_id;
+    }
+
+    fn ensure_terminals_sync_check(&mut self, _sid: &str) {}
+
+    fn drop_tab_on_pane(
         &mut self,
         sid: &str,
-        kind: CardKind,
-        slot: Slot,
-        in_split: bool,
-        window: &mut Window,
+        tab: PaneTab,
+        target_pane: u64,
+        edge: DropEdge,
+        before_tab: Option<PaneTab>,
         cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        match kind {
-            CardKind::Preview => {
-                if self.dock.preview_slot != slot {
-                    return None;
-                }
-                let p = self.right.preview.as_ref()?;
-                Some(card(theme::card_bg()).size_full().child(self.render_preview(p, sid, Some(slot), cx)).into_any_element())
+    ) {
+        let mut next_id = self.dock.next_pane_id;
+        let mut alloc = || {
+            next_id += 1;
+            next_id
+        };
+        let mut changed = false;
+        let mut target_slot = None;
+        if let Some(sp) = self.dock.panes.get_mut(sid) {
+            target_slot = sp.find_pane(target_pane).map(|(s, _)| s);
+            changed = sp.drop_tab(tab.clone(), target_pane, edge, before_tab.as_ref(), &mut alloc);
+        }
+        self.dock.next_pane_id = next_id;
+        if changed {
+            if let PaneTab::Term(pid) = &tab {
+                self.ensure_live(sid, pid, cx);
             }
-            CardKind::Browser => {
+            if tab == PaneTab::Tools {
+                self.dock.tools_slot = target_slot;
+                self.dock.tool_anim = 0.;
+                self.dock.anim_start = None;
+                self.dock.shown_tool = None;
+            }
+            if target_slot == Some(Slot::Panel) {
+                self.reveal_panel(cx);
+            }
+            self.sync_slot_flags_from_panes(sid);
+            cx.notify();
+        }
+    }
+
+    fn drop_pane_on_pane(&mut self, sid: &str, from_pane: u64, target_pane: u64, edge: DropEdge, cx: &mut Context<Self>) {
+        let mut next_id = self.dock.next_pane_id;
+        let mut alloc = || {
+            next_id += 1;
+            next_id
+        };
+        let mut changed = false;
+        let mut target_slot = None;
+        if let Some(sp) = self.dock.panes.get_mut(sid) {
+            target_slot = sp.find_pane(target_pane).map(|(s, _)| s);
+            changed = sp.drop_pane(from_pane, target_pane, edge, &mut alloc);
+        }
+        self.dock.next_pane_id = next_id;
+        if changed {
+            if target_slot == Some(Slot::Panel) {
+                self.reveal_panel(cx);
+            }
+            self.sync_slot_flags_from_panes(sid);
+            cx.notify();
+        }
+    }
+
+    fn drop_tab_to_slot(&mut self, sid: &str, tab: PaneTab, to_slot: Slot, mode: Option<PanelMode>, cx: &mut Context<Self>) {
+        let new_id = self.alloc_pane_id();
+        let sp = self.dock.panes.entry(sid.to_owned()).or_default();
+        sp.remove_tab(&tab);
+        sp.append_pane(to_slot, DockPane::new(new_id, vec![tab.clone()]), false);
+        if let PaneTab::Term(pid) = &tab {
+            self.ensure_live(sid, pid, cx);
+        }
+        if tab == PaneTab::Tools {
+            self.dock.tools_slot = Some(to_slot);
+            self.dock.tool_anim = 0.;
+            self.dock.anim_start = None;
+            self.dock.shown_tool = None;
+        }
+        if let Some(m) = mode {
+            self.set_panel_mode(m, cx);
+        } else if to_slot == Slot::Panel {
+            self.reveal_panel(cx);
+        }
+        self.sync_slot_flags_from_panes(sid);
+        cx.notify();
+    }
+
+    fn drop_pane_to_slot(&mut self, sid: &str, from_pane: u64, to_slot: Slot, mode: Option<PanelMode>, cx: &mut Context<Self>) {
+        let new_id = self.alloc_pane_id();
+        let taken = self.dock.panes.get_mut(sid).and_then(|sp| {
+            let t = sp
+                .panel
+                .as_mut()
+                .and_then(|n| n.take_pane_tabs(from_pane))
+                .or_else(|| sp.below.as_mut().and_then(|n| n.take_pane_tabs(from_pane)));
+            sp.prune_all();
+            t
+        });
+        let Some((tabs, active)) = taken else { return };
+        if tabs.is_empty() {
+            return;
+        }
+        let mut new_pane = DockPane::new(new_id, tabs);
+        new_pane.active = active;
+        new_pane.clamp_active();
+        let sp = self.dock.panes.entry(sid.to_owned()).or_default();
+        sp.append_pane(to_slot, new_pane, false);
+        if let Some(m) = mode {
+            self.set_panel_mode(m, cx);
+        } else if to_slot == Slot::Panel {
+            self.reveal_panel(cx);
+        }
+        self.sync_slot_flags_from_panes(sid);
+        cx.notify();
+    }
+
+    fn activate_pane_tab(&mut self, sid: &str, pane_id: u64, tab: PaneTab, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.dock.panes.get_mut(sid).and_then(|sp| sp.find_pane_mut(pane_id)) {
+            p.activate(&tab);
+        }
+        match &tab {
+            PaneTab::Term(pid) => {
+                self.ensure_live(sid, pid, cx);
+                if self.terminals.detached.contains_key(pid) {
+                    self.detach_terminal(sid, pid, cx);
+                } else if let Some(v) = self.live_terminal(pid).map(|l| l.view.clone()) {
+                    window.focus(&v.focus_handle(cx), cx);
+                }
+            }
+            PaneTab::Browser(name) => {
                 #[cfg(target_os = "macos")]
                 {
-                    if in_split && slot == Slot::Below {
-                        return None;
-                    }
-                    self.render_browser_card(sid, slot, window, cx)
+                    let slot = self.dock.panes.get(sid).and_then(|sp| sp.find_pane(pane_id)).map(|(s, _)| s).unwrap_or(Slot::Panel);
+                    self.activate_browser_tab(sid, name, slot, cx);
                 }
                 #[cfg(not(target_os = "macos"))]
-                {
-                    let _ = (sid, slot, in_split, window, cx);
-                    None
-                }
+                let _ = name;
             }
-            CardKind::Terminal => {
-                if in_split {
-                    return None;
+            PaneTab::Preview | PaneTab::Tools => {}
+        }
+        cx.notify();
+    }
+
+    /// Recursively renders a `PaneNode` split tree inside `slot`.
+    fn render_pane_node(
+        &mut self,
+        sid: &str,
+        node: &PaneNode,
+        slot: Slot,
+        top_right_id: Option<u64>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match node {
+            PaneNode::Leaf(pane) => self.render_dock_pane(sid, pane, slot, Some(pane.id) == top_right_id, window, cx),
+            PaneNode::Split { axis, children } => {
+                let mut container = div().size_full().min_w_0().min_h_0().flex().map(|d| match axis {
+                    SplitAxis::Row => d.flex_row(),
+                    SplitAxis::Col => d.flex_col(),
+                });
+                let n = children.len();
+                for (i, child) in children.iter().enumerate() {
+                    let el = self.render_pane_node(sid, child, slot, top_right_id, window, cx);
+                    container = container.child(div().flex_1().min_w_0().min_h_0().child(el));
+                    if i + 1 < n {
+                        container = container.child(match axis {
+                            SplitAxis::Row => div().w(px(CARD_GAP)).h_full().flex_none(),
+                            SplitAxis::Col => div().h(px(CARD_GAP)).w_full().flex_none(),
+                        });
+                    }
                 }
-                self.render_term_card(sid, slot, window, cx)
-            }
-            CardKind::Tools => {
-                if self.dock.tools_slot != Some(slot) || self.dock.tool.is_none() {
-                    return None;
-                }
-                self.render_docked_tools_card(sid, slot, cx)
+                container.into_any_element()
             }
         }
     }
 
-    /// Wraps a rendered card with Before/After drop zones while any card or tab
-    /// is being dragged so every card can be freely repositioned anywhere.
-    fn wrap_dock_card(
-        &self,
+    /// Renders a single unified dock pane: shared mixed tab strip (draggable tabs,
+    /// draggable header bar, context buttons), active tab body, and 5-zone split/merge overlay.
+    fn render_dock_pane(
+        &mut self,
         sid: &str,
-        kind: CardKind,
+        pane: &DockPane,
         slot: Slot,
-        horizontal: bool,
-        inner: AnyElement,
+        reserve_layout_btn: bool,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let dragging = self.drag_active(cx);
-        let show_zones = match dragging {
-            DragKind::None => false,
-            DragKind::Card(k) => k != kind,
-            DragKind::Term => kind != CardKind::Terminal,
-            DragKind::Browser => kind != CardKind::Browser,
-        };
-        if !show_zones {
-            return inner;
+        let pane_id = pane.id;
+        let tab_count = pane.tabs.len();
+        let active_tab = pane.active_tab().cloned();
+        let has_term = pane.tabs.iter().any(|t| matches!(t, PaneTab::Term(_)));
+
+        let mut strip = div()
+            .id(SharedString::from(format!("pane-strip-{pane_id}")))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .overflow_x_scroll();
+
+        for tab in &pane.tabs {
+            let is_active = active_tab.as_ref() == Some(tab);
+            strip = strip.child(self.render_pane_tab_pill(sid, pane_id, tab_count, tab, is_active, cx));
         }
-        let make_half = |after: bool| {
-            let sid_c = sid.to_owned();
+
+        // Inline `+` button on any pane that holds a terminal tab: spawns a new shell in THIS pane.
+        if has_term {
+            let sid_new = sid.to_owned();
+            strip = strip.child(
+                ui::pill_tab(SharedString::from(format!("pane-new-term-{pane_id}")), false)
+                    .px(px(7.))
+                    .child(icon(IconName::Plus, 13., theme::ink_muted()))
+                    .tooltip(|window, cx| Tooltip::new("New terminal in this panel").build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        let cwd = this.sessions.iter().find(|s| s.id == sid_new).map(|s| s.cwd.clone()).unwrap_or_default();
+                        let cwd = if cwd.is_empty() { "/".to_owned() } else { cwd };
+                        this.dock.spawn_pane.insert(sid_new.clone(), pane_id);
+                        this.create_terminal(sid_new.clone(), serde_json::json!({"cwd": cwd}), cx);
+                        this.focus_terminal(window, cx);
+                    })),
+            );
+        }
+
+        // Right-side contextual controls for active Terminal, Mockup, or Tools tab.
+        let mut right_actions: Vec<AnyElement> = Vec::new();
+        if let Some(PaneTab::Term(pid)) = &active_tab {
+            if !self.terminals.detached.contains_key(pid) {
+                let (sid_p, pid_p) = (sid.to_owned(), pid.clone());
+                right_actions.push(
+                    ui::bar_icon_button(SharedString::from(format!("pane-term-pop-{pane_id}")), IconName::SquareArrowOutUpRight, true)
+                        .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
+                        .on_click(cx.listener(move |this, _, _, cx| this.detach_terminal(&sid_p, &pid_p, cx)))
+                        .into_any_element(),
+                );
+            }
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(PaneTab::Browser(name)) = &active_tab {
+            if let Some(idx) = self.browsers.find(sid, name) {
+                if self.browsers.tabs[idx].is_mockup {
+                    let (sid_r, name_r, sid_p) = (sid.to_owned(), name.clone(), sid.to_owned());
+                    right_actions.push(
+                        ui::bar_icon_button(SharedString::from(format!("pane-mock-reload-{pane_id}")), IconName::RotateCw, true)
+                            .tooltip(|window, cx| Tooltip::new("Reload mockup").build(window, cx))
+                            .on_click(cx.listener(move |this, _, _, _| {
+                                if let Some(i) = this.browsers.find(&sid_r, &name_r) {
+                                    this.browsers.tabs[i].reload();
+                                }
+                            }))
+                            .into_any_element(),
+                    );
+                    right_actions.push(
+                        ui::bar_icon_button(SharedString::from(format!("pane-mock-pop-{pane_id}")), IconName::SquareArrowOutUpRight, true)
+                            .tooltip(|window, cx| Tooltip::new("Open in new window").build(window, cx))
+                            .on_click(cx.listener(move |this, _, _, cx| this.detach_browser(&sid_p, cx)))
+                            .into_any_element(),
+                    );
+                }
+            }
+        }
+        if matches!(active_tab, Some(PaneTab::Tools)) {
+            let cur_tool = self.dock.tool.unwrap_or(Tool::Explorer);
+            for (suffix, glyph, label, t) in [
+                ("exp", IconName::FolderTree, "Explorer", Tool::Explorer),
+                ("src", IconName::Search, "Search", Tool::Search),
+                ("chg", IconName::GitBranch, "Changes", Tool::Changes),
+            ] {
+                let active_t = cur_tool == t;
+                right_actions.push(
+                    ui::bar_icon_button(SharedString::from(format!("pane-tool-{pane_id}-{suffix}")), glyph, true)
+                        .when(active_t, |d| d.bg(theme::card_surface_2()))
+                        .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_tool(t, window, cx)))
+                        .into_any_element(),
+                );
+            }
+            right_actions.push(
+                ui::bar_icon_button(SharedString::from(format!("pane-tools-rail-{pane_id}")), IconName::PanelRight, true)
+                    .tooltip(|window, cx| Tooltip::new("Move to side rail").build(window, cx))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_tools_slot(None, cx)))
+                    .into_any_element(),
+            );
+        }
+
+        let (card_label, card_dot) = match &active_tab {
+            Some(PaneTab::Term(_)) => ("Terminals".to_owned(), theme::card_green()),
+            Some(PaneTab::Browser(n)) => {
+                let mock = n.starts_with("mockup:");
+                (if mock { "Mockup".to_owned() } else { "Browser".to_owned() }, if mock { theme::card_violet() } else { theme::card_blue() })
+            }
+            Some(PaneTab::Preview) => ("Preview".to_owned(), theme::amber()),
+            Some(PaneTab::Tools) => ("Tools".to_owned(), theme::amber()),
+            None => ("Panel".to_owned(), theme::amber()),
+        };
+        let bar_drag = PaneCardDrag { sid: sid.to_owned(), pane_id, label: card_label, dot: card_dot };
+        let bar_flag = self.dock.drag_kind.clone();
+        let (sid_dt, sid_dp) = (sid.to_owned(), sid.to_owned());
+        let bar = div()
+            .id(SharedString::from(format!("pane-bar-{pane_id}")))
+            .h(px(CARD_BAR_H))
+            .flex_none()
+            .px(px(9.))
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .cursor_grab()
+            .on_drag(bar_drag, move |d, _, _, cx| {
+                bar_flag.set(DragKind::PaneCard(pane_id));
+                let (label, dot) = (d.label.clone(), d.dot);
+                cx.new(move |_| DragGhost { label, dot })
+            })
+            .drag_over::<PaneTabDrag>(|s, _, _, _| s.bg(theme::alpha(theme::amber(), 0.12)))
+            .drag_over::<PaneCardDrag>(move |s, d, _, _| {
+                if d.pane_id != pane_id { s.bg(theme::alpha(theme::amber(), 0.12)) } else { s }
+            })
+            .on_drop(cx.listener(move |this, d: &PaneTabDrag, _, cx| {
+                cx.stop_propagation();
+                if d.sid == sid_dt {
+                    this.drop_tab_on_pane(&d.sid, d.tab.clone(), pane_id, DropEdge::Center, None, cx);
+                }
+            }))
+            .on_drop(cx.listener(move |this, d: &PaneCardDrag, _, cx| {
+                cx.stop_propagation();
+                if d.sid == sid_dp && d.pane_id != pane_id {
+                    this.drop_pane_on_pane(&d.sid, d.pane_id, pane_id, DropEdge::Center, cx);
+                }
+            }))
+            .child(strip)
+            .children(right_actions)
+            .when(reserve_layout_btn && slot == Slot::Panel, |d| d.child(div().w(px(30.)).flex_none()));
+
+        let body: AnyElement = match active_tab {
+            Some(PaneTab::Term(pid)) => self.render_term_body(sid, &pid, slot, window, cx),
+            #[cfg(target_os = "macos")]
+            Some(PaneTab::Browser(name)) => self
+                .render_browser_body(sid, &name, window, cx)
+                .unwrap_or_else(|| div().flex_1().into_any_element()),
+            #[cfg(not(target_os = "macos"))]
+            Some(PaneTab::Browser(_)) => div().flex_1().into_any_element(),
+            Some(PaneTab::Preview) => match &self.right.preview {
+                Some(p) => div().flex_1().min_h_0().child(self.render_preview_body(p, cx)).into_any_element(),
+                None => div().flex_1().into_any_element(),
+            },
+            Some(PaneTab::Tools) => {
+                let tool = self.dock.tool.unwrap_or(Tool::Explorer);
+                let inner = match tool {
+                    Tool::Search => self.render_search_card(cx).into_any_element(),
+                    Tool::Explorer => self.render_files_card(cx).into_any_element(),
+                    Tool::Changes => self.render_changes_card(cx).into_any_element(),
+                };
+                div().flex_1().min_h_0().flex().flex_col().child(inner).into_any_element()
+            }
+            None => div().flex_1().into_any_element(),
+        };
+
+        // 5-zone split/merge drop overlay over the pane body while dragging any tab or pane.
+        let dragging = self.drag_active(cx);
+        let (show_overlay, allow_center) = match dragging {
+            DragKind::PaneTab(from_id, from_count) => (from_id != pane_id || from_count >= 2, from_id != pane_id),
+            DragKind::PaneCard(from_id) => (from_id != pane_id, true),
+            _ => (false, false),
+        };
+        let overlay = show_overlay.then(|| self.render_pane_drop_overlay(sid, pane_id, allow_center, cx));
+
+        card(theme::card_bg())
+            .id(SharedString::from(format!("dock-pane-{pane_id}")))
+            .size_full()
+            .child(bar)
+            .child(div().h(px(1.)).flex_none().bg(theme::card_line()))
+            .child(div().relative().flex_1().min_h_0().flex().flex_col().child(body).children(overlay))
+            .into_any_element()
+    }
+
+    /// Renders a single pill tab inside a unified dock pane (works for Term, Browser/Mockup,
+    /// Preview, and Tools). Draggable to merge or split anywhere; dropping another tab onto
+    /// this pill inserts right before it.
+    fn render_pane_tab_pill(
+        &self,
+        sid: &str,
+        pane_id: u64,
+        pane_tab_count: usize,
+        tab: &PaneTab,
+        active: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (pill_id, group_name, label, dot_color, leading_el): (String, String, String, Rgba, AnyElement) = match tab {
+            PaneTab::Term(pid) => {
+                let sh = self.terminals.lists.get(sid).and_then(|l| l.iter().find(|t| t.proc_id == *pid));
+                let running = sh.is_some_and(|s| s.exit_code.is_none());
+                let detached = self.terminals.detached.contains_key(pid);
+                let dot = if running {
+                    theme::card_green()
+                } else if sh.and_then(|s| s.exit_code) == Some(0) {
+                    theme::ink_muted()
+                } else {
+                    theme::card_red()
+                };
+                let label: String = sh
+                    .map(|s| self.terminal_label(s).chars().take(24).collect())
+                    .unwrap_or_else(|| "shell".to_owned());
+                let lead = if detached {
+                    icon(IconName::AppWindow, 11., if running { theme::card_green() } else { theme::ink_muted() }).into_any_element()
+                } else {
+                    div().size(px(6.)).flex_none().rounded_full().bg(dot).into_any_element()
+                };
+                (format!("ptab-t-{pane_id}-{pid}"), format!("ptab-grp-t-{pid}"), label, theme::card_green(), lead)
+            }
+            PaneTab::Browser(name) => {
+                #[cfg(target_os = "macos")]
+                let (is_mockup, title) = self
+                    .browsers
+                    .find(sid, name)
+                    .map(|i| {
+                        let t = &self.browsers.tabs[i];
+                        let title = if t.title.is_empty() {
+                            if t.is_mockup { "Mockup".to_owned() } else { "New tab".to_owned() }
+                        } else {
+                            t.title.clone()
+                        };
+                        (t.is_mockup, title)
+                    })
+                    .unwrap_or_else(|| (name.starts_with("mockup:"), name.clone()));
+                #[cfg(not(target_os = "macos"))]
+                let (is_mockup, title) = (name.starts_with("mockup:"), name.clone());
+                let fav = if is_mockup { theme::card_violet() } else { theme::card_blue() };
+                let lead = div()
+                    .size(px(14.))
+                    .flex_none()
+                    .rounded(px(4.))
+                    .bg(theme::alpha(fav, 0.18))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(icon(if is_mockup { IconName::LayoutGrid } else { IconName::Globe }, 10., fav))
+                    .into_any_element();
+                (format!("ptab-b-{pane_id}-{name}"), format!("ptab-grp-b-{name}"), title, fav, lead)
+            }
+            PaneTab::Preview => {
+                let name = self
+                    .right
+                    .preview
+                    .as_ref()
+                    .map(|p| p.path.rsplit('/').next().unwrap_or(&p.path).to_owned())
+                    .unwrap_or_else(|| "File".to_owned());
+                let lead = icon(IconName::FileText, 11.5, theme::amber()).into_any_element();
+                (format!("ptab-p-{pane_id}"), format!("ptab-grp-p-{pane_id}"), name, theme::amber(), lead)
+            }
+            PaneTab::Tools => {
+                let (glyph, name) = match self.dock.tool.unwrap_or(Tool::Explorer) {
+                    Tool::Explorer => (IconName::FolderTree, "Explorer"),
+                    Tool::Search => (IconName::Search, "Search"),
+                    Tool::Changes => (IconName::GitBranch, "Changes"),
+                };
+                let lead = icon(glyph, 11.5, theme::amber()).into_any_element();
+                (format!("ptab-tools-{pane_id}"), format!("ptab-grp-tools-{pane_id}"), name.to_owned(), theme::amber(), lead)
+            }
+        };
+
+        // Support inline terminal renaming right inside the mixed tab pill.
+        let label_el: AnyElement = match tab {
+            PaneTab::Term(pid) => {
+                if let Some(ren) = self.terminals.renaming.as_ref().filter(|r| r.proc_id == *pid) {
+                    let (sid_r, pid_r) = (sid.to_owned(), pid.clone());
+                    let input = ren.input.clone();
+                    div()
+                        .w(px(130.))
+                        .capture_key_down(cx.listener(move |this, ev: &KeyDownEvent, window, cx| {
+                            if ev.keystroke.key == "escape" {
+                                this.finish_rename_terminal(&sid_r, &pid_r, None, window, cx);
+                                cx.stop_propagation();
+                            }
+                        }))
+                        .child(Input::new(&input).appearance(false).p_0().text_size(px(12.)).text_color(theme::ink()))
+                        .into_any_element()
+                } else {
+                    div().min_w_0().truncate().child(label.clone()).into_any_element()
+                }
+            }
+            _ => div().min_w_0().truncate().child(label.clone()).into_any_element(),
+        };
+
+        let drag = PaneTabDrag { sid: sid.to_owned(), tab: tab.clone(), label, dot: dot_color };
+        let flag = self.dock.drag_kind.clone();
+        let (sid_click, tab_click) = (sid.to_owned(), tab.clone());
+        let (sid_close, tab_close) = (sid.to_owned(), tab.clone());
+        let (sid_drop, tab_drop) = (sid.to_owned(), tab.clone());
+        let close_id = SharedString::from(format!("{pill_id}-x"));
+        let grp = SharedString::from(group_name);
+
+        ui::pill_tab(SharedString::from(pill_id), active)
+            .group(grp.clone())
+            .max_w(px(200.))
+            .pr(px(6.))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, window, cx| {
+                if ev.click_count() == 2 {
+                    if let PaneTab::Term(pid) = &tab_click {
+                        this.start_rename_terminal(&sid_click, pid, window, cx);
+                        return;
+                    }
+                }
+                this.activate_pane_tab(&sid_click, pane_id, tab_click.clone(), window, cx);
+            }))
+            .on_drag(drag, move |d, _, _, cx| {
+                flag.set(DragKind::PaneTab(pane_id, pane_tab_count));
+                let (label, dot) = (d.label.clone(), d.dot);
+                cx.new(move |_| DragGhost { label, dot })
+            })
+            .drag_over::<PaneTabDrag>(|s, _, _, _| s.border_color(theme::amber_edge()))
+            .on_drop(cx.listener(move |this, d: &PaneTabDrag, _, cx| {
+                cx.stop_propagation();
+                if d.sid == sid_drop && d.tab != tab_drop {
+                    this.drop_tab_on_pane(&d.sid, d.tab.clone(), pane_id, DropEdge::Center, Some(tab_drop.clone()), cx);
+                }
+            }))
+            .child(leading_el)
+            .child(label_el)
+            .child(
+                div()
+                    .id(close_id)
+                    .size(px(16.))
+                    .flex_none()
+                    .rounded(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .invisible()
+                    .group_hover(grp, |s| s.visible())
+                    .when(active, |d| d.visible())
+                    .hover(|s| s.bg(theme::alpha(theme::card_red(), 0.14)))
+                    .child(icon(IconName::X, 11., theme::ink_muted()))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        match &tab_close {
+                            PaneTab::Term(pid) => this.kill_terminal(&sid_close, pid, cx),
+                            PaneTab::Browser(name) => {
+                                #[cfg(target_os = "macos")]
+                                {
+                                    let frame = json!({"sessionId": sid_close, "name": name});
+                                    this.on_browser_frame("close_browser", &frame, cx);
+                                    cx.notify();
+                                }
+                                #[cfg(not(target_os = "macos"))]
+                                let _ = name;
+                            }
+                            PaneTab::Preview => {
+                                this.right.preview = None;
+                                cx.notify();
+                            }
+                            PaneTab::Tools => {
+                                this.close_tool(cx);
+                            }
+                        }
+                    })),
+            )
+            .into_any_element()
+    }
+
+    /// 5-zone drop overlay over a pane's body: Left/Right/Top/Bottom split the
+    /// pane in 2; Center combines the dragged tab(s) into this pane's tab strip.
+    fn render_pane_drop_overlay(&self, sid: &str, pane_id: u64, allow_center: bool, cx: &mut Context<Self>) -> AnyElement {
+        let make_zone = |edge: DropEdge, label: &'static str, glyph: IconName| {
             let sid_t = sid.to_owned();
-            let sid_b = sid.to_owned();
+            let sid_p = sid.to_owned();
             let hot = move |s: StyleRefinement| {
-                let s = s.bg(theme::alpha(theme::amber(), 0.14));
-                match (horizontal, after) {
-                    (false, false) => s.border_t_2().border_color(theme::amber()),
-                    (false, true) => s.border_b_2().border_color(theme::amber()),
-                    (true, false) => s.border_l_2().border_color(theme::amber()),
-                    (true, true) => s.border_r_2().border_color(theme::amber()),
+                let s = s.bg(theme::alpha(theme::amber(), 0.22)).border_color(theme::amber());
+                match edge {
+                    DropEdge::Top => s.border_t_2(),
+                    DropEdge::Bottom => s.border_b_2(),
+                    DropEdge::Left => s.border_l_2(),
+                    DropEdge::Right => s.border_r_2(),
+                    DropEdge::Center => s.border_2(),
                 }
             };
-            let id = SharedString::from(format!("drop-card-{slot:?}-{kind:?}-{after}"));
             div()
-                .id(id)
-                .flex_1()
-                .size_full()
-                .drag_over::<CardDrag>(move |s, _, _, _| hot(s))
-                .drag_over::<TermDrag>(move |s, _, _, _| hot(s))
-                .drag_over::<BrowserDrag>(move |s, _, _, _| hot(s))
-                .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
-                    cx.stop_propagation();
-                    if d.sid == sid_c {
-                        this.move_card(&d.sid, d.kind, d.from, slot, Some((kind, after)), cx);
-                    }
-                }))
-                .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
+                .id(SharedString::from(format!("pdrop-{pane_id}-{edge:?}")))
+                .rounded(px(8.))
+                .border_1()
+                .border_dashed()
+                .border_color(theme::alpha(theme::amber(), 0.35))
+                .bg(theme::alpha(theme::amber(), 0.04))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(5.))
+                .text_size(px(11.))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme::amber_hi())
+                .child(icon(glyph, 13., theme::amber()))
+                .child(label)
+                .drag_over::<PaneTabDrag>(move |s, _, _, _| hot(s))
+                .drag_over::<PaneCardDrag>(move |s, _, _, _| hot(s))
+                .on_drop(cx.listener(move |this, d: &PaneTabDrag, _, cx| {
                     cx.stop_propagation();
                     if d.sid == sid_t {
-                        this.move_term(&d.sid, &d.pid, slot, None, cx);
-                        this.reorder_in_slot(slot, CardKind::Terminal, kind, after);
-                        cx.notify();
+                        this.drop_tab_on_pane(&d.sid, d.tab.clone(), pane_id, edge, None, cx);
                     }
                 }))
-                .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
+                .on_drop(cx.listener(move |this, d: &PaneCardDrag, _, cx| {
                     cx.stop_propagation();
-                    if d.sid == sid_b {
-                        #[cfg(target_os = "macos")]
-                        this.move_browser_tab(&d.sid, &d.name, slot, None, cx);
-                        this.reorder_in_slot(slot, CardKind::Browser, kind, after);
-                        cx.notify();
+                    if d.sid == sid_p && d.pane_id != pane_id {
+                        this.drop_pane_on_pane(&d.sid, d.pane_id, pane_id, edge, cx);
                     }
                 }))
         };
-        let overlay = div()
-            .absolute()
-            .inset_0()
+
+        let center_el: AnyElement = if allow_center {
+            make_zone(DropEdge::Center, "Combine tab", IconName::Layers).flex_1().h_full().into_any_element()
+        } else {
+            div().flex_1().h_full().into_any_element()
+        };
+        let middle_row = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
-            .map(|d| if horizontal { d.flex_row() } else { d.flex_col() })
-            .child(make_half(false))
-            .child(make_half(true));
-        div().relative().size_full().child(inner).child(overlay).into_any_element()
+            .flex_row()
+            .gap(px(4.))
+            .child(make_zone(DropEdge::Left, "Split", IconName::PanelLeft).flex_col().w(relative(0.28)).h_full())
+            .child(center_el)
+            .child(make_zone(DropEdge::Right, "Split", IconName::PanelRight).flex_col().w(relative(0.28)).h_full());
+
+        div()
+            .absolute()
+            .inset(px(6.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(make_zone(DropEdge::Top, "Split top", IconName::PanelBottom).h(relative(0.22)).w_full())
+            .child(middle_row)
+            .child(make_zone(DropEdge::Bottom, "Split bottom", IconName::PanelBottom).h(relative(0.22)).w_full())
+            .into_any_element()
     }
 
     // ── The session view ───────────────────────────────────────────────────
 
-    /// The session's cards: chat (+ cards under it) and the panel column,
-    /// laid out by the panel mode and user-chosen card order.
+    /// The session's cards: chat (+ split panes under it) and the panel split tree,
+    /// laid out by the panel mode.
     pub(crate) fn render_session_cards(
         &mut self,
         id: &str,
@@ -878,6 +1599,12 @@ impl CodibyApp {
         if !in_split && self.is_session_empty(id) {
             self.ensure_stage_git(cx);
         }
+        self.ensure_terminals(id, cx);
+        self.sync_session_panes(id, in_split);
+        let dragging = self.drag_active(cx);
+        #[cfg(target_os = "macos")]
+        self.sync_browser_visibility();
+
         let chat = match &group {
             Some(group) => {
                 let term_sheet = self.render_terminal_pane(id, true, window, cx);
@@ -887,37 +1614,21 @@ impl CodibyApp {
             None => self.render_chat(id, window, cx).into_any_element(),
         };
 
-        let panel_order = if self.dock.panel_order.is_empty() { default_card_order() } else { self.dock.panel_order.clone() };
-        let below_order = if self.dock.below_order.is_empty() { default_card_order() } else { self.dock.below_order.clone() };
-        let horizontal_panel = self.dock.mode == PanelMode::Below;
+        let (panel_tree, below_tree) = self
+            .dock
+            .panes
+            .get(id)
+            .map(|sp| (sp.panel.clone(), sp.below.clone()))
+            .unwrap_or((None, None));
+        let top_right_panel_id = panel_tree.as_ref().and_then(PaneNode::top_right_leaf_id);
+        let panel_el = panel_tree
+            .as_ref()
+            .map(|n| self.render_pane_node(id, n, Slot::Panel, top_right_panel_id, window, cx));
+        let below_el = below_tree
+            .as_ref()
+            .map(|n| self.render_pane_node(id, n, Slot::Below, None, window, cx));
 
-        // The panel column's cards in user-defined order.
-        let mut panel: Vec<AnyElement> = Vec::new();
-        for kind in panel_order {
-            if let Some(el) = self.render_card_in_slot(id, kind, Slot::Panel, in_split, window, cx) {
-                panel.push(self.wrap_dock_card(id, kind, Slot::Panel, horizontal_panel, el, cx));
-            }
-        }
-        // Cards under the chat, side by side in user-defined order.
-        let mut below_cards: Vec<AnyElement> = Vec::new();
-        for kind in below_order {
-            if let Some(el) = self.render_card_in_slot(id, kind, Slot::Below, in_split, window, cx) {
-                below_cards.push(self.wrap_dock_card(id, kind, Slot::Below, true, el, cx));
-            }
-        }
-        let below = (!below_cards.is_empty()).then(|| {
-            let n = below_cards.len();
-            let mut row = div().size_full().flex();
-            for (i, c) in below_cards.into_iter().enumerate() {
-                row = row.child(div().flex_1().min_w_0().h_full().child(c));
-                if i + 1 < n {
-                    row = row.child(div().w(px(CARD_GAP)).flex_none());
-                }
-            }
-            row.into_any_element()
-        });
-        let dragging = self.drag_active(cx);
-        let mode = if panel.is_empty() { PanelMode::Hidden } else { self.dock.mode };
+        let mode = if panel_el.is_none() { PanelMode::Hidden } else { self.dock.mode };
 
         let chat_card = card(theme::chat_card_bg())
             .relative()
@@ -927,7 +1638,7 @@ impl CodibyApp {
             .child(div().flex_1().min_h_0().w_full().child(chat))
             .when(dragging != DragKind::None, |d| d.children(self.chat_drop_zones(id, dragging, mode, cx)));
 
-        // The chat column: the chat card, and any cards docked under it.
+        // The chat column: the chat card, and any split panes docked under it.
         let chat_col = |below: Option<AnyElement>, this: &Self, cx: &mut Context<Self>| {
             div()
                 .relative()
@@ -944,31 +1655,49 @@ impl CodibyApp {
                 })
         };
 
+        let wrap_panel_host = |inner: AnyElement, this: &Self, cx: &mut Context<Self>| {
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .child(this.measure(Handle::DockPanelCol))
+                .child(div().flex_1().min_w_0().min_h_0().child(inner))
+                .child(this.layout_menu_button(cx))
+                .children(this.layout_menu(cx))
+        };
+
         let row = div().relative().size_full().flex().child(self.measure(Handle::DockArea));
         match mode {
-            PanelMode::Hidden => row.child(chat_col(below, self, cx)),
+            PanelMode::Hidden => row.child(chat_col(below_el, self, cx)),
             PanelMode::Left => {
-                let col = self.panel_column(panel, cx);
+                let col = wrap_panel_host(panel_el.unwrap(), self, cx);
                 row.child(div().w(px(self.layout.dock_w)).flex_none().h_full().child(col))
                     .child(self.gap_handle(Handle::DockGap, cx))
-                    .child(chat_col(below, self, cx))
+                    .child(chat_col(below_el, self, cx))
             }
             PanelMode::Right => {
-                let col = self.panel_column(panel, cx);
-                row.child(chat_col(below, self, cx))
+                let col = wrap_panel_host(panel_el.unwrap(), self, cx);
+                row.child(chat_col(below_el, self, cx))
                     .child(self.gap_handle(Handle::DockGap, cx))
                     .child(div().w(px(self.layout.dock_w)).flex_none().h_full().child(col))
             }
             PanelMode::Max => {
-                let mut cards = panel;
-                if let Some(b) = below {
+                let mut cards: Vec<AnyElement> = Vec::new();
+                if let Some(p) = panel_el {
+                    cards.push(p);
+                }
+                if let Some(b) = below_el {
                     cards.push(b);
                 }
                 row.child(div().flex_1().min_w_0().h_full().child(self.panel_column(cards, cx)))
             }
             PanelMode::Below => {
-                let mut cards = panel;
-                if let Some(b) = below {
+                let mut cards: Vec<AnyElement> = Vec::new();
+                if let Some(p) = panel_el {
+                    cards.push(p);
+                }
+                if let Some(b) = below_el {
                     cards.push(b);
                 }
                 let mut strip = div().size_full().flex().relative();
@@ -1063,6 +1792,8 @@ impl CodibyApp {
                 .text_color(theme::amber_hi())
                 .child(icon(glyph, 14., theme::amber()))
                 .child(label)
+                .drag_over::<PaneTabDrag>(move |s, _, _, _| hot(s))
+                .drag_over::<PaneCardDrag>(move |s, _, _, _| hot(s))
                 .drag_over::<CardDrag>(move |s, _, _, _| hot(s))
                 .drag_over::<TermDrag>(move |s, _, _, _| hot(s))
                 .drag_over::<BrowserDrag>(move |s, _, _, _| hot(s))
@@ -1072,18 +1803,31 @@ impl CodibyApp {
             DragKind::Term | DragKind::Card(CardKind::Terminal) => "Drop terminal below chat",
             DragKind::Card(CardKind::Preview) => "Drop preview below chat",
             DragKind::Card(CardKind::Tools) => "Drop panel below chat",
+            DragKind::PaneTab(..) => "Drop tab below chat",
+            DragKind::PaneCard(_) => "Drop panel below chat",
             DragKind::None => "Drop below chat",
         };
         let mut out = Vec::new();
         // Bottom half: drop into Slot::Below.
         {
-            let (sid_c, sid_t, sid_b) = (sid.to_owned(), sid.to_owned(), sid.to_owned());
+            let (sid_pt, sid_pc, sid_c, sid_t, sid_b) =
+                (sid.to_owned(), sid.to_owned(), sid.to_owned(), sid.to_owned(), sid.to_owned());
             out.push(
                 zone("drop-below-chat", label, IconName::PanelBottom)
                     .left(px(72.))
                     .right(px(72.))
                     .bottom(px(8.))
                     .h(relative(0.42))
+                    .on_drop(cx.listener(move |this, d: &PaneTabDrag, _, cx| {
+                        if d.sid == sid_pt {
+                            this.drop_tab_to_slot(&d.sid, d.tab.clone(), Slot::Below, None, cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &PaneCardDrag, _, cx| {
+                        if d.sid == sid_pc {
+                            this.drop_pane_to_slot(&d.sid, d.pane_id, Slot::Below, None, cx);
+                        }
+                    }))
                     .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
                         if d.sid == sid_c {
                             this.move_card(&d.sid, d.kind, d.from, Slot::Below, None, cx);
@@ -1106,7 +1850,8 @@ impl CodibyApp {
         }
         // Left edge: dock panel on the left of the chat.
         if mode != PanelMode::Left {
-            let (sid_c, sid_t, sid_b) = (sid.to_owned(), sid.to_owned(), sid.to_owned());
+            let (sid_pt, sid_pc, sid_c, sid_t, sid_b) =
+                (sid.to_owned(), sid.to_owned(), sid.to_owned(), sid.to_owned(), sid.to_owned());
             out.push(
                 zone("drop-chat-left", "Left", IconName::PanelLeft)
                     .flex_col()
@@ -1114,6 +1859,16 @@ impl CodibyApp {
                     .bottom(px(8.))
                     .left(px(8.))
                     .w(px(56.))
+                    .on_drop(cx.listener(move |this, d: &PaneTabDrag, _, cx| {
+                        if d.sid == sid_pt {
+                            this.drop_tab_to_slot(&d.sid, d.tab.clone(), Slot::Panel, Some(PanelMode::Left), cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &PaneCardDrag, _, cx| {
+                        if d.sid == sid_pc {
+                            this.drop_pane_to_slot(&d.sid, d.pane_id, Slot::Panel, Some(PanelMode::Left), cx);
+                        }
+                    }))
                     .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
                         if d.sid == sid_c {
                             this.move_card(&d.sid, d.kind, d.from, Slot::Panel, None, cx);
@@ -1139,7 +1894,8 @@ impl CodibyApp {
         }
         // Right edge: dock panel on the right of the chat.
         if mode != PanelMode::Right {
-            let (sid_c, sid_t, sid_b) = (sid.to_owned(), sid.to_owned(), sid.to_owned());
+            let (sid_pt, sid_pc, sid_c, sid_t, sid_b) =
+                (sid.to_owned(), sid.to_owned(), sid.to_owned(), sid.to_owned(), sid.to_owned());
             out.push(
                 zone("drop-chat-right", "Right", IconName::PanelRight)
                     .flex_col()
@@ -1147,6 +1903,16 @@ impl CodibyApp {
                     .bottom(px(8.))
                     .right(px(8.))
                     .w(px(56.))
+                    .on_drop(cx.listener(move |this, d: &PaneTabDrag, _, cx| {
+                        if d.sid == sid_pt {
+                            this.drop_tab_to_slot(&d.sid, d.tab.clone(), Slot::Panel, Some(PanelMode::Right), cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &PaneCardDrag, _, cx| {
+                        if d.sid == sid_pc {
+                            this.drop_pane_to_slot(&d.sid, d.pane_id, Slot::Panel, Some(PanelMode::Right), cx);
+                        }
+                    }))
                     .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
                         if d.sid == sid_c {
                             this.move_card(&d.sid, d.kind, d.from, Slot::Panel, None, cx);
@@ -1342,8 +2108,20 @@ impl CodibyApp {
                         s
                     }
                 })
+                .drag_over::<PaneTabDrag>(|s, d, _, _| {
+                    if d.tab == PaneTab::Tools {
+                        s.bg(theme::alpha(theme::amber(), 0.12))
+                    } else {
+                        s
+                    }
+                })
                 .on_drop(cx.listener(|this, d: &CardDrag, _, cx| {
                     if d.kind == CardKind::Tools {
+                        this.set_tools_slot(None, cx);
+                    }
+                }))
+                .on_drop(cx.listener(|this, d: &PaneTabDrag, _, cx| {
+                    if d.tab == PaneTab::Tools {
                         this.set_tools_slot(None, cx);
                     }
                 }))
@@ -1472,10 +2250,9 @@ impl CodibyApp {
             Tool::Search => "Search",
             Tool::Changes => "Changes",
         };
-        let drag = CardDrag {
+        let drag = PaneTabDrag {
             sid: sid.to_owned(),
-            kind: CardKind::Tools,
-            from: slot,
+            tab: PaneTab::Tools,
             label: tool_label.to_owned(),
             dot: theme::amber(),
         };
@@ -1490,7 +2267,7 @@ impl CodibyApp {
             .gap(px(3.))
             .cursor_grab()
             .on_drag(drag, move |d, _, _, cx| {
-                flag.set(DragKind::Card(CardKind::Tools));
+                flag.set(DragKind::PaneTab(0, 1));
                 let (label, dot) = (d.label.clone(), d.dot);
                 cx.new(move |_| DragGhost { label, dot })
             })
@@ -1521,19 +2298,6 @@ impl CodibyApp {
             Tool::Changes => self.render_changes_card(cx).into_any_element(),
         };
         Some((bar, body))
-    }
-
-    fn render_docked_tools_card(&self, sid: &str, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (bar, body) = self.render_tools_card_inner(sid, Some(slot), cx)?;
-        Some(
-            card(theme::card_bg())
-                .id(SharedString::from(format!("docked-tools-{slot:?}")))
-                .size_full()
-                .child(bar)
-                .child(div().h(px(1.)).flex_none().bg(theme::card_line()))
-                .child(div().flex_1().min_h_0().flex().flex_col().child(body))
-                .into_any_element(),
-        )
     }
 
     fn render_tool_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

@@ -79,6 +79,54 @@ impl CodibyApp {
         cx.notify();
     }
 
+    /// Renders just the file/markdown preview content body for embedding inside
+    /// a unified dock pane alongside other tabs.
+    pub(crate) fn render_preview_body(&self, p: &Preview, _cx: &mut Context<Self>) -> AnyElement {
+        match (&p.editor, &p.error, p.markdown_preview) {
+            (_, Some(err), _) => div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme::zinc_500())
+                .child(err.clone())
+                .into_any_element(),
+            (_, None, true) => {
+                let prose = p.content.clone().unwrap_or_default();
+                div()
+                    .id("preview-md-scroll")
+                    .size_full()
+                    .overflow_y_scroll()
+                    .p(px(20.))
+                    .bg(theme::surface())
+                    .child(
+                        TextView::markdown(ElementId::Name(format!("preview-md-{}", p.path).into()), prose)
+                            .style(crate::chat::markdown_style())
+                            .selectable(true),
+                    )
+                    .into_any_element()
+            }
+            (Some(ed), None, false) => div()
+                .size_full()
+                .bg(theme::rgb(0x1e1e1e))
+                .font_family(theme::FONT_MONO)
+                .text_size(px(13.))
+                .child(Editor::new(ed).readonly(true).bordered(false).h_full())
+                .into_any_element(),
+            (None, None, false) => div()
+                .size_full()
+                .bg(theme::rgb(0x1e1e1e))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(theme::zinc_600())
+                .child("Loading…")
+                .into_any_element(),
+        }
+    }
+
     /// The editor pane: a draggable tab strip over the file/markdown preview.
     pub(crate) fn render_preview(&self, p: &Preview, sid: &str, slot: Option<crate::dock::Slot>, cx: &mut Context<Self>) -> impl IntoElement {
         use crate::dock::{CardDrag, CardKind, DragGhost, DragKind, Slot};

@@ -829,7 +829,10 @@ impl Render for CodibyApp {
         #[cfg(feature = "snapshot")]
         let _timer = crate::perf::RenderTimer::start();
         #[cfg(target_os = "macos")]
-        self.sync_browser_visibility();
+        {
+            let _ = self.drag_active(cx);
+            self.sync_browser_visibility();
+        }
         crate::selection::begin_frame();
         self.sync_quote_marks(cx);
         self.sync_composer_draft(window, cx);

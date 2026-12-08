@@ -172,8 +172,10 @@ impl CodibyApp {
                     list.push(info);
                 }
                 // A new terminal (the user's or an agent's) surfaces right away,
-                // in the card under the chat when its `+` made it.
-                if self.dock.spawn_below.remove(&sid) {
+                // in the target pane (if `+` or `⌘T` targeted one) or the panel.
+                if let Some(pane_id) = self.dock.spawn_pane.remove(&sid) {
+                    self.insert_term_into_pane(&sid, &id, pane_id, cx);
+                } else if self.dock.spawn_below.remove(&sid) {
                     self.dock.bottom_terms.insert(id.clone());
                     self.dock.bottom_active.insert(sid.clone(), id.clone());
                     self.ensure_live(&sid, &id, cx);
@@ -312,12 +314,16 @@ impl CodibyApp {
 
     /// The titlebar's terminal button (`spawnNewTerminal`): a bare shell in
     /// the active session's folder. The tab appears on `terminal_created`,
-    /// targeting whichever terminal panel currently has focus.
+    /// targeting whichever terminal pane currently has focus.
     pub(crate) fn spawn_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(s) = self.active_session() else { return };
         let (sid, cwd) = (s.id.clone(), if s.cwd.is_empty() { "/".to_owned() } else { s.cwd.clone() });
-        if let Some((_, _, crate::dock::Slot::Below)) = self.focused_terminal(window, cx) {
-            self.dock.spawn_below.insert(sid.clone());
+        if let Some((_, pid, slot)) = self.focused_terminal(window, cx) {
+            if let Some((_, pane_id)) = self.pane_of_tab(&sid, &crate::dock_panes::PaneTab::Term(pid)) {
+                self.dock.spawn_pane.insert(sid.clone(), pane_id);
+            } else if slot == crate::dock::Slot::Below {
+                self.dock.spawn_below.insert(sid.clone());
+            }
         }
         self.create_terminal(sid, json!({"cwd": cwd}), cx);
         self.focus_terminal(window, cx);

@@ -443,9 +443,39 @@ impl CodibyApp {
 }
 
 impl CodibyApp {
+    /// Renders just the body of a single terminal tab (`pid`) inside a unified
+    /// dock pane (measuring grid size, focusing when requested, or showing the
+    /// detached-window placeholder).
+    pub(crate) fn render_term_body(&mut self, sid: &str, pid: &str, slot: Slot, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        self.ensure_terminals(sid, cx);
+        self.ensure_live(sid, pid, cx);
+        let detached = self.terminals.detached.contains_key(pid);
+        let live_view = (!detached).then(|| self.live_terminal(pid).map(|l| l.view.clone())).flatten();
+        if slot == Slot::Panel {
+            if let Some(v) = live_view.as_ref().filter(|_| self.terminals.want_focus) {
+                self.terminals.want_focus = false;
+                window.focus(&v.focus_handle(cx), cx);
+            }
+        }
+        let grid = self.terminals.grid.clone();
+        let measure = canvas(|_, _, _| (), move |bounds, _, window, _| {
+            if let Some(size) = codiby_terminal::grid_size(bounds, &terminal_theme(), window) {
+                grid.set(Some(size));
+            }
+        })
+        .absolute()
+        .size_full();
+        match (live_view, detached) {
+            (Some(view), _) => div().flex_1().min_h_0().relative().child(measure).child(view).into_any_element(),
+            (None, true) => self.render_detached_placeholder(sid, pid, cx).child(measure).into_any_element(),
+            (None, false) => div().flex_1().min_h_0().relative().child(measure).into_any_element(),
+        }
+    }
+
     /// A terminal card of the session view: pill tabs (draggable between
     /// cards), a `+` pill, and the active terminal of `slot` filling the rest.
     /// `None` when the slot has nothing to show.
+    #[allow(dead_code)]
     pub(crate) fn render_term_card(&mut self, sid: &str, slot: Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         self.ensure_terminals(sid, cx);
         let shells = self.slot_terms(sid, slot);

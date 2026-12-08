@@ -21,6 +21,7 @@ mod chat;
 mod chat_state;
 mod direct;
 mod dock;
+mod dock_panes;
 mod images;
 #[cfg(feature = "snapshot")]
 mod thread_fixture;
