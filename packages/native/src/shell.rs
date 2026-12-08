@@ -511,16 +511,61 @@ pub fn notify_permission_request(request_id: &str, session_name: &str, tool_name
             g.insert(request_id.to_owned());
         }
     }
-    let body = format!("{session_name} wants to run {tool_name}")
-        .replace('\\', "\\\\")
-        .replace('"', "\\\"");
+    let body = format!("{session_name} wants to run {tool_name}");
     #[cfg(target_os = "macos")]
     {
-        std::thread::spawn(move || {
-            let script = format!("display notification \"{body}\" with title \"Codiby Code\" subtitle \"Approval required\" sound name \"Glass\"");
-            let _ = Command::new("osascript").args(["-e", &script]).status();
-        });
+        post_macos_notification(request_id, "Codiby Code", "Approval required", &body);
     }
+}
+
+/// Posts a native macOS UserNotification attributed to this `.app` bundle so
+/// clicking it activates Codiby Code (never Script Editor). When running as a
+/// bare binary outside a `.app` bundle (`bundleIdentifier == None`), avoids
+/// `UNUserNotificationCenter` (which throws an Obj-C exception without a bundle)
+/// and falls back to a Dock bounce + sound instead of `osascript`.
+#[cfg(target_os = "macos")]
+fn post_macos_notification(id: &str, title: &str, subtitle: &str, body: &str) {
+    use block2::RcBlock;
+    use objc2::runtime::Bool;
+    use objc2_app_kit::{NSApplication, NSRequestUserAttentionType};
+    use objc2_foundation::{MainThreadMarker, NSBundle, NSError, NSString};
+    use objc2_user_notifications::{
+        UNAuthorizationOptions, UNMutableNotificationContent, UNNotificationRequest, UNNotificationSound,
+        UNUserNotificationCenter,
+    };
+
+    let has_bundle = NSBundle::mainBundle().bundleIdentifier().is_some();
+    if !has_bundle {
+        if let Some(mtm) = MainThreadMarker::new() {
+            let app = NSApplication::sharedApplication(mtm);
+            app.requestUserAttention(NSRequestUserAttentionType::InformationalRequest);
+        }
+        std::thread::spawn(|| {
+            let _ = Command::new("afplay").arg("/System/Library/Sounds/Glass.aiff").status();
+        });
+        return;
+    }
+
+    static AUTH_ONCE: OnceLock<()> = OnceLock::new();
+    let center = UNUserNotificationCenter::currentNotificationCenter();
+    AUTH_ONCE.get_or_init(|| {
+        let opts = UNAuthorizationOptions::Alert | UNAuthorizationOptions::Sound | UNAuthorizationOptions::Badge;
+        let handler = RcBlock::new(|_granted: Bool, _err: *mut NSError| {});
+        center.requestAuthorizationWithOptions_completionHandler(opts, &handler);
+    });
+
+    let content = UNMutableNotificationContent::new();
+    content.setTitle(&NSString::from_str(title));
+    content.setSubtitle(&NSString::from_str(subtitle));
+    content.setBody(&NSString::from_str(body));
+    content.setSound(Some(&UNNotificationSound::defaultSound()));
+
+    let req = UNNotificationRequest::requestWithIdentifier_content_trigger(
+        &NSString::from_str(id),
+        &content,
+        None,
+    );
+    center.addNotificationRequest_withCompletionHandler(&req, None);
 }
 
 // ── Plugin OAuth (`plugin_oauth_login`) ──────────────────────────────────────

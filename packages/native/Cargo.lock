@@ -1091,11 +1091,12 @@ dependencies = [
 
 [[package]]
 name = "codiby-native"
-version = "0.1.0"
+version = "0.31.191"
 dependencies = [
  "anyhow",
  "async-channel",
  "base64 0.22.1",
+ "block2 0.6.2",
  "chrono",
  "codiby-terminal",
  "codiby-webview",
@@ -1109,6 +1110,7 @@ dependencies = [
  "objc2-app-kit 0.3.2",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
+ "objc2-user-notifications",
  "raw-window-handle",
  "regex",
  "serde",
