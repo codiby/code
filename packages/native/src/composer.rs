@@ -34,12 +34,67 @@ pub(crate) struct AttachedFile {
     pub is_dir: bool,
 }
 
-/// Per-session composer draft preserved across tab switches and bridge syncs.
+/// Per-session composer draft preserved across tab switches, keystrokes, and restarts.
 #[derive(Clone, Default)]
 pub(crate) struct SessionDraft {
     pub text: String,
     pub images: Vec<PastedImage>,
     pub files: Vec<AttachedFile>,
+}
+
+fn drafts_store_path() -> Option<std::path::PathBuf> {
+    if let Some(p) = std::env::var_os("CODIBY_DRAFTS_FILE") {
+        let pb = std::path::PathBuf::from(p);
+        return (!pb.as_os_str().is_empty()).then_some(pb);
+    }
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::PathBuf::from(home).join(".codiby").join("native-drafts.json"))
+}
+
+pub(crate) fn load_drafts_from_path(path: &std::path::Path) -> std::collections::HashMap<String, SessionDraft> {
+    let Ok(raw) = std::fs::read_to_string(path) else {
+        return std::collections::HashMap::new();
+    };
+    let Ok(Value::Object(map)) = serde_json::from_str::<Value>(&raw) else {
+        return std::collections::HashMap::new();
+    };
+    let mut out = std::collections::HashMap::new();
+    for (k, v) in map {
+        if let Some(text) = v.as_str().filter(|s| !s.is_empty()) {
+            out.insert(k, SessionDraft { text: text.to_owned(), images: Vec::new(), files: Vec::new() });
+        }
+    }
+    out
+}
+
+pub(crate) fn save_drafts_to_path(path: &std::path::Path, drafts: &std::collections::HashMap<String, SessionDraft>) {
+    let mut map = serde_json::Map::new();
+    for (k, d) in drafts {
+        if !d.text.is_empty() && !crate::new_session::is_pending(k) {
+            map.insert(k.clone(), Value::String(d.text.clone()));
+        }
+    }
+    let Some(parent) = path.parent() else { return };
+    if std::fs::create_dir_all(parent).is_err() {
+        return;
+    }
+    let Ok(body) = serde_json::to_string(&Value::Object(map)) else { return };
+    let tmp = path.with_extension("json.tmp");
+    if std::fs::write(&tmp, body).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// Loads persisted per-session composer drafts from `~/.codiby/native-drafts.json`.
+pub(crate) fn load_persisted_drafts() -> std::collections::HashMap<String, SessionDraft> {
+    drafts_store_path().map(|p| load_drafts_from_path(&p)).unwrap_or_default()
+}
+
+/// Persists all non-empty per-session draft texts atomically to `~/.codiby/native-drafts.json`.
+pub(crate) fn save_persisted_drafts(drafts: &std::collections::HashMap<String, SessionDraft>) {
+    if let Some(path) = drafts_store_path() {
+        save_drafts_to_path(&path, drafts);
+    }
 }
 
 pub(crate) fn format_bytes(bytes: u64) -> String {
@@ -148,6 +203,45 @@ impl CodibyApp {
         target.map(str::to_owned).unwrap_or_else(|| "__new__".to_owned())
     }
 
+    /// Saves the active composer's current text into `self.drafts` and flushes
+    /// local draft storage on every keystroke.
+    pub(crate) fn persist_active_draft(&mut self, cx: &mut Context<Self>) {
+        let key = self.draft_owner.clone();
+        let text = self.composer.read(cx).value().to_string();
+        let prev = self.drafts.get(&key).map(|d| d.text.as_str()).unwrap_or("");
+        if text == prev {
+            return;
+        }
+        if text.is_empty() && self.pasted_images.is_empty() && self.attached_files.is_empty() {
+            self.drafts.remove(&key);
+        } else {
+            let entry = self.drafts.entry(key).or_default();
+            entry.text = text;
+        }
+        save_persisted_drafts(&self.drafts);
+    }
+
+    /// Transfers an in-memory draft from a pending instant placeholder to its
+    /// resolved real session id and flushes it to local storage.
+    pub(crate) fn transfer_pending_draft(&mut self, pid: &str, real_id: &str, cx: &mut Context<Self>) {
+        let mut changed = false;
+        if let Some(d) = self.drafts.remove(pid) {
+            self.drafts.insert(real_id.to_owned(), d);
+            changed = true;
+        }
+        if self.draft_owner == pid {
+            self.draft_owner = real_id.to_owned();
+            let text = self.composer.read(cx).value().to_string();
+            if !text.is_empty() {
+                self.drafts.entry(real_id.to_owned()).or_default().text = text;
+                changed = true;
+            }
+        }
+        if changed {
+            save_persisted_drafts(&self.drafts);
+        }
+    }
+
     /// Saves the outgoing session's draft and restores the incoming session's
     /// draft whenever `composer_target()` switches (or when the bridge delivers
     /// a persisted `uiState.input` for the active empty composer).
@@ -164,6 +258,7 @@ impl CodibyApp {
             } else {
                 self.drafts.insert(old_key.clone(), SessionDraft { text: old_text.clone(), images: old_images, files: old_files });
             }
+            save_persisted_drafts(&self.drafts);
             if old_key != "__new__" && !crate::new_session::is_pending(&old_key) {
                 self.client_for(&old_key).update_ui_state(&old_key, json!({ "input": old_text }));
             }
@@ -795,5 +890,30 @@ mod tests {
     #[::core::prelude::v1::test]
     fn unsupported_format_is_skipped() {
         assert!(PastedImage::from_bytes(ImageFormat::Svg, b"<svg/>".to_vec()).is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn drafts_persist_and_reload_skipping_pending_and_empty() {
+        let dir = std::env::temp_dir().join(format!("codiby-drafts-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let path = dir.join("native-drafts.json");
+
+        let mut map = std::collections::HashMap::new();
+        map.insert("sess-1".into(), super::SessionDraft { text: "hola mundo".into(), images: vec![], files: vec![] });
+        map.insert("sess-empty".into(), super::SessionDraft { text: String::new(), images: vec![], files: vec![] });
+        map.insert("pending:instant:123".into(), super::SessionDraft { text: "temp".into(), images: vec![], files: vec![] });
+        super::save_drafts_to_path(&path, &map);
+
+        let loaded = super::load_drafts_from_path(&path);
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded["sess-1"].text, "hola mundo");
+
+        // Clearing a draft removes it from disk too.
+        map.remove("sess-1");
+        super::save_drafts_to_path(&path, &map);
+        let loaded_after = super::load_drafts_from_path(&path);
+        assert!(loaded_after.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

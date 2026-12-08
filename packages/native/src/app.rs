@@ -169,6 +169,7 @@ impl CodibyApp {
                     }
                 }
                 InputEvent::Change => {
+                    this.persist_active_draft(cx);
                     this.retokenize_composer(cx);
                     this.composer_on_change(cx);
                 }
@@ -231,9 +232,12 @@ impl CodibyApp {
             pasted_images: Vec::new(),
             attached_files: Vec::new(),
             composer_extras: Default::default(),
-            drafts: HashMap::new(),
+            drafts: {
+                let loaded = crate::composer::load_persisted_drafts();
+                loaded
+            },
             draft_owner: "__new__".to_owned(),
-            draft_reload_needed: false,
+            draft_reload_needed: true,
             pending_bypass: None,
             session_slash_commands: HashMap::new(),
             draft: Default::default(),
@@ -673,6 +677,7 @@ impl CodibyApp {
                     text = if text.is_empty() { prefix } else { format!("{prefix}\n\n{text}") };
                 }
                 self.drafts.remove("__new__");
+                crate::composer::save_persisted_drafts(&self.drafts);
                 self.submit_new(text, window, cx);
             }
             return;
@@ -709,6 +714,7 @@ impl CodibyApp {
         self.composer.update(cx, |s, cx| s.set_value("", window, cx));
         let key = Self::draft_key_for(target.as_deref());
         self.drafts.remove(&key);
+        crate::composer::save_persisted_drafts(&self.drafts);
         if let Some(id) = target {
             if !crate::new_session::is_pending(&id) {
                 self.client_for(&id).update_ui_state(&id, serde_json::json!({ "input": "" }));

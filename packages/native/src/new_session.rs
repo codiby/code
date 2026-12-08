@@ -675,6 +675,7 @@ impl CodibyApp {
                         if let Some(q) = this.quotes.pending.remove(&pid) {
                             this.quotes.pending.insert(real_id.clone(), q);
                         }
+                        this.transfer_pending_draft(&pid, &real_id, cx);
                         if replace_id_in_splits(&mut this.spaces.split_groups, &pid, &real_id) {
                             this.save_split_groups();
                         }
