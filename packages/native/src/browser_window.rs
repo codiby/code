@@ -1,7 +1,9 @@
 //! A session's browser popped out into a window of its own, as terminals
-//! are. The web views themselves move: `WebView::reparent` takes each of the
-//! session's views from the main window into the new one (and back on dock),
-//! so pages keep their state and every `browser_request` keeps answering.
+//! are. The web views themselves move: each window's host composites the
+//! session's views (GPUI `NativeView`, see `browser::browser_host`), and
+//! `WebView::reparent` holds them in the new window (and back on dock) until
+//! it paints, so pages keep their state and every `browser_request` keeps
+//! answering.
 //!
 //! The window's content is drawn by `CodibyApp::render_browser_window`, so
 //! tabs, URL bars and titles stay one model with the side pane. Closing the
@@ -126,6 +128,8 @@ fn open_browser_window(app: Entity<CodibyApp>, sid: String, cx: &mut App) {
             return;
         };
         for t in a.browsers.tabs_for(&sid) {
+            // The main window lets go of it; the new window's host adopts it.
+            t.release_native();
             // The first frame already laid the window out: start at that place.
             // SAFETY: `parent` is the new window's live content view, on the main thread.
             if let Err(e) = unsafe { t.view.reparent(parent, to_rect(t.host.get())) } {
@@ -190,6 +194,8 @@ impl CodibyApp {
         }
         if let Some(parent) = self.browsers.parent {
             for t in self.browsers.tabs_for(session_id) {
+                // Out of the closing window's compositing first.
+                t.release_native();
                 t.view.set_visible(false);
                 // SAFETY: the main window's content view lives as long as the app.
                 if let Err(e) = unsafe { t.view.reparent(parent, to_rect(None)) } {

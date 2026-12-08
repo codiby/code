@@ -566,6 +566,22 @@ impl WebView {
         Ok(())
     }
 
+    /// The `WKWebView` itself, for a host that composites it (GPUI's
+    /// `NativeView`). The host must take it out of no other hierarchy than
+    /// one [`Self::detach_from_superview`] already left.
+    pub fn ns_view(&self) -> NonNull<c_void> {
+        NonNull::new(Retained::as_ptr(&self.view) as *mut c_void).expect("a retained view is never null")
+    }
+
+    /// Takes the view out of the view it sits in (handing keyboard input
+    /// back first) and shows it, so a compositing host can adopt it. The page
+    /// and every buffer stay: this side keeps the only strong reference.
+    pub fn detach_from_superview(&self) {
+        self.give_back_focus();
+        self.view.removeFromSuperview();
+        self.view.setHidden(false);
+    }
+
     /// The `NSView*` the view sits in, if any.
     pub fn parent(&self) -> Option<NonNull<c_void>> {
         let sv = unsafe { self.view.superview() }?;
@@ -604,8 +620,10 @@ impl WebView {
         }
     }
 
+    /// Whether the view is on screen: in a window, with neither it nor a
+    /// view it sits in hidden (a compositing host hides its container).
     pub fn is_visible(&self) -> bool {
-        !self.view.isHidden()
+        self.view.window().is_some() && !self.view.isHiddenOrHasHiddenAncestor()
     }
 
     /// Rounds the view's corners (its layer clips the page), so it can sit

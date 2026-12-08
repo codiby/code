@@ -13,7 +13,7 @@
 //!   docks back (`browser_window.rs`); the web views move between windows
 //!   live, so the agent keeps driving the same pages throughout.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
@@ -115,6 +115,12 @@ pub(crate) struct BrowserTab {
     /// Where the host last placed the view, in its window: for snapshots
     /// and for docking back at the old size.
     pub host: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// GPUI's handle on the web view, once a window has painted it: GPUI then
+    /// composites the view beneath its own content, so menus, popovers,
+    /// dialogs and tooltips drawn over the panel cover the page (like
+    /// Electron's occlusion fix, without hiding the view). One window at a
+    /// time; another window's host takes it over.
+    pub native: RefCell<Option<(WindowId, NativeView)>>,
     _sub: Option<Subscription>,
 }
 
@@ -230,6 +236,7 @@ impl CodibyApp {
                                 last_url: url,
                                 network: BrowserNetworkState::default(),
                                 host: Rc::default(),
+                                native: RefCell::default(),
                                 _sub: None,
                             });
                         }
@@ -326,6 +333,7 @@ impl CodibyApp {
                         last_url: String::new(),
                         network: BrowserNetworkState::default(),
                         host: Rc::default(),
+                        native: RefCell::default(),
                         _sub: None,
                     });
                 }
@@ -490,7 +498,8 @@ impl CodibyApp {
         )
     }
 
-    /// Shows only the web views that are on screen; everything else stays
+    /// Shows only the web views that are on screen (those GPUI doesn't
+    /// composite: a fallback, see `browser_host`); everything else stays
     /// hidden (but alive, so the agent can keep driving it). A popped-out
     /// browser shows its front tab whatever the main window is doing.
     pub(crate) fn sync_browser_visibility(&self) {
@@ -508,7 +517,9 @@ impl CodibyApp {
             .filter(|sid| self.session_has_browser(sid) && !self.browsers.detached.contains_key(*sid));
         let panel_shown = self.dock.mode != crate::dock::PanelMode::Hidden;
         let below_shown = true;
-        for t in &self.browsers.tabs {
+        // A composited view is shown exactly where a frame paints it, under
+        // whatever is painted later: GPUI hides it, nothing to do here.
+        for t in self.browsers.tabs.iter().filter(|t| !t.is_composited()) {
             let on = if self.browsers.detached.contains_key(&t.session_id) {
                 self.browsers.active.get(&t.session_id) == Some(&t.name)
             } else if docked == Some(&t.session_id) {
@@ -647,7 +658,7 @@ impl CodibyApp {
                 .child(net_btn)
                 .child(popout)
         });
-        let host = browser_host(tab);
+        let host = browser_host(tab, window, cx);
         let net_drawer = (!is_mockup && net_open).then(|| self.render_network_panel(session_id, active_name, cx));
         Some(
             div()
@@ -834,7 +845,7 @@ impl CodibyApp {
                 .child(url_pill)
                 .child(popout)
         });
-        let host = browser_host(tab);
+        let host = browser_host(tab, window, cx);
         Some(
             crate::ui::card(theme::card_bg())
                 .size_full()
@@ -848,6 +859,13 @@ impl CodibyApp {
     /// The popped-out window's content: tabs and Dock in the titlebar row,
     /// the navigation toolbar, and the page filling the rest.
     pub(crate) fn render_browser_window(&mut self, session_id: &str, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, String)> {
+        // A window whose browser has docked back draws once more before it
+        // goes; painting the host then would take the views back from the
+        // main window, into a window about to close.
+        let here = window.window_handle().window_id();
+        if self.browsers.detached.get(session_id).is_none_or(|d| d.window.window_id() != here) {
+            return None;
+        }
         self.ensure_url_inputs(session_id, window, cx);
         self.sync_browser_visibility();
         let tab = self.browsers.active_tab(session_id)?;
@@ -955,7 +973,7 @@ impl CodibyApp {
                 });
             browser_toolbar(tab).child(net_btn)
         });
-        let host = browser_host(tab);
+        let host = browser_host(tab, window, cx);
         let net_drawer = (!is_mockup && net_open).then(|| self.render_network_panel(session_id, &tab.name.clone(), cx));
         let el = div()
             .size_full()
@@ -1077,26 +1095,93 @@ fn browser_toolbar(tab: &BrowserTab) -> Div {
         )
 }
 
-/// The web view is a native subview: this element only reserves its place
-/// and hands the bounds over every frame (in whichever window it is in).
-fn browser_host(tab: &BrowserTab) -> Div {
+/// The web view's place in the panel. GPUI composites the view beneath its
+/// own content here, so anything painted later (menus, popovers, dialogs,
+/// tooltips, the palette) shows over the page instead of under it, and the
+/// view hides by itself in any frame that doesn't paint it.
+fn browser_host(tab: &BrowserTab, window: &mut Window, cx: &mut App) -> Div {
+    let native = adopt_native_view(tab, window, cx);
     let (view, host) = (tab.view.clone(), tab.host.clone());
-    let canvas = canvas(
+    let placed_by_gpui = native.is_some();
+    // Bounds for snapshots and for sizing a popped-out window. Where GPUI
+    // can't composite native views the view is a plain subview again, placed
+    // from here every frame (and kept hidden under overlays by
+    // `sync_browser_visibility`).
+    let probe = canvas(
         move |bounds, _, _| {
             host.set(Some(bounds));
-            view.set_frame(Rect {
-                x: f64::from(bounds.origin.x),
-                y: f64::from(bounds.origin.y),
-                width: f64::from(bounds.size.width),
-                height: f64::from(bounds.size.height),
-            });
+            if !placed_by_gpui {
+                view.set_frame(Rect {
+                    x: f64::from(bounds.origin.x),
+                    y: f64::from(bounds.origin.y),
+                    width: f64::from(bounds.size.width),
+                    height: f64::from(bounds.size.height),
+                });
+            }
         },
         |_, _, _, _| {},
     )
+    .absolute()
     .size_full();
     // Rounded to sit inside a card's frame (the native view clips itself).
     tab.view.set_corner_radius(8.);
-    div().flex_1().min_h_0().bg(gpui_kit::white()).child(canvas)
+    div().relative().flex_1().min_h_0().bg(gpui_kit::white()).child(probe).children(native)
+}
+
+thread_local! {
+    /// Set once the platform turns a native view down, so later frames go
+    /// straight to the subview fallback.
+    static NATIVE_VIEWS_UNSUPPORTED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// The tab's `NativeView` in `window`, attaching the web view to it the
+/// first time this window shows it. A handle held for another window is
+/// dropped first: that detaches the view there, and a view is in one
+/// window's hierarchy at a time.
+fn adopt_native_view(tab: &BrowserTab, window: &mut Window, cx: &mut App) -> Option<NativeView> {
+    if NATIVE_VIEWS_UNSUPPORTED.get() {
+        return None;
+    }
+    let wid = window.window_handle().window_id();
+    let mut slot = tab.native.borrow_mut();
+    if let Some((w, native)) = slot.as_ref() {
+        if *w == wid {
+            return Some(native.clone());
+        }
+    }
+    slot.take();
+    // Out of the content view it was created in (or docked back into).
+    tab.view.detach_from_superview();
+    // SAFETY: the web view is live, out of every hierarchy, on the main thread.
+    match unsafe { NativeView::new(tab.view.ns_view(), window, cx) } {
+        Ok(native) => {
+            native.set_background(gpui_kit::white(), cx);
+            *slot = Some((wid, native.clone()));
+            Some(native)
+        }
+        Err(e) => {
+            eprintln!("codiby: browser {}: native views unavailable, falling back to a subview: {e:#}", tab.name);
+            NATIVE_VIEWS_UNSUPPORTED.set(true);
+            if let Some(parent) = content_view(window) {
+                // SAFETY: the window's live GPUI view, on the main thread.
+                let _ = unsafe { tab.view.reparent(parent, Rect::default()) };
+            }
+            None
+        }
+    }
+}
+
+impl BrowserTab {
+    /// Gives the view back from GPUI: it leaves the window that composited
+    /// it, for the caller to put somewhere (or for the next host to adopt).
+    pub(crate) fn release_native(&self) {
+        self.native.borrow_mut().take();
+    }
+
+    /// Whether GPUI decides where the view is and when it shows.
+    pub(crate) fn is_composited(&self) -> bool {
+        self.native.borrow().is_some()
+    }
 }
 
 /// One `browser_request`. Result shapes follow `cdp.ts` so the bridge's text

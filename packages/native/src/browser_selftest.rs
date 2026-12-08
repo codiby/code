@@ -369,8 +369,10 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         d.phase("docked");
         suite(&mut d, &url, true).await;
         let wv = d.webview(SID).expect("web view");
-        let main_parent = d.read(|a, _| a.browsers.parent).flatten();
-        d.check(wv.is_visible() && wv.parent() == main_parent, "view lives in the main window, shown", String::new());
+        // The window's content view: a composited view sits in a container of
+        // GPUI's, so its window tells where it lives, not its superview.
+        let main_parent = wv.window_view();
+        d.check(wv.is_visible() && main_parent.is_some(), "view lives in the main window, shown", String::new());
         if let Some(stem) = &stem {
             shoot(&mut d, main, &[SID], &format!("{stem}.png")).await;
         }
@@ -388,8 +390,7 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         d.draw(main);
         let windows = d.windows();
         d.check(dw.is_some() && windows == base + 1, "pop out opens a window", format!("{base} → {windows} windows"));
-        let parent = d.read(|a, _| a.browsers.detached.get(SID).map(|d| d.parent)).flatten();
-        d.check(wv.parent().is_some() && wv.parent() == parent && wv.parent() != main_parent, "the same view moved into it", String::new());
+        d.check(wv.window_view().is_some() && wv.window_view() != main_parent, "the same view moved into it", String::new());
         let host = d.read(|a, _| a.browsers.active_tab(SID).and_then(|t| t.host.get())).flatten();
         d.check(wv.is_visible() && host.is_some_and(|b| b.size.width > px(400.)), "shown, filling the window", format!("{host:?}"));
         check_state(&mut d, 1, true, before, "popping out").await;
@@ -445,7 +446,7 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         let out = d.detached_window(SID);
         d.check(out.is_none() && windows == base, "closing the window docks it", format!("{windows} windows"));
         let host = d.read(|a, _| a.browsers.active_tab(SID).and_then(|t| t.host.get())).flatten();
-        d.check(wv.parent() == main_parent && wv.is_visible() && host.is_some(), "the view is back in the side pane, shown", format!("{host:?}"));
+        d.check(wv.window_view() == main_parent && wv.is_visible() && host.is_some(), "the view is back in the side pane, shown", format!("{host:?}"));
         check_state(&mut d, 2, true, before, "docking back").await;
 
         // ── Docked again ──
@@ -466,7 +467,7 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         d.draw(main);
         let windows = d.windows();
         let out = d.detached_window(SID);
-        d.check(w.is_some() && out.is_none() && windows == base && wv.parent() == main_parent, "Dock closes the window, view back", format!("{windows} windows"));
+        d.check(w.is_some() && out.is_none() && windows == base && wv.window_view() == main_parent, "Dock closes the window, view back", format!("{windows} windows"));
         let palette = d.read(|a, _| a.palette_actions().iter().filter(|a| a.section == "Browser").map(|a| a.label.clone()).collect::<Vec<_>>()).unwrap_or_default();
         d.check(palette == ["Pop out browser"], "palette offers Pop out when docked", format!("{palette:?}"));
 
@@ -495,8 +496,8 @@ pub fn run(view: Entity<CodibyApp>, window: Option<AnyWindowHandle>, cx: &mut Ap
         let f = json!({"sessionId": SID, "name": "second", "url": url});
         d.app(|v, cx| v.on_browser_frame("open_browser", &f, cx));
         d.wait(300).await;
-        let p1 = d.read(|a, _| a.browsers.detached.get(SID).map(|d| d.parent)).flatten();
-        let second = d.read(|a, _| a.browsers.find(SID, "second").map(|i| a.browsers.tabs[i].view.parent())).flatten().flatten();
+        let p1 = wv.window_view();
+        let second = d.read(|a, _| a.browsers.find(SID, "second").map(|i| a.browsers.tabs[i].view.window_view())).flatten().flatten();
         d.check(second.is_some() && second == p1, "a new tab opens in the popped-out window", String::new());
         let f = json!({"sessionId": SID, "name": "second"});
         d.app(|v, cx| v.on_browser_frame("close_browser", &f, cx));
