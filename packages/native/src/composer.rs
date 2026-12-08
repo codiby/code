@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::component::input::Textarea;
+use gpui_kit::component::ActiveTheme as _;
 use crate::format::capitalize;
 use crate::menus::Menu;
 use crate::ui::icon;
@@ -938,16 +939,17 @@ impl CodibyApp {
                 .rounded(px(9.))
                 .flex()
                 .items_center()
-                .gap(px(5.))
+                .gap(px(6.))
                 .whitespace_nowrap()
                 .text_size(px(12.))
                 .font_weight(FontWeight::MEDIUM)
-                .text_color(if danger { theme::amber_300() } else { theme::zinc_400() })
+                .text_color(if danger { theme::rose_300() } else { theme::zinc_400() })
+                .when(danger, |d| d.bg(theme::red_500_10()))
                 .hover(|s| s.bg(theme::surface_lighter()))
                 .cursor_pointer()
                 .on_click(focus_click(sid_c, Some(menu), false))
                 .child(label)
-                .child(icon(IconName::ChevronDown, 12., theme::zinc_500()))
+                .child(icon(IconName::ChevronDown, 12., if danger { theme::rose_300() } else { theme::zinc_500() }))
         };
 
         let sid_text = sid.to_owned();
@@ -988,10 +990,8 @@ impl CodibyApp {
                 div()
                     .id(SharedString::from(format!("ic-input-{sid}")))
                     .w_full()
-                    .min_h(px(48.))
                     .pt(px(14.))
                     .px(px(16.))
-                    .pb(px(4.))
                     .cursor_text()
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1005,11 +1005,14 @@ impl CodibyApp {
                         div()
                             .w_full()
                             .min_w_0()
+                            .min_h(px(36.))
                             .max_h(px(120.))
+                            .px(px(10.))
+                            .py(px(8.))
                             .overflow_hidden()
                             .text_size(px(14.))
                             .line_height(px(20.))
-                            .text_color(if has_text { theme::zinc_200() } else { theme::zinc_500() })
+                            .text_color(if has_text { Hsla::from(theme::zinc_200()) } else { cx.theme().muted_foreground })
                             .child(text_display),
                     ),
             )

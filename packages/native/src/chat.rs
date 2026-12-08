@@ -820,9 +820,6 @@ impl CodibyApp {
                         }
                     }),
                 )
-                .when(focused, |d| {
-                    d.child(div().absolute().top_0().left_0().right_0().h(px(2.)).bg(pal.accent))
-                })
                 .child(
                     div()
                         .flex_1()
@@ -1043,19 +1040,39 @@ impl CodibyApp {
                     .into_any_element()
             };
 
-            let focus_border = if pal.is_tinted {
-                pal.accent_border
-            } else {
-                theme::alpha(pal.accent, 0.42)
-            };
-
             let agent_card = crate::ui::card(theme::chat_card_bg())
                 .id(SharedString::from(format!("split-card-{sid}")))
                 .relative()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .when(focused, |d| d.border_color(focus_border))
+                .when(focused, |d| {
+                    d.shadow(vec![
+                        BoxShadow {
+                            color: hsla(0., 0., 0., if theme::is_light() { 0.16 } else { 0.56 }),
+                            offset: point(px(0.), px(8.)),
+                            blur_radius: px(24.),
+                            spread_radius: px(-2.),
+                            inset: false,
+                        },
+                        BoxShadow {
+                            color: theme::alpha(pal.accent, if theme::is_light() { 0.12 } else { 0.16 }).into(),
+                            offset: point(px(0.), px(0.)),
+                            blur_radius: px(14.),
+                            spread_radius: px(0.),
+                            inset: false,
+                        },
+                    ])
+                })
+                .when(!focused, |d| {
+                    d.shadow(vec![BoxShadow {
+                        color: hsla(0., 0., 0., if theme::is_light() { 0.05 } else { 0.20 }),
+                        offset: point(px(0.), px(2.)),
+                        blur_radius: px(8.),
+                        spread_radius: px(-2.),
+                        inset: false,
+                    }])
+                })
                 .child(pane_header)
                 .children(pane_banner)
                 .child(body)
