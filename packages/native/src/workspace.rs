@@ -30,7 +30,7 @@ impl CodibyApp {
             (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
             (Some(_), NavView::Sessions) => unreachable!("rendered as cards above"),
             (None, NavView::Sessions) => match &self.right.preview {
-                Some(p) => self.render_preview(p, cx).into_any_element(),
+                Some(p) => self.render_preview(p, "", None, cx).into_any_element(),
                 None => self.render_new_session_stage(cx).into_any_element(),
             },
         };

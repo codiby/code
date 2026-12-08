@@ -31,11 +31,16 @@ pub(crate) const DRAWER_W: f32 = 320.;
 const DRAWER_ANIM_SECS: f32 = 0.18;
 const K_MODE: &str = "dockMode";
 const K_RECENTS: &str = "dockRecents";
+const K_PANEL_ORDER: &str = "dockPanelOrder";
+const K_BELOW_ORDER: &str = "dockBelowOrder";
+const K_PREVIEW_SLOT: &str = "dockPreviewSlot";
+const K_TOOLS_SLOT: &str = "dockToolsSlot";
 const MAX_RECENTS: usize = 6;
 
 /// Where the panel column sits.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum PanelMode {
+    Left,
     #[default]
     Right,
     Below,
@@ -46,6 +51,7 @@ pub(crate) enum PanelMode {
 impl PanelMode {
     fn key(self) -> &'static str {
         match self {
+            PanelMode::Left => "left",
             PanelMode::Right => "right",
             PanelMode::Below => "below",
             PanelMode::Max => "max",
@@ -55,12 +61,92 @@ impl PanelMode {
 
     fn from_key(k: &str) -> Self {
         match k {
+            "left" => PanelMode::Left,
             "below" => PanelMode::Below,
             "max" => PanelMode::Max,
             "hidden" => PanelMode::Hidden,
             _ => PanelMode::Right,
         }
     }
+}
+
+/// Every movable card kind in the session workspace.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub(crate) enum CardKind {
+    Preview,
+    Browser,
+    Terminal,
+    Tools,
+}
+
+impl CardKind {
+    pub(crate) const ALL: [CardKind; 4] = [CardKind::Preview, CardKind::Browser, CardKind::Terminal, CardKind::Tools];
+
+    fn key(self) -> &'static str {
+        match self {
+            CardKind::Preview => "preview",
+            CardKind::Browser => "browser",
+            CardKind::Terminal => "terminal",
+            CardKind::Tools => "tools",
+        }
+    }
+
+    fn from_key(k: &str) -> Option<Self> {
+        match k {
+            "preview" => Some(CardKind::Preview),
+            "browser" => Some(CardKind::Browser),
+            "terminal" => Some(CardKind::Terminal),
+            "tools" => Some(CardKind::Tools),
+            _ => None,
+        }
+    }
+}
+
+fn default_card_order() -> Vec<CardKind> {
+    CardKind::ALL.to_vec()
+}
+
+fn encode_card_order(order: &[CardKind]) -> String {
+    order.iter().map(|k| k.key()).collect::<Vec<_>>().join(",")
+}
+
+fn decode_card_order(raw: &str) -> Vec<CardKind> {
+    let mut out = Vec::new();
+    for part in raw.split(',').map(str::trim) {
+        if let Some(k) = CardKind::from_key(part) {
+            if !out.contains(&k) {
+                out.push(k);
+            }
+        }
+    }
+    for k in CardKind::ALL {
+        if !out.contains(&k) {
+            out.push(k);
+        }
+    }
+    out
+}
+
+/// Pure helper: places `moving` before or after `target` inside `order` (or at the end if `target` is `None`).
+pub(crate) fn reorder_card_list(order: &mut Vec<CardKind>, moving: CardKind, target: Option<(CardKind, bool)>) {
+    if order.is_empty() {
+        *order = default_card_order();
+    }
+    if let Some((t, _)) = target {
+        if t == moving {
+            return;
+        }
+    }
+    order.retain(|&k| k != moving);
+    let idx = match target {
+        Some((t, after)) => order
+            .iter()
+            .position(|&k| k == t)
+            .map(|i| if after { i + 1 } else { i })
+            .unwrap_or(order.len()),
+        None => order.len(),
+    };
+    order.insert(idx.min(order.len()), moving);
 }
 
 /// The drawer's tabs.
@@ -71,12 +157,13 @@ pub(crate) enum Tool {
     Changes,
 }
 
-/// Which terminal card a terminal lives in.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+/// Which slot a card lives in.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub(crate) enum Slot {
-    /// The panel column.
+    /// The panel column (left or right of the chat, or below/maximized by mode).
+    #[default]
     Panel,
-    /// The card under the chat.
+    /// The row directly under the chat.
     Below,
 }
 
@@ -96,13 +183,24 @@ pub(crate) struct BrowserDrag {
     pub label: String,
 }
 
-/// What kind of tab is being dragged, so the drop zones can show.
+/// A whole card being dragged from its header bar.
+#[derive(Clone)]
+pub(crate) struct CardDrag {
+    pub sid: String,
+    pub kind: CardKind,
+    pub from: Option<Slot>,
+    pub label: String,
+    pub dot: Rgba,
+}
+
+/// What kind of tab or card is being dragged, so the drop zones can show.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub(crate) enum DragKind {
     #[default]
     None,
     Term,
     Browser,
+    Card(CardKind),
 }
 
 /// The pill under the cursor while a tab is dragged; `dot` is its kind's colour.
@@ -180,8 +278,16 @@ pub(crate) struct Dock {
     pub browser_below: HashSet<String>,
     /// session → the browser tab the card under the chat shows.
     pub browser_below_active: HashMap<String, String>,
-    /// Set when a tab starts dragging; cleared once no drag is on.
+    /// Set when a tab or card starts dragging; cleared once no drag is on.
     pub drag_kind: Rc<Cell<DragKind>>,
+    /// Card display order inside `Slot::Panel`.
+    pub panel_order: Vec<CardKind>,
+    /// Card display order inside `Slot::Below`.
+    pub below_order: Vec<CardKind>,
+    /// Which slot hosts the file/markdown preview card.
+    pub preview_slot: Slot,
+    /// `None` = classic right-edge slide-out drawer; `Some(slot)` = docked as a card in `slot`.
+    pub tools_slot: Option<Slot>,
 }
 
 impl Dock {
@@ -259,6 +365,25 @@ impl CodibyApp {
             if self.dock.mode != PanelMode::Hidden {
                 self.dock.last_visible_mode = self.dock.mode;
             }
+            self.dock.panel_order = self
+                .layout
+                .stored(K_PANEL_ORDER)
+                .map(|s| decode_card_order(&s))
+                .unwrap_or_else(default_card_order);
+            self.dock.below_order = self
+                .layout
+                .stored(K_BELOW_ORDER)
+                .map(|s| decode_card_order(&s))
+                .unwrap_or_else(default_card_order);
+            self.dock.preview_slot = match self.layout.stored(K_PREVIEW_SLOT).as_deref() {
+                Some("below") => Slot::Below,
+                _ => Slot::Panel,
+            };
+            self.dock.tools_slot = match self.layout.stored(K_TOOLS_SLOT).as_deref() {
+                Some("panel") => Some(Slot::Panel),
+                Some("below") => Some(Slot::Below),
+                _ => None,
+            };
             self.dock.recents = self
                 .layout
                 .stored(K_RECENTS)
@@ -323,20 +448,22 @@ impl CodibyApp {
 
     /// True when the panel column has at least one card to display for `sid`.
     pub(crate) fn has_panel_cards(&self, sid: &str) -> bool {
-        self.right.preview.is_some()
+        (self.right.preview.is_some() && self.dock.preview_slot == Slot::Panel)
             || self.has_panel_browser(sid)
             || (self.terminals.open.contains(sid) && !self.slot_terms(sid, Slot::Panel).is_empty())
+            || (self.dock.tools_slot == Some(Slot::Panel) && self.dock.tool.is_some())
     }
 
     /// Hides the panel from the arrangement menu using the same toggle semantics as `⌘J`:
     /// if only terminals are in the panel, toggles terminals closed without getting stuck in
-    /// `PanelMode::Hidden`; if a browser/mockup/preview is also in the panel, hides the panel
+    /// `PanelMode::Hidden`; if a browser/mockup/preview/tools is also in the panel, hides the panel
     /// while letting `⌘J` restore it cleanly.
     pub(crate) fn hide_panel_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dock.menu_open = false;
         let only_terminal = self.active.as_deref().is_some_and(|sid| {
-            self.right.preview.is_none()
+            !(self.right.preview.is_some() && self.dock.preview_slot == Slot::Panel)
                 && !self.has_panel_browser(sid)
+                && !(self.dock.tools_slot == Some(Slot::Panel) && self.dock.tool.is_some())
                 && self.terminals.open.contains(sid)
         });
         if only_terminal {
@@ -403,9 +530,15 @@ impl CodibyApp {
         match to {
             Slot::Below => {
                 self.dock.bottom_terms.insert(pid.to_owned());
+                // Moving the last terminal out of the panel closes the empty panel card.
+                if self.slot_terms(sid, Slot::Panel).is_empty() {
+                    self.terminals.open.remove(sid);
+                    self.terminals.active.remove(sid);
+                }
             }
             Slot::Panel => {
                 self.dock.bottom_terms.remove(pid);
+                self.terminals.open.insert(sid.to_owned());
                 self.reveal_panel(cx);
             }
         }
@@ -469,10 +602,269 @@ impl CodibyApp {
         self.activate_browser_tab(sid, name, to, cx);
     }
 
+    // ── Free card placement & ordering ─────────────────────────────────────
+
+    fn persist_card_layout(&mut self) {
+        self.layout.store(K_PANEL_ORDER, &encode_card_order(&self.dock.panel_order));
+        self.layout.store(K_BELOW_ORDER, &encode_card_order(&self.dock.below_order));
+        self.layout.store(K_PREVIEW_SLOT, match self.dock.preview_slot { Slot::Panel => "panel", Slot::Below => "below" });
+        self.layout.store(K_TOOLS_SLOT, match self.dock.tools_slot {
+            None => "drawer",
+            Some(Slot::Panel) => "panel",
+            Some(Slot::Below) => "below",
+        });
+    }
+
+    pub(crate) fn set_tools_slot(&mut self, slot: Option<Slot>, cx: &mut Context<Self>) {
+        self.dock.tools_slot = slot;
+        if slot.is_some() {
+            // Leaving the side-rail slide-out drawer collapses its animation cleanly.
+            self.dock.tool_anim = 0.;
+            self.dock.anim_start = None;
+            self.dock.shown_tool = None;
+            if self.dock.tool.is_none() {
+                self.dock.tool = Some(Tool::Explorer);
+            }
+            if slot == Some(Slot::Panel) {
+                self.reveal_panel(cx);
+            }
+        } else if let Some(t) = self.dock.tool {
+            self.dock.shown_tool = Some(t);
+            self.dock.animate_to(1.);
+        }
+        self.persist_card_layout();
+        cx.notify();
+    }
+
+    /// Moves a whole card (`Preview`, `Browser`, `Terminal`, or `Tools`) into `to_slot`
+    /// and orders it before/after `relative` (or at the end if `None`).
+    pub(crate) fn move_card(
+        &mut self,
+        sid: &str,
+        kind: CardKind,
+        from: Option<Slot>,
+        to_slot: Slot,
+        relative: Option<(CardKind, bool)>,
+        cx: &mut Context<Self>,
+    ) {
+        match kind {
+            CardKind::Preview => {
+                self.dock.preview_slot = to_slot;
+            }
+            CardKind::Tools => {
+                self.dock.tools_slot = Some(to_slot);
+                self.dock.tool_anim = 0.;
+                self.dock.anim_start = None;
+                self.dock.shown_tool = None;
+            }
+            CardKind::Terminal => {
+                if from != Some(to_slot) {
+                    let src = from.unwrap_or(match to_slot { Slot::Panel => Slot::Below, Slot::Below => Slot::Panel });
+                    let pids: Vec<String> = self.slot_terms(sid, src).into_iter().map(|t| t.proc_id).collect();
+                    for pid in &pids {
+                        match to_slot {
+                            Slot::Below => {
+                                self.dock.bottom_terms.insert(pid.clone());
+                            }
+                            Slot::Panel => {
+                                self.dock.bottom_terms.remove(pid);
+                            }
+                        }
+                    }
+                    match to_slot {
+                        Slot::Below => {
+                            if let Some(first) = pids.first() {
+                                self.dock.bottom_active.entry(sid.to_owned()).or_insert_with(|| first.clone());
+                            }
+                            if self.slot_terms(sid, Slot::Panel).is_empty() {
+                                self.terminals.open.remove(sid);
+                                self.terminals.active.remove(sid);
+                            }
+                        }
+                        Slot::Panel => {
+                            self.terminals.open.insert(sid.to_owned());
+                            if let Some(first) = pids.first() {
+                                self.show_terminal(sid, first, cx);
+                            }
+                        }
+                    }
+                }
+            }
+            CardKind::Browser => {
+                #[cfg(target_os = "macos")]
+                if from != Some(to_slot) {
+                    let src = from.unwrap_or(match to_slot { Slot::Panel => Slot::Below, Slot::Below => Slot::Panel });
+                    let names = self.browser_slot_names(sid, src);
+                    for name in &names {
+                        let key = browser_key(sid, name);
+                        match to_slot {
+                            Slot::Below => {
+                                self.dock.browser_below.insert(key);
+                            }
+                            Slot::Panel => {
+                                self.dock.browser_below.remove(&key);
+                            }
+                        }
+                    }
+                    if let Some(first) = names.first() {
+                        self.activate_browser_tab(sid, first, to_slot, cx);
+                    }
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = (sid, from);
+            }
+        }
+
+        let order = match to_slot {
+            Slot::Panel => &mut self.dock.panel_order,
+            Slot::Below => &mut self.dock.below_order,
+        };
+        reorder_card_list(order, kind, relative);
+        if to_slot == Slot::Panel {
+            self.reveal_panel(cx);
+        }
+        self.persist_card_layout();
+        cx.notify();
+    }
+
+    /// Reorders `kind` in `slot` relative to `target` (used when dropping a single tab
+    /// onto another card's before/after drop zone).
+    fn reorder_in_slot(&mut self, slot: Slot, kind: CardKind, target: CardKind, after: bool) {
+        let order = match slot {
+            Slot::Panel => &mut self.dock.panel_order,
+            Slot::Below => &mut self.dock.below_order,
+        };
+        reorder_card_list(order, kind, Some((target, after)));
+        self.persist_card_layout();
+    }
+
+    /// Renders a single card kind for `slot` if it currently has content in `slot`.
+    fn render_card_in_slot(
+        &mut self,
+        sid: &str,
+        kind: CardKind,
+        slot: Slot,
+        in_split: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        match kind {
+            CardKind::Preview => {
+                if self.dock.preview_slot != slot {
+                    return None;
+                }
+                let p = self.right.preview.as_ref()?;
+                Some(card(theme::card_bg()).size_full().child(self.render_preview(p, sid, Some(slot), cx)).into_any_element())
+            }
+            CardKind::Browser => {
+                #[cfg(target_os = "macos")]
+                {
+                    if in_split && slot == Slot::Below {
+                        return None;
+                    }
+                    self.render_browser_card(sid, slot, window, cx)
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = (sid, slot, in_split, window, cx);
+                    None
+                }
+            }
+            CardKind::Terminal => {
+                if in_split {
+                    return None;
+                }
+                self.render_term_card(sid, slot, window, cx)
+            }
+            CardKind::Tools => {
+                if self.dock.tools_slot != Some(slot) || self.dock.tool.is_none() {
+                    return None;
+                }
+                self.render_docked_tools_card(sid, slot, cx)
+            }
+        }
+    }
+
+    /// Wraps a rendered card with Before/After drop zones while any card or tab
+    /// is being dragged so every card can be freely repositioned anywhere.
+    fn wrap_dock_card(
+        &self,
+        sid: &str,
+        kind: CardKind,
+        slot: Slot,
+        horizontal: bool,
+        inner: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let dragging = self.drag_active(cx);
+        let show_zones = match dragging {
+            DragKind::None => false,
+            DragKind::Card(k) => k != kind,
+            DragKind::Term => kind != CardKind::Terminal,
+            DragKind::Browser => kind != CardKind::Browser,
+        };
+        if !show_zones {
+            return inner;
+        }
+        let make_half = |after: bool| {
+            let sid_c = sid.to_owned();
+            let sid_t = sid.to_owned();
+            let sid_b = sid.to_owned();
+            let hot = move |s: StyleRefinement| {
+                let s = s.bg(theme::alpha(theme::amber(), 0.14));
+                match (horizontal, after) {
+                    (false, false) => s.border_t_2().border_color(theme::amber()),
+                    (false, true) => s.border_b_2().border_color(theme::amber()),
+                    (true, false) => s.border_l_2().border_color(theme::amber()),
+                    (true, true) => s.border_r_2().border_color(theme::amber()),
+                }
+            };
+            let id = SharedString::from(format!("drop-card-{slot:?}-{kind:?}-{after}"));
+            div()
+                .id(id)
+                .flex_1()
+                .size_full()
+                .drag_over::<CardDrag>(move |s, _, _, _| hot(s))
+                .drag_over::<TermDrag>(move |s, _, _, _| hot(s))
+                .drag_over::<BrowserDrag>(move |s, _, _, _| hot(s))
+                .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
+                    cx.stop_propagation();
+                    if d.sid == sid_c {
+                        this.move_card(&d.sid, d.kind, d.from, slot, Some((kind, after)), cx);
+                    }
+                }))
+                .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
+                    cx.stop_propagation();
+                    if d.sid == sid_t {
+                        this.move_term(&d.sid, &d.pid, slot, None, cx);
+                        this.reorder_in_slot(slot, CardKind::Terminal, kind, after);
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
+                    cx.stop_propagation();
+                    if d.sid == sid_b {
+                        #[cfg(target_os = "macos")]
+                        this.move_browser_tab(&d.sid, &d.name, slot, None, cx);
+                        this.reorder_in_slot(slot, CardKind::Browser, kind, after);
+                        cx.notify();
+                    }
+                }))
+        };
+        let overlay = div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .map(|d| if horizontal { d.flex_row() } else { d.flex_col() })
+            .child(make_half(false))
+            .child(make_half(true));
+        div().relative().size_full().child(inner).child(overlay).into_any_element()
+    }
+
     // ── The session view ───────────────────────────────────────────────────
 
-    /// The session's cards: chat (+ terminal under it) and the panel column,
-    /// laid out by the panel mode.
+    /// The session's cards: chat (+ cards under it) and the panel column,
+    /// laid out by the panel mode and user-chosen card order.
     pub(crate) fn render_session_cards(
         &mut self,
         id: &str,
@@ -495,31 +887,24 @@ impl CodibyApp {
             None => self.render_chat(id, window, cx).into_any_element(),
         };
 
-        // The panel column's cards, top to bottom.
+        let panel_order = if self.dock.panel_order.is_empty() { default_card_order() } else { self.dock.panel_order.clone() };
+        let below_order = if self.dock.below_order.is_empty() { default_card_order() } else { self.dock.below_order.clone() };
+        let horizontal_panel = self.dock.mode == PanelMode::Below;
+
+        // The panel column's cards in user-defined order.
         let mut panel: Vec<AnyElement> = Vec::new();
-        if let Some(p) = &self.right.preview {
-            panel.push(card(theme::card_bg()).size_full().child(self.render_preview(p, cx)).into_any_element());
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(b) = self.render_browser_card(id, Slot::Panel, window, cx) {
-            panel.push(b);
-        }
-        if !in_split {
-            if let Some(t) = self.render_term_card(id, Slot::Panel, window, cx) {
-                panel.push(t);
+        for kind in panel_order {
+            if let Some(el) = self.render_card_in_slot(id, kind, Slot::Panel, in_split, window, cx) {
+                panel.push(self.wrap_dock_card(id, kind, Slot::Panel, horizontal_panel, el, cx));
             }
         }
-        // Cards under the chat (a browser and / or a terminal), side by side.
+        // Cards under the chat, side by side in user-defined order.
         let mut below_cards: Vec<AnyElement> = Vec::new();
-        #[cfg(target_os = "macos")]
-        let below_browser = if in_split { None } else { self.render_browser_card(id, Slot::Below, window, cx) };
-        #[cfg(not(target_os = "macos"))]
-        let below_browser: Option<AnyElement> = None;
-        let has_below_browser = below_browser.is_some();
-        below_cards.extend(below_browser);
-        let below_term = if in_split { None } else { self.render_term_card(id, Slot::Below, window, cx) };
-        let has_below_term = below_term.is_some();
-        below_cards.extend(below_term);
+        for kind in below_order {
+            if let Some(el) = self.render_card_in_slot(id, kind, Slot::Below, in_split, window, cx) {
+                below_cards.push(self.wrap_dock_card(id, kind, Slot::Below, true, el, cx));
+            }
+        }
         let below = (!below_cards.is_empty()).then(|| {
             let n = below_cards.len();
             let mut row = div().size_full().flex();
@@ -532,11 +917,6 @@ impl CodibyApp {
             row.into_any_element()
         });
         let dragging = self.drag_active(cx);
-        let below_free = match dragging {
-            DragKind::Term => !has_below_term,
-            DragKind::Browser => !has_below_browser,
-            DragKind::None => false,
-        };
         let mode = if panel.is_empty() { PanelMode::Hidden } else { self.dock.mode };
 
         let chat_card = card(theme::chat_card_bg())
@@ -545,9 +925,9 @@ impl CodibyApp {
             .child(header)
             .children(banner)
             .child(div().flex_1().min_h_0().w_full().child(chat))
-            .when(dragging != DragKind::None, |d| d.children(self.chat_drop_zones(id, dragging, below_free, mode, cx)));
+            .when(dragging != DragKind::None, |d| d.children(self.chat_drop_zones(id, dragging, mode, cx)));
 
-        // The chat column: the chat card, and the terminal card under it.
+        // The chat column: the chat card, and any cards docked under it.
         let chat_col = |below: Option<AnyElement>, this: &Self, cx: &mut Context<Self>| {
             div()
                 .relative()
@@ -567,6 +947,12 @@ impl CodibyApp {
         let row = div().relative().size_full().flex().child(self.measure(Handle::DockArea));
         match mode {
             PanelMode::Hidden => row.child(chat_col(below, self, cx)),
+            PanelMode::Left => {
+                let col = self.panel_column(panel, cx);
+                row.child(div().w(px(self.layout.dock_w)).flex_none().h_full().child(col))
+                    .child(self.gap_handle(Handle::DockGap, cx))
+                    .child(chat_col(below, self, cx))
+            }
             PanelMode::Right => {
                 let col = self.panel_column(panel, cx);
                 row.child(chat_col(below, self, cx))
@@ -655,9 +1041,9 @@ impl CodibyApp {
             .child(hit)
     }
 
-    /// While a tab is dragged: the chat's lower half drops it into a card
-    /// under the chat; its right edge drops it back into the panel.
-    fn chat_drop_zones(&self, sid: &str, kind: DragKind, below_free: bool, mode: PanelMode, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    /// While any card or tab is dragged: Left edge docks the panel on the left,
+    /// Right edge docks on the right, and Bottom half docks under the chat.
+    fn chat_drop_zones(&self, sid: &str, kind: DragKind, mode: PanelMode, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let zone = |id: &'static str, label: &'static str, glyph: IconName| {
             let hot = |s: StyleRefinement| s.bg(theme::alpha(theme::amber(), 0.14)).border_color(theme::amber());
             div()
@@ -677,19 +1063,32 @@ impl CodibyApp {
                 .text_color(theme::amber_hi())
                 .child(icon(glyph, 14., theme::amber()))
                 .child(label)
+                .drag_over::<CardDrag>(move |s, _, _, _| hot(s))
                 .drag_over::<TermDrag>(move |s, _, _, _| hot(s))
                 .drag_over::<BrowserDrag>(move |s, _, _, _| hot(s))
         };
+        let label = match kind {
+            DragKind::Browser | DragKind::Card(CardKind::Browser) => "Drop browser below chat",
+            DragKind::Term | DragKind::Card(CardKind::Terminal) => "Drop terminal below chat",
+            DragKind::Card(CardKind::Preview) => "Drop preview below chat",
+            DragKind::Card(CardKind::Tools) => "Drop panel below chat",
+            DragKind::None => "Drop below chat",
+        };
         let mut out = Vec::new();
-        if below_free {
-            let label = if kind == DragKind::Browser { "Split: browser below the chat" } else { "Split: terminal below the chat" };
-            let (sid_t, sid_b) = (sid.to_owned(), sid.to_owned());
+        // Bottom half: drop into Slot::Below.
+        {
+            let (sid_c, sid_t, sid_b) = (sid.to_owned(), sid.to_owned(), sid.to_owned());
             out.push(
                 zone("drop-below-chat", label, IconName::PanelBottom)
-                    .left(px(8.))
-                    .right(px(if mode == PanelMode::Hidden { 72. } else { 8. }))
+                    .left(px(72.))
+                    .right(px(72.))
                     .bottom(px(8.))
-                    .h(relative(0.45))
+                    .h(relative(0.42))
+                    .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
+                        if d.sid == sid_c {
+                            this.move_card(&d.sid, d.kind, d.from, Slot::Below, None, cx);
+                        }
+                    }))
                     .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
                         if d.sid == sid_t {
                             this.move_term(&d.sid, &d.pid, Slot::Below, None, cx);
@@ -705,27 +1104,67 @@ impl CodibyApp {
                     .into_any_element(),
             );
         }
-        if mode == PanelMode::Hidden {
-            let (sid_t, sid_b) = (sid.to_owned(), sid.to_owned());
+        // Left edge: dock panel on the left of the chat.
+        if mode != PanelMode::Left {
+            let (sid_c, sid_t, sid_b) = (sid.to_owned(), sid.to_owned(), sid.to_owned());
             out.push(
-                zone("drop-chat-right", "Panel", IconName::PanelRight)
+                zone("drop-chat-left", "Left", IconName::PanelLeft)
                     .flex_col()
                     .top(px(CARD_BAR_H + 8.))
                     .bottom(px(8.))
-                    .right(px(8.))
+                    .left(px(8.))
                     .w(px(56.))
+                    .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
+                        if d.sid == sid_c {
+                            this.move_card(&d.sid, d.kind, d.from, Slot::Panel, None, cx);
+                            this.set_panel_mode(PanelMode::Left, cx);
+                        }
+                    }))
                     .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
                         if d.sid == sid_t {
                             this.terminals.open.insert(d.sid.clone());
                             this.move_term(&d.sid, &d.pid, Slot::Panel, None, cx);
-                            this.reveal_panel(cx);
+                            this.set_panel_mode(PanelMode::Left, cx);
                         }
                     }))
                     .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
                         if d.sid == sid_b {
                             #[cfg(target_os = "macos")]
                             this.move_browser_tab(&d.sid, &d.name, Slot::Panel, None, cx);
-                            this.reveal_panel(cx);
+                            this.set_panel_mode(PanelMode::Left, cx);
+                        }
+                    }))
+                    .into_any_element(),
+            );
+        }
+        // Right edge: dock panel on the right of the chat.
+        if mode != PanelMode::Right {
+            let (sid_c, sid_t, sid_b) = (sid.to_owned(), sid.to_owned(), sid.to_owned());
+            out.push(
+                zone("drop-chat-right", "Right", IconName::PanelRight)
+                    .flex_col()
+                    .top(px(CARD_BAR_H + 8.))
+                    .bottom(px(8.))
+                    .right(px(8.))
+                    .w(px(56.))
+                    .on_drop(cx.listener(move |this, d: &CardDrag, _, cx| {
+                        if d.sid == sid_c {
+                            this.move_card(&d.sid, d.kind, d.from, Slot::Panel, None, cx);
+                            this.set_panel_mode(PanelMode::Right, cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
+                        if d.sid == sid_t {
+                            this.terminals.open.insert(d.sid.clone());
+                            this.move_term(&d.sid, &d.pid, Slot::Panel, None, cx);
+                            this.set_panel_mode(PanelMode::Right, cx);
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
+                        if d.sid == sid_b {
+                            #[cfg(target_os = "macos")]
+                            this.move_browser_tab(&d.sid, &d.name, Slot::Panel, None, cx);
+                            this.set_panel_mode(PanelMode::Right, cx);
                         }
                     }))
                     .into_any_element(),
@@ -823,6 +1262,7 @@ impl CodibyApp {
                     this.dock.menu_open = false;
                     cx.notify();
                 }))
+                .child(item("dock-mode-left", IconName::PanelLeft, "Left", PanelMode::Left, m == PanelMode::Left))
                 .child(item("dock-mode-right", IconName::PanelRight, "Right", PanelMode::Right, m == PanelMode::Right))
                 .child(item("dock-mode-below", IconName::PanelBottom, "Below", PanelMode::Below, m == PanelMode::Below))
                 .child(item("dock-mode-max", IconName::Maximize2, "Maximize", PanelMode::Max, m == PanelMode::Max))
@@ -856,28 +1296,35 @@ impl CodibyApp {
             }
         }
         self.right.collapsed = false;
-        if self.dock.tool.is_none() {
-            self.dock.animate_to(1.);
+        if self.dock.tools_slot.is_none() {
+            if self.dock.tool.is_none() {
+                self.dock.animate_to(1.);
+            }
+            self.dock.shown_tool = Some(tool);
+        } else if self.dock.tools_slot == Some(Slot::Panel) {
+            self.reveal_panel(cx);
         }
         self.dock.tool = Some(tool);
-        self.dock.shown_tool = Some(tool);
         cx.notify();
     }
 
     pub(crate) fn close_tool(&mut self, cx: &mut Context<Self>) {
         if self.dock.tool.take().is_some() {
-            self.dock.animate_to(0.);
+            if self.dock.tools_slot.is_none() {
+                self.dock.animate_to(0.);
+            }
             cx.notify();
         }
     }
 
     /// The side rail at the window's right edge; opening a drawer tab widens
-    /// it into the drawer card, which slides in from the right.
+    /// it into the drawer card, which slides in from the right. Dropping a docked
+    /// Tools card here returns it to the slide-out drawer.
     pub(crate) fn render_side_rail(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.side_rail_visible() {
             return None;
         }
-        let p = self.dock.tool_anim;
+        let p = if self.dock.tools_slot.is_some() { 0. } else { self.dock.tool_anim };
         let open_w = DRAWER_W + CARD_GAP + CARD_EDGE;
         let w = RAIL_W + (open_w - RAIL_W) * p;
         Some(
@@ -888,6 +1335,18 @@ impl CodibyApp {
                 .h_full()
                 .w(px(w))
                 .overflow_hidden()
+                .drag_over::<CardDrag>(|s, d, _, _| {
+                    if d.kind == CardKind::Tools {
+                        s.bg(theme::alpha(theme::amber(), 0.12))
+                    } else {
+                        s
+                    }
+                })
+                .on_drop(cx.listener(|this, d: &CardDrag, _, cx| {
+                    if d.kind == CardKind::Tools {
+                        this.set_tools_slot(None, cx);
+                    }
+                }))
                 .when(p < 1., |d| d.child(self.rail_icons(1. - p, cx)))
                 .when(p > 0., |d| d.children(self.render_tool_drawer(cx)))
                 .into_any_element(),
@@ -992,38 +1451,94 @@ impl CodibyApp {
             })))
     }
 
-    fn render_tool_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_tools_card_inner(&self, sid: &str, slot: Option<Slot>, cx: &mut Context<Self>) -> Option<(Stateful<Div>, AnyElement)> {
         let tool = self.dock.tool.or(self.dock.shown_tool)?;
-        let tab = |id: &'static str, glyph: IconName, label: &'static str, t: Tool| {
+        let prefix = match slot {
+            None => "drawer",
+            Some(Slot::Panel) => "dpanel",
+            Some(Slot::Below) => "dbelow",
+        };
+        let tab = |suffix: &'static str, glyph: IconName, label: &'static str, t: Tool| {
             let active = tool == t;
-            ui::pill_tab(id, active)
+            ui::pill_tab(SharedString::from(format!("{prefix}-{suffix}")), active)
                 .when(!active, |d| d.px(px(7.)))
                 .child(icon(glyph, 14., if active { theme::amber() } else { theme::ink_muted() }))
                 .when(active, |d| d.child(div().font_weight(FontWeight::MEDIUM).child(label)))
                 .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                 .on_click(cx.listener(move |this, _, window, cx| this.open_tool(t, window, cx)))
         };
+        let tool_label = match tool {
+            Tool::Explorer => "Explorer",
+            Tool::Search => "Search",
+            Tool::Changes => "Changes",
+        };
+        let drag = CardDrag {
+            sid: sid.to_owned(),
+            kind: CardKind::Tools,
+            from: slot,
+            label: tool_label.to_owned(),
+            dot: theme::amber(),
+        };
+        let flag = self.dock.drag_kind.clone();
         let bar = div()
+            .id(SharedString::from(format!("{prefix}-tools-bar")))
             .h(px(CARD_BAR_H))
             .flex_none()
             .px(px(9.))
             .flex()
             .items_center()
             .gap(px(3.))
-            .child(tab("drawer-explorer", IconName::FolderTree, "Explorer", Tool::Explorer))
-            .child(tab("drawer-search", IconName::Search, "Search", Tool::Search))
-            .child(tab("drawer-changes", IconName::GitBranch, "Changes", Tool::Changes))
+            .cursor_grab()
+            .on_drag(drag, move |d, _, _, cx| {
+                flag.set(DragKind::Card(CardKind::Tools));
+                let (label, dot) = (d.label.clone(), d.dot);
+                cx.new(move |_| DragGhost { label, dot })
+            })
+            .child(tab("explorer", IconName::FolderTree, "Explorer", Tool::Explorer))
+            .child(tab("search", IconName::Search, "Search", Tool::Search))
+            .child(tab("changes", IconName::GitBranch, "Changes", Tool::Changes))
             .child(div().flex_1())
+            .when(slot.is_some(), |d| {
+                d.child(
+                    ui::bar_icon_button(SharedString::from(format!("{prefix}-undock")), IconName::PanelRight, true)
+                        .tooltip(|window, cx| Tooltip::new("Move to side rail").build(window, cx))
+                        .on_click(cx.listener(|this, _, _, cx| this.set_tools_slot(None, cx))),
+                )
+            })
             .child(
-                ui::bar_icon_button("drawer-collapse", IconName::ChevronsRight, true)
-                    .tooltip(|window, cx| Tooltip::new("Collapse").build(window, cx))
-                    .on_click(cx.listener(|this, _, _, cx| this.close_tool(cx))),
-            );
+                ui::bar_icon_button(
+                    SharedString::from(format!("{prefix}-collapse")),
+                    if slot.is_some() { IconName::X } else { IconName::ChevronsRight },
+                    true,
+                )
+                .tooltip(move |window, cx| Tooltip::new(if slot.is_some() { "Close panel" } else { "Collapse" }).build(window, cx))
+                .on_click(cx.listener(|this, _, _, cx| this.close_tool(cx))),
+            )
+            .when(slot == Some(Slot::Panel), |d| d.child(div().w(px(30.)).flex_none()));
         let body = match tool {
             Tool::Search => self.render_search_card(cx).into_any_element(),
             Tool::Explorer => self.render_files_card(cx).into_any_element(),
             Tool::Changes => self.render_changes_card(cx).into_any_element(),
         };
+        Some((bar, body))
+    }
+
+    fn render_docked_tools_card(&self, sid: &str, slot: Slot, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (bar, body) = self.render_tools_card_inner(sid, Some(slot), cx)?;
+        Some(
+            card(theme::card_bg())
+                .id(SharedString::from(format!("docked-tools-{slot:?}")))
+                .size_full()
+                .child(bar)
+                .child(div().h(px(1.)).flex_none().bg(theme::card_line()))
+                .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+                .into_any_element(),
+        )
+    }
+
+    fn render_tool_drawer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let sid = self.active.as_deref().unwrap_or_default();
+        let (bar, body) = self.render_tools_card_inner(sid, None, cx)?;
         Some(
             card(theme::card_bg())
                 .id("tool-drawer")
@@ -1326,7 +1841,7 @@ impl CodibyApp {
 
 #[cfg(test)]
 mod tests {
-    use super::{Choice, PanelMode, choices, looks_like_url};
+    use super::{CardKind, Choice, PanelMode, choices, decode_card_order, encode_card_order, looks_like_url, reorder_card_list};
 
     #[test]
     fn urls_and_commands_are_told_apart() {
@@ -1347,8 +1862,25 @@ mod tests {
 
     #[test]
     fn mode_keys_round_trip() {
-        for m in [PanelMode::Right, PanelMode::Below, PanelMode::Max, PanelMode::Hidden] {
+        for m in [PanelMode::Left, PanelMode::Right, PanelMode::Below, PanelMode::Max, PanelMode::Hidden] {
             assert_eq!(PanelMode::from_key(m.key()), m);
         }
+    }
+
+    #[test]
+    fn card_order_round_trips_and_reorders_freely() {
+        let mut order = decode_card_order("");
+        assert_eq!(order, vec![CardKind::Preview, CardKind::Browser, CardKind::Terminal, CardKind::Tools]);
+
+        // Move Terminal before Preview.
+        reorder_card_list(&mut order, CardKind::Terminal, Some((CardKind::Preview, false)));
+        assert_eq!(order, vec![CardKind::Terminal, CardKind::Preview, CardKind::Browser, CardKind::Tools]);
+
+        // Move Preview after Browser.
+        reorder_card_list(&mut order, CardKind::Preview, Some((CardKind::Browser, true)));
+        assert_eq!(order, vec![CardKind::Terminal, CardKind::Browser, CardKind::Preview, CardKind::Tools]);
+
+        let encoded = encode_card_order(&order);
+        assert_eq!(decode_card_order(&encoded), order);
     }
 }

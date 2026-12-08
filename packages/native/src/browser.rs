@@ -481,7 +481,7 @@ impl CodibyApp {
     /// navigation row with the URL in a pill, and the page inset in its own
     /// rounded frame. `None` while the session has no docked browser.
     pub(crate) fn render_browser_card(&mut self, session_id: &str, slot: crate::dock::Slot, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        use crate::dock::{BrowserDrag, DragGhost, DragKind, Slot};
+        use crate::dock::{BrowserDrag, CardDrag, CardKind, DragGhost, DragKind, Slot};
         if !self.session_has_docked_browser(session_id) {
             return None;
         }
@@ -555,11 +555,20 @@ impl CodibyApp {
                     ),
             );
         }
-        // Dropping a tab on the bar's empty part moves it to the end of this card.
+        // Dropping a tab on the bar's empty part moves it to the end of this card;
+        // dragging the bar itself relocates the entire Browser/Mockup card freely.
         let sid_drop = session_id.to_owned();
         let sid_pop_bar = session_id.to_owned();
         let sid_reload = session_id.to_owned();
         let name_reload = active_name.clone();
+        let card_drag = CardDrag {
+            sid: session_id.to_owned(),
+            kind: CardKind::Browser,
+            from: Some(slot),
+            label: if is_mockup { "Mockup".to_owned() } else { "Browser".to_owned() },
+            dot: if is_mockup { theme::card_violet() } else { theme::card_blue() },
+        };
+        let bar_flag = self.dock.drag_kind.clone();
         let bar = div()
             .id(SharedString::from(format!("bcard-bar-{slot:?}")))
             .h(px(crate::ui::CARD_BAR_H))
@@ -568,6 +577,12 @@ impl CodibyApp {
             .flex()
             .items_center()
             .gap(px(4.))
+            .cursor_grab()
+            .on_drag(card_drag, move |d, _, _, cx| {
+                bar_flag.set(DragKind::Card(CardKind::Browser));
+                let (label, dot) = (d.label.clone(), d.dot);
+                cx.new(move |_| DragGhost { label, dot })
+            })
             .drag_over::<BrowserDrag>(|s, _, _, _| s.bg(theme::alpha(theme::amber(), 0.06)))
             .on_drop(cx.listener(move |this, d: &BrowserDrag, _, cx| {
                 if d.sid == sid_drop {

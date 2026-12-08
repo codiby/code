@@ -465,7 +465,10 @@ impl CodibyApp {
             }
             Handle::FilesCard => self.layout.files_h = Some(card_height(start, dy, vh, 0.85)),
             Handle::ChangesCard => self.layout.changes_h = card_height(start, dy, vh, 0.8),
-            Handle::DockGap => self.layout.dock_w = dock_width(start, dx, span),
+            Handle::DockGap => {
+                let signed = if self.dock.mode == crate::dock::PanelMode::Left { -dx } else { dx };
+                self.layout.dock_w = dock_width(start, signed, span);
+            }
             Handle::DockBottom => self.layout.dock_bottom_h = stacked_height(start, -dy, span),
             Handle::DockBrowser => self.layout.dock_browser_h = Some(stacked_height(start, dy, span)),
             Handle::DockRow => self.layout.dock_row_h = stacked_height(start, -dy, span),

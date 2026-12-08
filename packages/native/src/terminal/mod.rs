@@ -187,16 +187,20 @@ impl CodibyApp {
                 }
                 self.terminals.live.remove(&pid);
                 self.terminals.names.remove(&pid);
+                self.dock.bottom_terms.remove(&pid);
+                if self.dock.bottom_active.get(&sid) == Some(&pid) {
+                    self.dock.bottom_active.remove(&sid);
+                }
                 if let Some(list) = self.terminals.lists.get_mut(&sid) {
                     list.retain(|t| t.proc_id != pid);
                 }
-                if self.terminals.active.get(&sid) == Some(&pid) {
-                    match self.terminals.lists.get(&sid).and_then(|l| l.last()).map(|t| t.proc_id.clone()) {
-                        Some(next) => self.show_terminal(&sid, &next, cx),
-                        None => {
-                            self.terminals.active.remove(&sid);
-                            self.terminals.open.remove(&sid);
-                        }
+                let panel_remaining = self.slot_terms(&sid, crate::dock::Slot::Panel);
+                if panel_remaining.is_empty() {
+                    self.terminals.active.remove(&sid);
+                    self.terminals.open.remove(&sid);
+                } else if self.terminals.active.get(&sid) == Some(&pid) {
+                    if let Some(next) = panel_remaining.last().map(|t| t.proc_id.clone()) {
+                        self.show_terminal(&sid, &next, cx);
                     }
                 }
             }
@@ -353,17 +357,37 @@ impl CodibyApp {
         .detach();
     }
 
-    /// Close === kill (`deleteTerminal`); the tab goes on `terminal_removed`.
+    /// Close === kill (`deleteTerminal`); the tab goes on `terminal_removed`,
+    /// and if the bridge already dropped the process (e.g. 404) we clean up locally
+    /// so the empty terminal card never gets stuck open.
     pub(crate) fn kill_terminal(&mut self, session_id: &str, proc_id: &str, cx: &mut Context<Self>) {
         let path = format!("/sessions/{session_id}/terminals/{proc_id}");
         let port = self.port_for(session_id);
-        cx.background_executor()
-            .spawn(async move {
-                if let Err(e) = api::send_json(port, "DELETE", &path, &Value::Null) {
-                    eprintln!("codiby: kill terminal: {e}");
-                }
-            })
-            .detach();
+        let sid = session_id.to_owned();
+        let pid = proc_id.to_owned();
+        cx.spawn(async move |this, cx| {
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "DELETE", &path, &Value::Null) }).await;
+            if let Err(e) = res {
+                eprintln!("codiby: kill terminal: {e}");
+                let _ = this.update(cx, |this, cx| {
+                    this.terminals.live.remove(&pid);
+                    this.terminals.names.remove(&pid);
+                    this.dock.bottom_terms.remove(&pid);
+                    if this.dock.bottom_active.get(&sid) == Some(&pid) {
+                        this.dock.bottom_active.remove(&sid);
+                    }
+                    if let Some(list) = this.terminals.lists.get_mut(&sid) {
+                        list.retain(|t| t.proc_id != pid);
+                    }
+                    if this.slot_terms(&sid, crate::dock::Slot::Panel).is_empty() {
+                        this.terminals.active.remove(&sid);
+                        this.terminals.open.remove(&sid);
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
     }
 
     /// Focuses the active session's terminal (now, or once its view exists).

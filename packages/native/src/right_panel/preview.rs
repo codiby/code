@@ -4,6 +4,7 @@
 
 use gpui_kit::component::input::{Editor, EditorState};
 use gpui_kit::component::text::TextView;
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::CodibyApp;
@@ -78,8 +79,9 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// The editor pane: a 32px tab strip (`EditorTabs`) over the editor.
-    pub(crate) fn render_preview(&self, p: &Preview, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The editor pane: a draggable tab strip over the file/markdown preview.
+    pub(crate) fn render_preview(&self, p: &Preview, sid: &str, slot: Option<crate::dock::Slot>, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::dock::{CardDrag, CardKind, DragGhost, DragKind, Slot};
         let name = p.path.rsplit('/').next().unwrap_or(&p.path).to_owned();
         let tab = div()
             .relative()
@@ -90,8 +92,8 @@ impl CodibyApp {
             .gap(px(6.))
             .text_size(px(12.))
             .text_color(theme::zinc_100())
-            .child(div().size(px(7.)).rounded_full().bg(theme::zinc_400()))
-            .child(div().max_w(px(160.)).truncate().italic().child(name))
+            .child(div().size(px(7.)).rounded_full().bg(theme::amber()))
+            .child(div().max_w(px(180.)).truncate().italic().child(name.clone()))
             .child(
                 div()
                     .id("preview-close")
@@ -155,22 +157,39 @@ impl CodibyApp {
                 .child("Loading…")
                 .into_any_element(),
         };
+        let header_bar = div()
+            .id(SharedString::from(format!("preview-bar-{slot:?}")))
+            .h(px(crate::ui::CARD_BAR_H))
+            .flex_none()
+            .px(px(6.))
+            .flex()
+            .items_center()
+            .border_b_1()
+            .border_color(theme::border())
+            .when_some(slot, |d, s| {
+                let drag = CardDrag {
+                    sid: sid.to_owned(),
+                    kind: CardKind::Preview,
+                    from: Some(s),
+                    label: name.clone(),
+                    dot: theme::amber(),
+                };
+                let flag = self.dock.drag_kind.clone();
+                d.cursor_grab().on_drag(drag, move |dr, _, _, cx| {
+                    flag.set(DragKind::Card(CardKind::Preview));
+                    let (label, dot) = (dr.label.clone(), dr.dot);
+                    cx.new(move |_| DragGhost { label, dot })
+                })
+            })
+            .child(tab)
+            .child(div().flex_1())
+            .when(slot == Some(Slot::Panel), |d| d.child(div().w(px(30.)).flex_none()));
         div()
             .size_full()
             .flex()
             .flex_col()
             .bg(theme::surface())
-            .child(
-                div()
-                    .h(px(32.))
-                    .flex_none()
-                    .px(px(4.))
-                    .flex()
-                    .items_stretch()
-                    .border_b_1()
-                    .border_color(theme::border())
-                    .child(tab),
-            )
+            .child(header_bar)
             .child(div().flex_1().min_h_0().child(body))
     }
 }

@@ -13,7 +13,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use super::{TermInfo, terminal_theme};
-use crate::dock::{DragGhost, DragKind, Slot, TermDrag};
+use crate::dock::{CardDrag, CardKind, DragGhost, DragKind, Slot, TermDrag};
 use crate::api::ChatMessage;
 use crate::app::CodibyApp;
 use crate::theme;
@@ -451,6 +451,7 @@ impl CodibyApp {
         let shells = self.slot_terms(sid, slot);
         match slot {
             Slot::Panel if !self.terminals.open.contains(sid) => return None,
+            Slot::Panel if shells.is_empty() && !self.slot_terms(sid, Slot::Below).is_empty() => return None,
             Slot::Below if shells.is_empty() => return None,
             _ => {}
         }
@@ -487,8 +488,28 @@ impl CodibyApp {
                     this.focus_terminal(window, cx);
                 })),
         );
-        // Dropping a tab on the bar's empty part moves it to the end of this card.
+        // Dropping a tab on the bar's empty part moves it to the end of this card;
+        // dragging the bar itself relocates the entire Terminals card freely.
         let sid_drop = sid.to_owned();
+        let sid_close = sid.to_owned();
+        let card_drag = CardDrag {
+            sid: sid.to_owned(),
+            kind: CardKind::Terminal,
+            from: Some(slot),
+            label: "Terminals".to_owned(),
+            dot: theme::card_green(),
+        };
+        let flag = self.dock.drag_kind.clone();
+        let close_card = (slot == Slot::Panel).then(|| {
+            crate::ui::bar_icon_button("term-card-close", IconName::X, true)
+                .tooltip(|window, cx| Tooltip::new("Close terminal panel").build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.terminals.open.remove(&sid_close);
+                    this.terminals.active.remove(&sid_close);
+                    cx.notify();
+                }))
+        });
         let bar = div()
             .id(SharedString::from(format!("term-bar-{slot:?}")))
             .h(px(crate::ui::CARD_BAR_H))
@@ -496,7 +517,13 @@ impl CodibyApp {
             .px(px(9.))
             .flex()
             .items_center()
-            .gap(px(6.))
+            .gap(px(4.))
+            .cursor_grab()
+            .on_drag(card_drag, move |d, _, _, cx| {
+                flag.set(DragKind::Card(CardKind::Terminal));
+                let (label, dot) = (d.label.clone(), d.dot);
+                cx.new(move |_| DragGhost { label, dot })
+            })
             .drag_over::<TermDrag>(|s, _, _, _| s.bg(theme::alpha(theme::amber(), 0.06)))
             .on_drop(cx.listener(move |this, d: &TermDrag, _, cx| {
                 if d.sid == sid_drop {
@@ -504,6 +531,7 @@ impl CodibyApp {
                 }
             }))
             .child(strip)
+            .children(close_card)
             .when(slot == Slot::Panel, |d| d.child(div().w(px(30.)).flex_none()));
 
         let grid = self.terminals.grid.clone();
