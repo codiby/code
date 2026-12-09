@@ -27,6 +27,7 @@ server.log
 # Electron
 electron-dist/
 electron-out/
+native-out/
 packages/desktop/resources/
 
 # Playwright

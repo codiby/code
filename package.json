@@ -1,7 +1,7 @@
 {
   "name": "codiby-code",
   "type": "module",
-  "version": "0.31.220",
+  "version": "0.31.221",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "main": "electron-dist/main.js",
@@ -40,6 +40,7 @@
     "electron:build:win": "bun run build-server && bun run electron:bundle-resources && bun run electron:build:main && electron-builder --win nsis",
     "electron:replace": "nohup bash scripts/electron-replace-app.sh </dev/null >/tmp/codiby-electron-replace-bootstrap.log 2>&1 & disown",
     "electron:build:replace": "bash scripts/electron-build-and-replace.sh",
+    "native:build:mac": "bash scripts/native-build-mac.sh",
     "electron:replace:dist": "bash scripts/electron-replace-dist.sh"
   },
   "devDependencies": {

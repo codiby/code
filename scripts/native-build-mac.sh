@@ -1,6 +1,12 @@
 #!/bin/bash
 # Builds the native macOS Codiby Code.app bundle and .dmg with embedded Bun
 # bridge sidecar, hardened runtime code signing, and optional notarization.
+#
+#   bun run native:build:mac            # frontend + sidecar + Rust + .app + .dmg
+#   SKIP_RESOURCES=1 bun run native:build:mac   # reuse the last sidecar build
+#   SKIP_DMG=1 bun run native:build:mac         # .app only (faster local loop)
+#
+# Output: native-out/mac-<arch>/Codiby Code.app and native-out/*.dmg.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,6 +25,9 @@ OUT_DIR="$REPO_ROOT/native-out/mac-$ARCH_TAG"
 APP_DIR="$OUT_DIR/Codiby Code.app"
 DMG_PATH="$REPO_ROOT/native-out/Codiby-Code-${VERSION}-${ARCH_TAG}.dmg"
 ENTITLEMENTS="$REPO_ROOT/packages/native/build/entitlements.mac.plist"
+# Where `electron-bundle-resources.sh` leaves bun, server.js, rg, swagger-ui-dist
+# and codex-runtime — the same files the Electron build ships.
+SIDECAR_DIR="$REPO_ROOT/packages/desktop/resources"
 
 echo "[native-build] version=$VERSION arch=$ARCH_TAG"
 
@@ -45,9 +54,24 @@ if [ -f "$REPO_ROOT/packages/desktop/build/icon.icns" ]; then
   cp "$REPO_ROOT/packages/desktop/build/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 fi
 
-# Copy bundled sidecar resources (bun, server.js, rg, dist, swagger-ui-dist, codex-runtime)
-if [ -d "$REPO_ROOT/electron-resources" ]; then
-  cp -R "$REPO_ROOT/electron-resources/"* "$APP_DIR/Contents/Resources/"
+# Copy the bridge sidecar (shell.rs looks for bun + server.js in Resources/)
+# and the web frontend it serves. Without them the app silently falls back to
+# whatever bridge already runs on :3111, so a missing file is fatal here.
+for required in bun server.js; do
+  if [ ! -f "$SIDECAR_DIR/$required" ]; then
+    echo "[native-build] missing $SIDECAR_DIR/$required — run without SKIP_RESOURCES=1" >&2
+    exit 1
+  fi
+done
+for item in bun server.js rg swagger-ui-dist codex-runtime; do
+  if [ -e "$SIDECAR_DIR/$item" ]; then
+    cp -R "$SIDECAR_DIR/$item" "$APP_DIR/Contents/Resources/$item"
+  fi
+done
+chmod +x "$APP_DIR/Contents/Resources/bun"
+[ -f "$APP_DIR/Contents/Resources/rg" ] && chmod +x "$APP_DIR/Contents/Resources/rg"
+if [ -d "$REPO_ROOT/dist" ]; then
+  cp -R "$REPO_ROOT/dist" "$APP_DIR/Contents/Resources/dist"
 fi
 for helper in codiby native-install-update.sh; do
   if [ -f "$REPO_ROOT/scripts/$helper" ]; then
@@ -60,6 +84,11 @@ done
 SIGN_ID="${CODESIGN_IDENTITY:--}"
 echo "[native-build] signing with identity: $SIGN_ID"
 codesign --deep --force --options runtime --entitlements "$ENTITLEMENTS" --sign "$SIGN_ID" "$APP_DIR"
+
+if [ "${SKIP_DMG:-0}" = "1" ]; then
+  echo "[native-build] done (SKIP_DMG=1): $APP_DIR"
+  exit 0
+fi
 
 # 5. Create compressed DMG
 echo "[native-build] creating $DMG_PATH"
