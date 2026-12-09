@@ -262,6 +262,8 @@ impl CodibyApp {
         let target = self.composer_target();
         let next_key = Self::draft_key_for(target.as_deref());
         if self.draft_owner != next_key {
+            // The dictated text belongs to the outgoing session's composer.
+            self.cancel_dictation();
             let old_key = std::mem::replace(&mut self.draft_owner, next_key.clone());
             let old_text = self.composer.read(cx).value().to_string();
             let old_images = std::mem::take(&mut self.pasted_images);

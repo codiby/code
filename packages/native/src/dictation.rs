@@ -178,6 +178,9 @@ impl CodibyApp {
                 cx.stop_propagation();
                 if let Some(sid) = &select {
                     this.select_session(sid.clone(), cx);
+                    // Swap drafts now, so the switch doesn't cancel the
+                    // dictation this click is about to start.
+                    this.sync_composer_draft(window, cx);
                 }
                 this.toggle_dictation(window, cx);
             }))
@@ -198,6 +201,16 @@ impl CodibyApp {
             finishing @ Dictation::Finishing { .. } => self.dictation = finishing,
         }
         cx.notify();
+    }
+
+    /// Drops the dictation without waiting for its last words: the message was
+    /// sent or the composer moved to another session, and a late transcript
+    /// must not write the text back in. Closing the command channel without
+    /// `Finalize` ends the socket thread; its leftover events fail the
+    /// generation check in `on_dictation_event`.
+    pub(crate) fn cancel_dictation(&mut self) {
+        // Dropping `Recording` closes the mic and the command channel.
+        self.dictation = Dictation::Idle;
     }
 
     fn start_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {

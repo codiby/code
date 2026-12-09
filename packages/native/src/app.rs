@@ -668,6 +668,8 @@ impl CodibyApp {
     /// of interrupting it, whatever `interruptOnSend` says.
     pub(crate) fn submit_with(&mut self, queue: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.history = None;
+        // Otherwise a transcript arriving after the send refills the composer.
+        self.cancel_dictation();
         let raw_input = self.composer.read(cx).value().to_string();
         if self.try_exec_slash_or_terminal(&raw_input, window, cx) {
             return;
