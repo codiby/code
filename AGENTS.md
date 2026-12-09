@@ -16,44 +16,47 @@ If the user asks to redeploy the launchd service, run:
 
 To remove the service entirely: `./scripts/uninstall.sh`.
 
-## Rebuilding the macOS app (Electron)
+## Rebuilding the macOS app (Rust)
 
-This is the primary way to build and install the app locally: run the Electron production build, then run the detached replace script so `/Applications/Codiby Code.app` is updated and relaunched.
+`main` is the Rust desktop app (`packages/native`, GPUI). It ships the Bun
+bridge (`server.js`) as an embedded sidecar. Electron lives on the `electron`
+branch and is no longer built from `main` for macOS.
 
-The bundled `/Applications/Codiby Code.app` is a separate distribution path from the launchd service flow above — `install.sh` does **not** touch it. To rebuild and reinstall the desktop app locally:
-
-```sh
-bun run electron:build:mac
-```
-
-Output bundle: `electron-out/mac-arm64/Codiby Code.app`. A signed-but-unstapled `.dmg` lands next to it under `electron-out/`.
-
-### Self-replacing while the app is running
-
-You cannot `cp -R` over the running `.app` from inside its own Bun sidecar — quitting the app kills the script doing the copy mid-step. `scripts/electron-replace-app.sh` runs detached (orphaned to PID 1) so it survives the death of the very app it kills. After a successful build, spawn it like this:
+When the user asks to see a change in the app, build and swap it into
+`/Applications/Codiby Code.app` with one command:
 
 ```sh
-nohup bash scripts/electron-replace-app.sh </dev/null >/tmp/codiby-electron-replace-bootstrap.log 2>&1 & disown
+bun run native:build:replace
 ```
 
-What it does, in order:
+It builds the frontend, the sidecar and the release binary into
+`native-out/mac-arm64/Codiby Code.app` (no DMG), then runs
+`scripts/native-replace-app.sh` **detached**. That script quits the running
+app, which ends the agent session hosted in it, so never run it in the
+foreground. Its progress goes to `/tmp/codiby-native-replace.log`, ending with
+`native-replace-app.sh done`. Tell the user before you start it: the current
+chat ends and they continue in a new tab.
 
-1. Sends a Quit AppleEvent via `osascript`, waits up to 12 s for graceful exit.
-2. Escalates to `SIGTERM`, then `SIGKILL`, if the app is still alive.
-3. Reaps the embedded Bun sidecar (`Contents/Resources/server.js`) so no zombie holds port 3111.
-4. `rm -rf /Applications/Codiby Code.app`, then `cp -R` the freshly built bundle in.
-5. `xattr -cr` to clear quarantine flags so Gatekeeper doesn't grumble on first launch.
-6. Re-launches via `open`.
+Other commands:
 
-Live progress at `/tmp/codiby-electron-replace.log`. Any in-flight chat session in the old app dies when it exits — open a fresh tab in the new build.
+- `bun run native:build:mac`: full build with signed `.app` and `.dmg` (CI uses
+  this). Use `SKIP_DMG=1` for only the `.app`, and `SKIP_RESOURCES=1` to reuse
+  the last sidecar build.
+- `cd packages/native && cargo check` / `cargo test`: fast loop while editing.
 
-### TL;DR — one-shot rebuild + reinstall
+### Which bridge the app talks to
 
-Use this as the principal app build command when the user asks to build and replace the app:
+At launch, `shell.rs` reuses a healthy bridge on `CODIBY_PORT`,
+`~/.codiby/server.port`, `~/.codiby/app-server.port` or `:3111`, and spawns
+its own sidecar only when none answers. If another bridge (the Electron app,
+the launchd service) is up, changes to `packages/core` are not live in the app
+until that bridge is stopped or redeployed.
 
-```sh
-bun run electron:build:replace
-```
+### Worktrees
+
+A worktree has no `node_modules`. `native:build:replace` links the main
+checkout's copy instead of installing a second one. Do not run `bun install`
+inside a worktree.
 
 ## Bumping the app version
 
