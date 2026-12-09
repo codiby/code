@@ -25,16 +25,16 @@ OUT_DIR="$REPO_ROOT/native-out/mac-$ARCH_TAG"
 APP_DIR="$OUT_DIR/Codiby Code.app"
 DMG_PATH="$REPO_ROOT/native-out/Codiby-Code-${VERSION}-${ARCH_TAG}.dmg"
 ENTITLEMENTS="$REPO_ROOT/packages/native/build/entitlements.mac.plist"
-# Where `electron-bundle-resources.sh` leaves bun, server.js, rg, swagger-ui-dist
-# and codex-runtime — the same files the Electron build ships.
-SIDECAR_DIR="$REPO_ROOT/packages/desktop/resources"
+# Where `bundle-sidecar.sh` leaves bun, server.js, rg, swagger-ui-dist and
+# codex-runtime.
+SIDECAR_DIR="$REPO_ROOT/native-out/sidecar"
 
 echo "[native-build] version=$VERSION arch=$ARCH_TAG"
 
 # 1. Build server + sidecar resources if not skipped
 if [ "${SKIP_RESOURCES:-0}" != "1" ]; then
   bun run build-server
-  bash "$REPO_ROOT/scripts/electron-bundle-resources.sh"
+  bash "$REPO_ROOT/scripts/bundle-sidecar.sh"
 fi
 
 # 2. Build Rust release binary

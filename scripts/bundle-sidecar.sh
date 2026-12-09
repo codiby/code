@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Bundle the Electron extraResources: the bun runtime + server.js, into
-# `electron/resources/`. Consumed by electron-builder via the package.json
-# `build.extraResources` array. Idempotent — re-run any time the bundled
-# bun version or server source changes.
+# Bundle the bridge sidecar the Rust app ships in Contents/Resources: the bun
+# runtime, server.js, rg, swagger-ui-dist and the Codex runtime, into
+# `native-out/sidecar/` (scripts/native-build-mac.sh copies them from there).
+# Idempotent — re-run any time the bundled bun version or server source changes.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
-OUT_DIR="$PROJECT_DIR/packages/desktop/resources"
+OUT_DIR="$PROJECT_DIR/native-out/sidecar"
 
 mkdir -p "$OUT_DIR"
 

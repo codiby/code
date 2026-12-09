@@ -1,10 +1,9 @@
 {
   "name": "codiby-code",
   "type": "module",
-  "version": "0.31.223",
+  "version": "0.31.224",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
-  "main": "electron-dist/main.js",
   "workspaces": [
     "packages/*"
   ],
@@ -31,130 +30,14 @@
     "start": "bash run.sh",
     "version:bump": "bun run scripts/bump-version.ts",
     "prepare": "git config core.hooksPath .githooks || true",
-    "electron:typecheck": "bunx tsc -p packages/desktop/tsconfig.json --noEmit",
-    "electron:build:main": "bunx tsc -p packages/desktop/tsconfig.json && bun -e \"require('fs').writeFileSync('electron-dist/package.json', '{\\\"type\\\":\\\"commonjs\\\"}\\n')\"",
-    "electron:bundle-resources": "bash scripts/electron-bundle-resources.sh",
-    "electron:dev": "bun run scripts/electron-dev.ts",
-    "electron:build": "bun run build-server && bun run electron:bundle-resources && bun run electron:build:main && electron-builder",
-    "electron:build:mac": "bun run build-server && bun run electron:bundle-resources && bun run electron:build:main && electron-builder --mac dmg",
-    "electron:build:win": "bun run build-server && bun run electron:bundle-resources && bun run electron:build:main && electron-builder --win nsis",
-    "electron:replace": "nohup bash scripts/electron-replace-app.sh </dev/null >/tmp/codiby-electron-replace-bootstrap.log 2>&1 & disown",
-    "electron:build:replace": "bash scripts/electron-build-and-replace.sh",
     "native:build:mac": "bash scripts/native-build-mac.sh",
-    "native:build:replace": "bash scripts/native-build-and-replace.sh",
-    "electron:replace:dist": "bash scripts/electron-replace-dist.sh"
+    "native:build:replace": "bash scripts/native-build-and-replace.sh"
   },
   "devDependencies": {
-    "@electron/notarize": "3.1.1",
     "@types/bun": "^1.3.12",
     "@types/node": "25.7.0",
     "bun-plugin-tailwind": "0.1.2",
-    "electron": "42.5.0",
-    "electron-builder": "26.8.1",
     "swagger-ui-dist": "5.32.6",
     "typescript": "5.9.3"
-  },
-  "build": {
-    "appId": "com.codiby.code",
-    "productName": "Codiby Code",
-    "asar": true,
-    "directories": {
-      "buildResources": "packages/desktop/build",
-      "output": "electron-out"
-    },
-    "files": [
-      "electron-dist/**/*",
-      "package.json",
-      "!node_modules/**/*"
-    ],
-    "extraResources": [
-      {
-        "from": "packages/desktop/resources/server.js",
-        "to": "server.js"
-      },
-      {
-        "from": "packages/desktop/resources/bun",
-        "to": "bun"
-      },
-      {
-        "from": "packages/desktop/resources/rg",
-        "to": "rg"
-      },
-      {
-        "from": "scripts/codiby",
-        "to": "scripts/codiby"
-      },
-      {
-        "from": "scripts/electron-install-update.sh",
-        "to": "scripts/electron-install-update.sh"
-      },
-      {
-        "from": "dist",
-        "to": "dist"
-      },
-      {
-        "from": "packages/desktop/resources/swagger-ui-dist",
-        "to": "swagger-ui-dist"
-      }
-    ],
-    "fileAssociations": [
-      {
-        "name": "Text and source code",
-        "role": "Editor",
-        "rank": "Alternate",
-        "ext": [
-          "txt", "md", "markdown", "log", "csv", "tsv",
-          "json", "jsonc", "yaml", "yml", "toml", "ini", "conf", "cfg", "env", "xml", "plist",
-          "js", "mjs", "cjs", "jsx", "ts", "mts", "cts", "tsx", "vue", "svelte",
-          "html", "htm", "css", "scss", "sass", "less",
-          "py", "rb", "php", "go", "rs", "java", "kt", "kts", "swift", "scala", "dart", "lua", "pl", "r",
-          "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "cs", "fs",
-          "sh", "bash", "zsh", "fish", "ps1", "bat", "cmd",
-          "sql", "graphql", "gql", "proto", "dockerfile", "makefile", "gradle", "tf", "hcl", "nix"
-        ]
-      }
-    ],
-    "mac": {
-      "category": "public.app-category.developer-tools",
-      "hardenedRuntime": true,
-      "gatekeeperAssess": false,
-      "identity": "-",
-      "entitlements": "packages/desktop/build/entitlements.mac.plist",
-      "entitlementsInherit": "packages/desktop/build/entitlements.mac.plist",
-      "extendInfo": {
-        "NSMicrophoneUsageDescription": "Codiby Code uses the microphone for voice mode, so you can talk to a session."
-      },
-      "icon": "packages/desktop/build/icon.icns",
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "arm64",
-            "x64"
-          ]
-        }
-      ],
-      "extraResources": [
-        { "from": "packages/desktop/resources/codex-runtime", "to": "codex-runtime" }
-      ]
-    },
-    "win": {
-      "icon": "packages/desktop/build/icon.ico",
-      "target": [
-        "nsis"
-      ],
-      "extraResources": [
-        { "from": "packages/desktop/resources/codex-runtime", "to": "codex-runtime" },
-        {
-          "from": "packages/desktop/resources/bun.exe",
-          "to": "bun.exe"
-        },
-        {
-          "from": "packages/desktop/resources/rg.exe",
-          "to": "rg.exe"
-        }
-      ]
-    },
-    "afterSign": "packages/desktop/build/notarize.cjs"
   }
 }

@@ -1,10 +1,10 @@
 # Codiby Code
 
-A native desktop and mobile UI for Claude Code. This repository contains the [Electron](https://www.electronjs.org/) app for macOS and Windows and the React Native app for iOS and Android. A mobile PWA is also served from the web bundle. The clients connect to a [Bun](https://bun.sh/) bridge server that drives the Claude Agent SDK, MCP tools, a PTY-backed terminal, and an optional Telegram bot.
+A native desktop and mobile UI for Claude Code. This repository contains the native macOS app (Rust, [GPUI](https://www.gpui.rs/)) and the React Native app for iOS and Android. A mobile PWA is also served from the web bundle. The clients connect to a [Bun](https://bun.sh/) bridge server that drives the Claude Agent SDK, MCP tools, a PTY-backed terminal, and an optional Telegram bot.
 
 ## Features
 
-- Native macOS and Windows builds (Electron) with transparent title bar
+- Native macOS app in Rust, shipping the Bun bridge as its sidecar
 - Native iOS and Android app in `packages/mobile`, with automatic TestFlight uploads
 - React + Tailwind + HeroUI frontend bundled directly with `Bun.build`
 - Local Bun bridge server with MCP tools for session and tab-group management
@@ -20,7 +20,7 @@ A native desktop and mobile UI for Claude Code. This repository contains the [El
 ## Requirements
 
 - [Bun](https://bun.sh/) >= 1.4.4 (see `.bun-version`; required for self-contained mobile dependencies)
-- **macOS**: Xcode Command Line Tools (for code signing during electron-builder)
+- **macOS**: Xcode Command Line Tools and [Rust](https://rustup.rs/) (the desktop app is `packages/native`; `rust-toolchain.toml` pins the version)
 - **iOS**: full Xcode and Ruby/CocoaPods; see [mobile setup](packages/mobile/README.md)
 - **Android**: Android Studio, Android SDK and JDK 17
 
@@ -38,10 +38,11 @@ Watch and rebuild the frontend bundle (`./dist/`) on change:
 bun run dev
 ```
 
-Run the full Electron desktop app in dev mode:
+Run the desktop app in dev mode (it uses the bridge already running, or the
+one it ships when packaged):
 
 ```sh
-bun run electron:dev
+cd packages/native && cargo run
 ```
 
 For React Native, start Metro with `bun run mobile:start`, then run
@@ -93,9 +94,10 @@ inherit from your shell profile; the unit sets it explicitly.
 ├── packages/
 │   ├── core/               # Bun bridge, agent runtimes and MCP tools
 │   ├── ui/                 # React web frontend (desktop + mobile PWA)
-│   ├── desktop/            # Electron main, preload, icons and bundle resources
+│   ├── native/             # Rust desktop app (GPUI)
+│   ├── desktop/            # Electron main process and app icons (built only on the `electron` branch)
 │   └── mobile/             # React Native app, ios/, android/, Jest and Fastlane
-├── scripts/                # Frontend build, install and Electron bundle helpers
+├── scripts/                # Frontend build, install and native bundle helpers
 ├── .github/workflows/      # Desktop release + iOS TestFlight
 ├── bun.lock                # Shared dependency lockfile for all workspaces
 └── package.json
@@ -113,9 +115,9 @@ and Tailwind versions inside `packages/mobile/node_modules`.
 | `bun run dev`                 | Watch and rebuild the frontend bundle into `./dist/` |
 | `bun run build-server`        | One-shot production build of the frontend            |
 | `bun run bridge`              | Run the Bun bridge server directly                   |
-| `bun run electron:dev`        | Run the Electron desktop app in dev mode             |
-| `bun run electron:build`      | Build the desktop installer (mac DMG + win NSIS)     |
-| `bun run electron:build:replace` | Build and atomically swap `/Applications/Codiby Code.app` |
+| `cd packages/native && cargo run` | Run the desktop app (Rust) against a running bridge |
+| `bun run native:build:mac`    | Build the signed macOS `.app` and `.dmg` into `native-out/` |
+| `bun run native:build:replace` | Build the `.app` and swap `/Applications/Codiby Code.app` |
 | `bun run mobile:start`        | Start React Native Metro                            |
 | `bun run mobile:ios`          | Build and run the iOS app                            |
 | `bun run mobile:android`      | Build and run the Android app                        |
@@ -145,17 +147,11 @@ Then open the app normally.
 
 ```sh
 bun install
-bun run electron:build:mac
-# → electron-out/Codiby Code-<version>-arm64.dmg
+bun run native:build:mac
+# → native-out/Codiby-Code-<version>-arm64.dmg
 ```
 
-### Windows (`.exe`)
-
-```sh
-bun install
-bun run electron:build:win
-# → electron-out/Codiby Code Setup <version>.exe
-```
+The Electron app (macOS and Windows) is built from the `electron` branch.
 
 ## License
 
