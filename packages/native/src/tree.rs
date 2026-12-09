@@ -451,6 +451,18 @@ fn build_tree(prefs: &Prefs, sessions: &[&SessionInfo], keep: &HashSet<String>) 
     level(ROOT, 0, prefs, &by_parent, &by_group, &pin_rank, &mut HashSet::new())
 }
 
+/// When a session last moved: its last sent message, or its last update or
+/// creation for one that never sent anything.
+fn last_activity(s: &SessionInfo) -> f64 {
+    [s.last_sent_at, s.updated_at, s.created_at].into_iter().find(|t| *t > 0.0).unwrap_or(0.0)
+}
+
+/// Most recent activity first; ties fall back to the id so the order is stable
+/// between renders.
+pub fn sort_by_recent(sessions: &mut [&SessionInfo]) {
+    sessions.sort_by(|a, b| last_activity(b).total_cmp(&last_activity(a)).then_with(|| a.id.cmp(&b.id)));
+}
+
 /// `formatTabAge` in `components/TabBar.tsx`.
 pub fn format_age(ts_ms: f64, now_ms: f64) -> String {
     if ts_ms <= 0.0 {

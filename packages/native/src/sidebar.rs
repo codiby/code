@@ -330,10 +330,11 @@ impl CodibyApp {
                     Dot::Done | Dot::Idle | Dot::Off => idle.push(s),
                 }
             }
-            for (heading, bucket) in [("NEEDS ATTENTION", attention), ("WORKING", working), ("IDLE", idle)] {
+            for (heading, mut bucket) in [("NEEDS ATTENTION", attention), ("WORKING", working), ("IDLE", idle)] {
                 if bucket.is_empty() {
                     continue;
                 }
+                crate::tree::sort_by_recent(&mut bucket);
                 tree_scroll = tree_scroll.child(
                     div()
                         .px(px(6.))
