@@ -1028,6 +1028,9 @@ pub(crate) mod snapshot {
                 ("NextSession", Box::new(NextSession)),
                 ("ArchiveSession", Box::new(ArchiveSession)),
                 ("OpenFile", Box::new(OpenFile)),
+                ("NewSession", Box::new(NewSession)),
+                ("NewSplitSession", Box::new(NewSplitSession)),
+                ("NewFile", Box::new(NewFile)),
             ] {
                 let keys: Vec<String> = window
                     .bindings_for_action(action.as_ref())
@@ -1059,8 +1062,11 @@ mod tests {
         assert!(chords.contains(&("toggle-sidebar", "cmd-alt-s".into())));
         assert!(!chords.iter().any(|(id, _)| *id == "command-palette"));
         assert!(chords.contains(&("toggle-terminals", "cmd-j".into())));
+        // ⌘N is a new standalone session; New File moved to ⌥⌘N.
+        assert!(chords.contains(&("new-session", "cmd-n".into())));
+        assert!(chords.contains(&("new-file", "cmd-alt-n".into())));
         // Unbound by default and not overridden: no chord.
-        assert!(!chords.iter().any(|(id, _)| *id == "new-session"));
+        assert!(!chords.iter().any(|(id, _)| *id == "clear-chat"));
     }
 
     #[test]

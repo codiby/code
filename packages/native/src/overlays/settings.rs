@@ -90,10 +90,11 @@ pub(crate) const COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("search-files", "Search Files", "Navigation", Some("mod+shift+f")),
     ("open-file", "Open File…", "Editor", Some("mod+o")),
     ("save-file", "Save File", "Editor", Some("mod+s")),
-    ("new-file", "New File", "Editor", Some("mod+n")),
+    ("new-file", "New File", "Editor", Some("mod+alt+n")),
     ("close-tab", "Close Editor / Tab", "Navigation", Some("mod+w")),
     ("toggle-markdown-preview", "Toggle Markdown Preview", "Editor", Some("mod+shift+v")),
-    ("new-session", "New Session", "Sessions", None),
+    // ⌘N opens a standalone session; ⌘T is the one that joins the split.
+    ("new-session", "New Session", "Sessions", Some("mod+n")),
     ("clear-chat", "Clear Chat", "Session", None),
     ("archive-session", "Archive Session", "Sessions", Some("mod+shift+enter")),
     ("sidebar-files", "Show Explorer Card", "Sidebar", Some("mod+shift+e")),
