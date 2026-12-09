@@ -53,7 +53,7 @@ fn open_mic(cmd: mpsc::Sender<Cmd>) -> anyhow::Result<(cpal::Stream, u32)> {
     let config = supported.config();
     let channels = config.channels.max(1) as usize;
     let sample_rate = config.sample_rate;
-    let on_err = |e| eprintln!("codiby: dictation stream error: {e}");
+    let on_err = |e| crate::shell::log_main(&format!("dictation: mic stream error: {e}"));
 
     fn sink<T: Copy + Send + 'static>(cmd: mpsc::Sender<Cmd>, channels: usize, to_f32: fn(T) -> f32) -> impl FnMut(&[T], &cpal::InputCallbackInfo) + Send + 'static {
         move |data: &[T], _| {
@@ -214,13 +214,15 @@ impl CodibyApp {
     }
 
     fn start_dictation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The bridge that owns the target session does the transcription.
-        let port = self.composer_target().map(|id| self.port_for(&id)).unwrap_or_else(crate::api::server_port);
+        // Always the local bridge: dictation only turns this Mac's mic into
+        // text, and a remote session's bridge may predate /dictation/ws or
+        // have no Deepgram key.
+        let port = crate::api::server_port();
         let (cmd_tx, cmd_rx) = mpsc::channel();
         let (stream, sample_rate) = match open_mic(cmd_tx.clone()) {
             Ok(v) => v,
             Err(e) => {
-                eprintln!("codiby: dictation: {e}");
+                crate::shell::log_main(&format!("dictation: {e}"));
                 return;
             }
         };
@@ -267,7 +269,7 @@ impl CodibyApp {
                 self.composer.update(cx, |s, cx| s.set_value(&value, window, cx));
             }
             Event::Error(msg) => {
-                eprintln!("codiby: dictation: {msg}");
+                crate::shell::log_main(&format!("dictation: {msg}"));
                 self.dictation = Dictation::Idle;
             }
             Event::Done => {
