@@ -3,6 +3,7 @@
 //! turns), which the web UI keeps in `ChatApp.tsx`.
 
 pub(crate) mod activity;
+pub(crate) mod archived;
 pub(crate) mod avatars;
 pub(crate) mod inbox;
 pub(crate) mod overview;
@@ -59,6 +60,7 @@ impl CodibyApp {
             "board" => NavView::Board,
             "automations" => NavView::Automations,
             "agent" => NavView::Agent,
+            "archived" => NavView::Archived,
             _ => NavView::Sessions,
         };
         self.nav = view;

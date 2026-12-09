@@ -82,6 +82,7 @@ pub struct CodibyApp {
     /// Main app window handle so popped-out windows can jump back to a session.
     pub(crate) main_window: AnyWindowHandle,
     pub(crate) board: crate::views::board::BoardState,
+    pub(crate) archived: crate::views::archived::ArchivedState,
     pub(crate) automations: crate::views::automations::AutomationsState,
     pub(crate) agent: crate::views::agent::AgentState,
     pub(crate) activity: crate::views::activity::Activity,
@@ -259,6 +260,7 @@ impl CodibyApp {
             browser_tick: None,
             main_window: window.window_handle(),
             board: crate::views::board::BoardState::new(window, cx),
+            archived: crate::views::archived::ArchivedState::new(window, cx),
             automations: Default::default(),
             agent: Default::default(),
             activity: Default::default(),

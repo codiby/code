@@ -218,7 +218,8 @@ impl CodibyApp {
             .gap(px(5.))
             .child(fav_tile("fav-inbox", IconName::Inbox, "Inbox", NavView::Inbox, inbox_badge))
             .child(fav_tile("fav-board", IconName::SquareKanban, "Board", NavView::Board, None))
-            .child(fav_tile("fav-agent", IconName::Bot, "Agent", NavView::Agent, agent_dot));
+            .child(fav_tile("fav-agent", IconName::Bot, "Agent", NavView::Agent, agent_dot))
+            .child(fav_tile("fav-archived", IconName::Archive, "Archived", NavView::Archived, None));
 
         // 3. Active Space Header + Scrollable Content (Pinned vs. Today, or All Spaces).
         let space_header = self.render_space_header(&pal, cx);

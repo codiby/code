@@ -206,6 +206,7 @@ mod snapshot {
             Some("board" | "board-list" | "board-drawer") => Some(crate::model::NavView::Board),
             Some("automations" | "automations-drawer") => Some(crate::model::NavView::Automations),
             Some("agent") => Some(crate::model::NavView::Agent),
+            Some("archived") => Some(crate::model::NavView::Archived),
             _ => None,
         };
         if let Some(v) = nav_view {

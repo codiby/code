@@ -17,7 +17,7 @@ function requireBundledRgPath(): string | null {
 
 let cachedRgPath: string | null | undefined;
 
-function getRgPath(): string | null {
+export function getRgPath(): string | null {
   if (cachedRgPath !== undefined) return cachedRgPath;
   // Packaged Electron: the shell passes the absolute path to the rg shipped
   // alongside `bun` and `server.js` in `process.resourcesPath`.
@@ -64,7 +64,7 @@ async function readAll(stream: ReadableStream<Uint8Array> | null): Promise<strin
   return Buffer.concat(chunks).toString('utf-8');
 }
 
-async function runWithTimeout(proc: ReturnType<typeof Bun.spawn>, ms: number): Promise<{ stdout: string; timedOut: boolean }> {
+export async function runWithTimeout(proc: ReturnType<typeof Bun.spawn>, ms: number): Promise<{ stdout: string; timedOut: boolean }> {
   let timedOut = false;
   const killer = setTimeout(() => {
     timedOut = true;

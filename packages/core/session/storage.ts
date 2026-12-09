@@ -17,6 +17,11 @@ function sessionDir(sessionId: string): string {
   return join(SESSIONS_DIR, sessionId);
 }
 
+/** Path of a session's append-only message log (it may not exist yet). */
+export function messagesFile(sessionId: string): string {
+  return join(sessionDir(sessionId), 'messages.jsonl');
+}
+
 function ensureDir(dir: string) {
   mkdirSync(dir, { recursive: true });
 }

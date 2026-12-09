@@ -210,6 +210,7 @@ impl CodibyApp {
             nav("Go to Inbox", NavView::Inbox),
             nav("Go to Board", NavView::Board),
             nav("Go to Automations", NavView::Automations),
+            nav("Go to Archived Sessions", NavView::Archived),
             nav("Go to Agent", NavView::Agent),
             Action {
                 label: if self.layout.sidebar_collapsed { "Show Sessions Sidebar" } else { "Hide Sessions Sidebar" }.into(),

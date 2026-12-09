@@ -8,5 +8,6 @@ pub enum NavView {
     Board,
     Automations,
     Agent,
+    Archived,
     Sessions,
 }

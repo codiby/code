@@ -157,6 +157,7 @@ import { APP_VERSION } from './config/version';
 import { BOOT_COMMIT, handleSelfUpdate, selfUpdateSupport } from './handlers/self-update';
 import { handlePrComment, handlePrDetail, handlePrDiff, handlePrMerge, handlePrReviewThreads } from './handlers/pr';
 import { handleSearch } from './handlers/search';
+import { handleSessionSearch } from './handlers/session-search';
 import { handleCreateWorktree, handleRemoveWorktree, rootRepoOf, WORKTREE_CWD_RE } from './handlers/worktree';
 import { planAutoGroup, planAutoGroupExisting, type AutoGroup } from './config/auto-group';
 import { DISPOSABLES_GROUP_ID, expiredDisposables, placeInDisposables, refileDisposables } from './session/disposables';
@@ -1697,6 +1698,18 @@ app.post('/sessions/auto-group', async (c) => {
 
 app.get('/sessions', () => {
   return Response.json(buildFullSessionList(), { headers: corsHeaders });
+});
+
+// Transcript search — `?q=…&status=archived|open` (default: every session),
+// most recently updated first. See handlers/session-search.ts.
+app.get('/sessions/search', (c) => {
+  const url = new URL(c.req.url);
+  const status = url.searchParams.get('status');
+  const ids = [...sessions.values()]
+    .filter((s) => !status || (s.status ?? 'open') === status)
+    .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
+    .map((s) => s.id);
+  return handleSessionSearch(url.searchParams.get('q') ?? '', ids);
 });
 
 // One compact, gzipped, ETagged snapshot for the Android Home.

@@ -28,6 +28,7 @@ impl CodibyApp {
             (_, NavView::Board) => self.render_board(window, cx).into_any_element(),
             (_, NavView::Automations) => self.render_automations(window, cx).into_any_element(),
             (_, NavView::Agent) => self.render_agent(window, cx).into_any_element(),
+            (_, NavView::Archived) => self.render_archived(window, cx).into_any_element(),
             (Some(_), NavView::Sessions) => unreachable!("rendered as cards above"),
             (None, NavView::Sessions) => match &self.right.preview {
                 Some(p) => self.render_preview(p, "", None, cx).into_any_element(),
@@ -115,6 +116,7 @@ impl CodibyApp {
             NavView::Agent => "Codiby Agent".into(),
             NavView::Automations => "Automations".into(),
             NavView::Overview => "Overview".into(),
+            NavView::Archived => "Archived Sessions".into(),
             NavView::Sessions => session.map(|s| s.name.clone()).unwrap_or_else(|| "New Session".into()),
         };
 
@@ -327,6 +329,7 @@ pub(crate) fn placeholder_view(view: NavView) -> impl IntoElement {
         NavView::Board => "Board",
         NavView::Automations => "Automations",
         NavView::Agent => "Agent",
+        NavView::Archived => "Archived",
         NavView::Sessions => "Sessions",
     };
     div()
