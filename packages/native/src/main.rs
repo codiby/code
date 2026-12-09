@@ -27,6 +27,7 @@ mod images;
 mod thread_fixture;
 mod composer;
 mod composer_extras;
+mod dictation;
 mod format;
 mod groups_ui;
 mod layout;

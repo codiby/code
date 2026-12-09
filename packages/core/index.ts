@@ -197,6 +197,7 @@ import { createDocsApp } from './api/swagger';
 import { Hono } from 'hono';
 import { transcribeAudioBuffer, listAuraVoices, deepgramSettingsView, applyDeepgramSettings } from './integrations/deepgram';
 import { openVoice, voiceMessage, closeVoice, speakTurnResult, setVoiceDeps, voiceStateOf, voiceSettingsView, applyVoiceSettings } from './integrations/voice';
+import { openDictation, dictationMessage, closeDictation, parseSampleRate } from './integrations/dictation';
 import { openPhone, phoneMessage, closePhone } from './integrations/phone';
 import { listElevenLabsVoices, SPEED_RANGE } from './integrations/tts';
 import { isTailscaleAvailable, getTailscaleHostname, getFunnelStatus, enableFunnel, disableFunnel } from './network/tailscale';
@@ -3005,6 +3006,14 @@ const server = Bun.serve({
       return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
     }
 
+    // Composer dictation — /dictation/ws?sample_rate=N. PCM16 in, live
+    // transcript out; see integrations/dictation.ts for the protocol.
+    if (url.pathname === '/dictation/ws') {
+      const sampleRate = parseSampleRate(url.searchParams.get('sample_rate'));
+      const upgraded = server.upgrade(req, { data: { type: 'dictation', sampleRate } });
+      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
+    }
+
     // LSP WebSocket — /lsp/ws/{sessionId}/{languageId}
     const lspWsMatch = url.pathname.match(/^\/lsp\/ws\/([^/]+)\/([^/]+)$/);
     if (lspWsMatch) {
@@ -3080,6 +3089,11 @@ const server = Bun.serve({
         return;
       }
 
+      if (type === 'dictation') {
+        openDictation(ws, (ws.data as { sampleRate: number }).sampleRate);
+        return;
+      }
+
       if (type === 'phone') {
         openPhone(ws);
         return;
@@ -3114,6 +3128,11 @@ const server = Bun.serve({
 
       if (type === 'voice') {
         voiceMessage(ws, message as string | Uint8Array);
+        return;
+      }
+
+      if (type === 'dictation') {
+        dictationMessage(ws, message as string | Uint8Array);
         return;
       }
 
@@ -3170,6 +3189,11 @@ const server = Bun.serve({
 
       if (type === 'voice') {
         closeVoice(ws);
+        return;
+      }
+
+      if (type === 'dictation') {
+        closeDictation(ws);
         return;
       }
 

@@ -835,6 +835,7 @@ impl CodibyApp {
                             .items_center()
                             .gap(px(6.))
                             .child(icon(IconName::Mic, 15., theme::zinc_500()))
+                            .child(self.render_dictation_button("dictate".into(), None, cx))
                             .child(
                                 div()
                                     .id("send")
@@ -1134,6 +1135,7 @@ impl CodibyApp {
                             .items_center()
                             .gap(px(6.))
                             .child(icon(IconName::Mic, 15., theme::zinc_500()))
+                            .child(self.render_dictation_button(format!("ic-dictate-{sid}").into(), Some(sid.to_string()), cx))
                             .child(
                                 div()
                                     .id(SharedString::from(format!("ic-send-{sid}")))

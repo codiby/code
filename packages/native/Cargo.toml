@@ -28,6 +28,7 @@ codiby-terminal = { path = "../terminal" }
 markdown = { version = "1", features = ["serde"] }
 syntect = { version = "5.3", default-features = false, features = ["parsing", "default-syntaxes", "regex-fancy"] }
 two-face = { version = "0.4.5", default-features = false, features = ["syntect-fancy"] }
+cpal = "0.18"
 
 [features]
 # Debug aid: `CODIBY_SNAPSHOT=out.png` renders the window offscreen and exits.

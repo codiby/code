@@ -59,6 +59,10 @@ pub struct CodibyApp {
     pub(crate) draft_owner: String,
     /// Set when `session_state` delivers a saved `uiState.input` for the active empty composer.
     pub(crate) draft_reload_needed: bool,
+    /// Composer voice dictation (button next to the mic icon).
+    pub(crate) dictation: crate::dictation::Dictation,
+    /// Bumped per dictation so late events from a finished one are ignored.
+    pub(crate) dictation_generation: u64,
     /// When set, shows `BypassWarningModal` before applying `bypassPermissions`.
     pub(crate) pending_bypass: Option<Option<String>>,
     /// Per-session SDK-reported slash commands from `initInfo.slashCommands`.
@@ -238,6 +242,8 @@ impl CodibyApp {
             },
             draft_owner: "__new__".to_owned(),
             draft_reload_needed: true,
+            dictation: Default::default(),
+            dictation_generation: 0,
             pending_bypass: None,
             session_slash_commands: HashMap::new(),
             draft: Default::default(),
