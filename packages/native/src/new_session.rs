@@ -597,6 +597,8 @@ impl CodibyApp {
         .expect("instant placeholder session");
 
         if let Some(old_id) = replace_id {
+            // What was typed in the session being replaced stays in the composer.
+            self.transfer_pending_draft(old_id, &pid, cx);
             replace_id_in_splits(&mut self.spaces.split_groups, old_id, &pid);
             self.launch.deleting.insert(old_id.to_owned());
             self.remove_session_row(old_id);
