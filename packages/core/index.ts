@@ -1892,7 +1892,7 @@ app.post('/sessions/:id/provider', async (c) => {
     // The new runtime starts without the earlier turns; say so in the thread.
     const message: ChatMessage = {
       id: randomUUID(), role: 'system', timestamp: Date.now(),
-      content: `Switched to ${after}. It starts a new conversation and does not see the earlier messages.`,
+      content: `Switched to ${after}. It continues from the messages above; tool results and file contents from before are not carried over.`,
     };
     if (addMessage(sid, message)) broadcastToSession(sid, { type: 'message', sessionId: sid, message });
   }

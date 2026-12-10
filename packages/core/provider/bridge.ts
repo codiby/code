@@ -111,6 +111,8 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       session.claudeSessionId = info.providerSessionId;
       // A branch now owns its forked conversation; later restarts resume it.
       session.forkPending = false;
+      // A switched session's new conversation now holds the handoff.
+      session.handoffFrom = undefined;
       saveSessions();
 
       const initInfo = {

@@ -25,6 +25,7 @@ export function saveSessions() {
     status: s.status,
     disposableTtlMs: s.disposableTtlMs ?? null,
     forkPending: s.forkPending || undefined,
+    handoffFrom: s.handoffFrom || undefined,
   }));
   try {
     mkdirSync(CODIBY_DIR, { recursive: true });
@@ -102,6 +103,7 @@ export function loadSessions() {
         portForwards: p.portForwards ?? [],
         disposableTtlMs: p.disposableTtlMs ?? null,
         forkPending: p.forkPending || undefined,
+        handoffFrom: p.handoffFrom || undefined,
       });
     }
     log(`[persist] Loaded ${data.length} sessions`);

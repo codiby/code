@@ -97,6 +97,10 @@ export type Session = {
    *  the source's conversation, which the provider must fork instead of
    *  resume. Cleared once the fork reports its own id. */
   forkPending?: boolean;
+  /** Set when the session moved to another provider (the one it came from):
+   *  the next fresh spawn gets the transcript in its system prompt
+   *  (provider/handoff.ts). Cleared once the new provider reports its id. */
+  handoffFrom?: string | null;
 };
 
 export type PersistedSession = {
@@ -122,6 +126,7 @@ export type PersistedSession = {
   portForwards?: PortForward[];
   disposableTtlMs?: number | null;
   forkPending?: boolean;
+  handoffFrom?: string | null;
 };
 
 export interface TrackedProcess {

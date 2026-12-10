@@ -3,6 +3,7 @@ import { handleCreateSession, handleSwitchProvider } from './sessions';
 import { sessions } from '../session/sessions';
 import { setBridgeDeps } from '../provider/lifecycle';
 import { registerProvider } from '../provider/registry';
+import { appendMessages } from '../session/storage';
 
 test('failed provider creation returns its cause and leaves no ghost session', async () => {
   setBridgeDeps({ broadcastToSession() {}, broadcastSessionList() {}, sendBrowserRequest() {} });
@@ -16,11 +17,14 @@ test('failed provider creation returns its cause and leaves no ghost session', a
   }
 });
 
+const prompts: (string | null)[] = [];
+
 function fakeProvider(name: string, spawned: string[], closed: string[]) {
   return {
     name,
     spawn(opts: any) {
       spawned.push(`${name}:${opts.resumeSessionId ?? 'fresh'}`);
+      prompts.push(opts.extraSystemPrompt ?? null);
       return {
         sessionId: 'x', provider: name,
         async sendUserMessage() {}, async interrupt() {}, async setModel() {}, async setPermissionMode() {},
@@ -43,6 +47,7 @@ test('switching provider moves the session in place and starts the new runtime f
   s.claudeSessionId = 'resume-token-of-a';
   s.model = 'a-model';
   s.effort = 'high';
+  appendMessages(id, [{ role: 'user', content: 'revisa el handle 0x70000' }, { role: 'assistant', content: 'Es la etiqueta del pool.' }]);
 
   const res = await handleSwitchProvider(id, 'fake-b', 3111);
   expect(res.status).toBe(200);
@@ -53,6 +58,9 @@ test('switching provider moves the session in place and starts the new runtime f
   expect(s.claudeSessionId).toBeNull();
   expect(s.model).toBeNull();
   expect(s.effort).toBeNull();
+  expect(s.handoffFrom).toBe('fake-a');
+  expect(prompts.at(-1)).toContain('revisa el handle 0x70000');
+  expect(prompts.at(-1)).toContain('Es la etiqueta del pool.');
 
   // Same provider again: nothing restarts.
   const again = await handleSwitchProvider(id, 'fake-b', 3111);

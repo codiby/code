@@ -306,9 +306,10 @@ export async function handleRestartSession(sessionId: string, port: number): Pro
 
 /**
  * `POST /sessions/:id/provider` — moves a session to another provider in
- * place. The transcript stays, but a provider can't resume another one's
- * conversation, so the new runtime starts fresh: model, effort and the resume
- * token are reset to that provider's defaults. Returns the updated session.
+ * place. A provider can't resume another one's conversation, so the new
+ * runtime starts fresh (model, effort and resume token reset to its defaults)
+ * and gets the transcript in its system prompt (provider/handoff.ts). Returns
+ * the updated session.
  */
 export async function handleSwitchProvider(sessionId: string, provider: string, port: number): Promise<Response> {
   const session = sessions.get(sessionId);
@@ -332,6 +333,7 @@ export async function handleSwitchProvider(sessionId: string, provider: string, 
   session.effort = null;
   session.claudeSessionId = null;
   session.forkPending = false;
+  session.handoffFrom = from;
   session.providerCwd = session.cwd;
   session.replayDone = true;
   log(`[${sessionId.slice(0, 8)}] Switching provider ${from} → ${provider}`);

@@ -13,6 +13,7 @@ import { effectiveModel } from './default-model';
 import { startSessionWatcher } from '../session/watcher';
 import { remoteViewerSystemPrompt } from '../network/remote-viewer';
 import { sharedMemoryPrompt } from './shared-memory';
+import { handoffPrompt } from './handoff';
 import { agentSystemPrompt } from '../agent/prompt';
 import { additionalDirsFor, spawnCwdFor, workspacePrompt } from '../session/workspace';
 import type { Session } from '../types';
@@ -82,6 +83,8 @@ export function startProviderSession(session: Session, port: number, resumeSessi
       remoteViewerSystemPrompt(session.id),
       sharedMemoryPrompt(session.provider, session.cwd),
       workspacePrompt(session, spawnCwd),
+      // After a provider switch: the transcript the new provider can't resume.
+      session.handoffFrom && !resumeSessionId ? handoffPrompt(session.id, session.handoffFrom) : null,
     ].filter(Boolean).join('\n\n') || null,
   };
 
