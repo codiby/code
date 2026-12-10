@@ -86,21 +86,6 @@ file packages/core/session/watcher.ts
 +  watch(dir, { recursive: false })
 ```
 
-```explain
-goal Cut the watch count without breaking **auto-reload**
-# One watch per folder
-The watcher asks for a notification for every folder of the project.
-
-That is `2,400` handles on this repo.
-|+const SKIP = new Set(['node_modules', '.git'])
-|-  for (const e of await readdir(dir)) {
-# Where does the ignore list live?
-Where it lives changes the rest of the fix.
-= Hard-coded · Simple, versioned with the repo
-= Configurable per project · Each repo tunes it
-# Third step
-After the decision.
-```
 
 ```ui
 Before the components, some **markdown**.
@@ -134,13 +119,6 @@ Before the components, some **markdown**.
 <cx-html><div style="padding:10px;border:1px solid var(--border);border-radius:8px;background:var(--surface)"><b style="color:var(--accent)">Free HTML</b> in a web view, using <code>--accent</code>.</div></cx-html>
 ```"#;
 
-pub const ANSWERED: &str = r#"```explain
-goal Pick a storage
-# Which store?
-= SQLite · Embedded
-= Postgres · A server
-```"#;
-
 fn msg(id: &str, role: &str, content: &str) -> ChatMessage {
     serde_json::from_value(json!({"id": id, "role": role, "content": content, "timestamp": 0})).unwrap()
 }
@@ -150,17 +128,13 @@ pub fn messages() -> Vec<ChatMessage> {
         msg("u1", "user", "Show me every markdown element."),
         msg("m1", "assistant", REGULAR),
         msg("m2", "assistant", FIGURES),
-        msg("m3", "assistant", ANSWERED),
-        msg("u2", "user", &super::explain::answer_message("m3:0", 0, "SQLite")),
         msg("m4", "assistant", "Streaming a diff:\n```diffdoc\nfile a.ts\n+x"),
-        msg("m5", "assistant", "Streaming an explanation:\n```explain\ngoal g"),
         msg("m6", "assistant", "Streaming a visual:\n```ui\n<cx-callout>"),
     ]
 }
 
-/// Puts the figures in the states the shot should show: the first explain
-/// block on its decision step, a choice picked but not sent.
+/// Puts the figures in the states the shot should show: a choice picked but
+/// not sent.
 pub fn prime() {
-    super::state::set("explain:m2:0:cur", 1usize);
     super::state::set("codiby-ui-choice:m2:0:8:picked", Some("Hard-coded".to_owned()));
 }

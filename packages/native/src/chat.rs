@@ -424,7 +424,6 @@ impl CodibyApp {
         let mut t = self.pane_thread(slot).borrow_mut();
         let switched = t.session != id;
         if switched || t.built != built {
-            let old_explain = t.env.explain.clone();
             t.env = match chat {
                 Some(c) => ThreadEnv::new(&c.messages, Some(self.markdown_actions(id, cx))),
                 None => ThreadEnv::default(),
@@ -455,11 +454,6 @@ impl CodibyApp {
                     t.body.push(row);
                     t.body_keys.push(key);
                 }
-            }
-            // An answer folds into an earlier explain figure: those rows
-            // keep their keys but may change height.
-            if !switched && *old_explain != *t.env.explain {
-                pane_list.remeasure();
             }
             t.built = built;
         }

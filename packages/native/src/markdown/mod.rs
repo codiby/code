@@ -1,6 +1,6 @@
 //! Markdown for chat messages, after `components/Markdown.tsx`: GFM parsed
 //! with markdown-rs, typeset with the web's classes, plus the Codiby fenced
-//! figures (```diffdoc, ```explain, ```ui) routed out by [`fences`].
+//! figures (```diffdoc, ```ui) routed out by [`fences`].
 
 mod autolink;
 mod blocks;
@@ -9,8 +9,6 @@ pub(crate) use colors::{violet_300, violet_400};
 pub(crate) mod detect;
 pub(crate) mod diff_doc;
 mod diff_doc_view;
-pub(crate) mod explain;
-mod explain_view;
 mod fences;
 pub(crate) mod highlight;
 #[cfg(target_os = "macos")]
@@ -36,7 +34,6 @@ use std::rc::Rc;
 
 use gpui_kit::*;
 
-pub(crate) use explain::ExplainParts;
 use fences::{Segment, split_block_segments};
 
 /// What the figures in a message can ask the app to do.
@@ -56,10 +53,9 @@ pub(crate) struct Actions {
 /// Everything a message's markdown needs from outside its own text.
 #[derive(Clone)]
 pub(crate) struct MdCtx {
-    /// Anchors `explain` and `ui` blocks to the message that authored them.
+    /// Anchors `ui` blocks to the message that authored them.
     pub message_id: SharedString,
     pub actions: Option<Rc<Actions>>,
-    pub explain: Rc<ExplainParts>,
     /// Text that changes on every frame (a reply still streaming): parsed
     /// fresh each time instead of filling the caches with every prefix.
     pub transient: bool,
@@ -68,7 +64,7 @@ pub(crate) struct MdCtx {
 impl MdCtx {
     #[cfg(test)]
     pub fn new(message_id: impl Into<SharedString>) -> Self {
-        Self { message_id: message_id.into(), actions: None, explain: Rc::default(), transient: false }
+        Self { message_id: message_id.into(), actions: None, transient: false }
     }
 }
 
@@ -96,7 +92,7 @@ impl Ids {
     }
 }
 
-const BLOCK_LANGS: &[&str] = &["diffdoc", "explain", "ui"];
+const BLOCK_LANGS: &[&str] = &["diffdoc", "ui"];
 
 /// The rendered body of one message.
 pub(crate) fn render(text: &str, ctx: &MdCtx, window: &mut Window, cx: &mut App) -> AnyElement {
@@ -107,26 +103,20 @@ pub(crate) fn render(text: &str, ctx: &MdCtx, window: &mut Window, cx: &mut App)
         memo::memo("segments", text, |t| split_block_segments(t, BLOCK_LANGS))
     };
     let mut col = div().w_full().min_w_0().flex().flex_col();
-    let (mut explain_n, mut ui_n) = (0, 0);
+    let mut ui_n = 0;
     for seg in segments.iter() {
         col = match seg {
             Segment::Md(t) => col.child(blocks::render_doc(t, ctx, &ids, window, cx)),
             Segment::Block { lang, source } => match lang.as_str() {
-                "diffdoc" => col.child(diff_doc_view::render(source, ctx, &ids)),
                 "ui" => {
                     let block_id = format!("{}:{ui_n}", ctx.message_id);
                     ui_n += 1;
                     col.child(ui_block_view::render(source, &block_id, ctx, &ids, window, cx))
                 }
-                _ => {
-                    let block_id = explain::explain_block_id(&ctx.message_id, explain_n);
-                    explain_n += 1;
-                    col.child(explain_view::render(source, &block_id, ctx, &ids))
-                }
+                _ => col.child(diff_doc_view::render(source, ctx, &ids)),
             },
             Segment::Pending { lang } => col.child(match lang.as_str() {
                 "ui" => ui_block_view::pending(),
-                "explain" => explain_view::pending(),
                 _ => diff_doc_view::pending(),
             }),
         };
@@ -134,12 +124,11 @@ pub(crate) fn render(text: &str, ctx: &MdCtx, window: &mut Window, cx: &mut App)
     col.into_any_element()
 }
 
-/// What every message of one thread shares: the app actions, the explain
-/// state derived from the transcript, and the messages that state hides.
+/// What every message of one thread shares: the app actions and the messages
+/// the thread hides.
 #[derive(Clone, Default)]
 pub(crate) struct ThreadEnv {
     pub actions: Option<Rc<Actions>>,
-    pub explain: Rc<ExplainParts>,
     pub hidden: Rc<HashSet<String>>,
     /// Tool call id → index of its latest result in the messages.
     pub results: Rc<std::collections::HashMap<String, usize>>,
@@ -147,20 +136,14 @@ pub(crate) struct ThreadEnv {
 
 impl ThreadEnv {
     pub fn new(messages: &[crate::api::ChatMessage], actions: Option<Rc<Actions>>) -> Self {
-        let (parts, mut hidden) = explain::collect_explain_parts(messages.iter().map(|m| explain::SourceMessage {
-            id: &m.id,
-            role: &m.role,
-            content: m.content.as_str().unwrap_or(""),
-            is_thinking: m.is_thinking,
-        }));
         let mut results = std::collections::HashMap::new();
         for (i, m) in messages.iter().enumerate() {
             if let (true, Some(id)) = (m.is_tool_result, m.tool_use_id.as_ref()) {
                 results.insert(id.clone(), i);
             }
         }
-        hidden.extend(crate::chat_state::repeated_results(messages));
-        Self { actions, explain: Rc::new(parts), hidden: Rc::new(hidden), results: Rc::new(results) }
+        let hidden = crate::chat_state::repeated_results(messages);
+        Self { actions, hidden: Rc::new(hidden), results: Rc::new(results) }
     }
 
     /// The result of tool call `id`, out of the `messages` this was built from.
@@ -169,7 +152,7 @@ impl ThreadEnv {
     }
 
     pub fn ctx(&self, message_id: impl Into<SharedString>) -> MdCtx {
-        MdCtx { message_id: message_id.into(), actions: self.actions.clone(), explain: self.explain.clone(), transient: false }
+        MdCtx { message_id: message_id.into(), actions: self.actions.clone(), transient: false }
     }
 
     /// For the reply being streamed in.
