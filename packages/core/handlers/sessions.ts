@@ -9,7 +9,7 @@ import { corsHeaders, CWD, PORT, MAIN_SESSION_ID } from '../config/config';
 import { log, logError } from '../lib/logger';
 import { trackedProcesses, killProcessTree, saveProcessRegistry } from './processes';
 import { killSessionLsp } from './lsp';
-import { DEFAULT_PROVIDER } from '../provider/registry';
+import { DEFAULT_PROVIDER, listProviders } from '../provider/registry';
 import { clearPendingDecisionsForSession } from '../provider/bridge';
 import { deleteSessionData, clearMessages, appendMessages, loadMessages } from '../session/storage';
 import { getDefaultPermissionMode } from '../session/default-permission-mode';
@@ -300,6 +300,42 @@ export async function handleRestartSession(sessionId: string, port: number): Pro
     session.replayDone = true;
     startProviderSession(session, port);
   }
+  saveSessions();
+  return Response.json(sessionToJSON(session, port), { headers: corsHeaders });
+}
+
+/**
+ * `POST /sessions/:id/provider` — moves a session to another provider in
+ * place. The transcript stays, but a provider can't resume another one's
+ * conversation, so the new runtime starts fresh: model, effort and the resume
+ * token are reset to that provider's defaults. Returns the updated session.
+ */
+export async function handleSwitchProvider(sessionId: string, provider: string, port: number): Promise<Response> {
+  const session = sessions.get(sessionId);
+  if (!session) {
+    return Response.json({ error: 'Session not found' }, { status: 404, headers: corsHeaders });
+  }
+  if (!listProviders().includes(provider)) {
+    return Response.json({ error: `Unknown provider: ${provider}` }, { status: 400, headers: corsHeaders });
+  }
+  if ((session.provider || DEFAULT_PROVIDER) === provider) {
+    return Response.json(sessionToJSON(session, port), { headers: corsHeaders });
+  }
+  const from = session.provider || DEFAULT_PROVIDER;
+  if (session.providerSession) {
+    try { await session.providerSession.close(); } catch {}
+    session.providerSession = null;
+  }
+  clearPendingDecisionsForSession(sessionId, 'Switching provider');
+  session.provider = provider;
+  session.model = null;
+  session.effort = null;
+  session.claudeSessionId = null;
+  session.forkPending = false;
+  session.providerCwd = session.cwd;
+  session.replayDone = true;
+  log(`[${sessionId.slice(0, 8)}] Switching provider ${from} → ${provider}`);
+  startProviderSession(session, port);
   saveSessions();
   return Response.json(sessionToJSON(session, port), { headers: corsHeaders });
 }

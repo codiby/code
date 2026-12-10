@@ -52,7 +52,7 @@ import {
   handleRemovePublishedPort,
   publishedPortsFor,
 } from './handlers/published-ports';
-import { handleCreateSession, handleBranchSession, handleResumeSession, handleRestartSession, handleRenameSession, handleStopSession, handleDeleteSession, handleClearSession } from './handlers/sessions';
+import { handleCreateSession, handleBranchSession, handleResumeSession, handleRestartSession, handleSwitchProvider, handleRenameSession, handleStopSession, handleDeleteSession, handleClearSession } from './handlers/sessions';
 import {
   handleCancelAutomationRun,
   handleCreateAutomation,
@@ -1876,6 +1876,26 @@ app.put('/sessions/:id/notes', c => handleSessionNotes(c.req.param('id'), c.req.
 app.post('/sessions/:id/restart', async (c) => {
   const sid = c.req.param('id');
   const resp = await handleRestartSession(sid, server.port);
+  broadcastSessionList();
+  return resp;
+});
+
+// Move a session to another provider in place (the Rust app's provider menu).
+app.post('/sessions/:id/provider', async (c) => {
+  const sid = c.req.param('id');
+  const body = await c.req.raw.json().catch(() => ({})) as { provider?: unknown };
+  const provider = typeof body.provider === 'string' ? body.provider : '';
+  const before = sessions.get(sid)?.provider;
+  const resp = await handleSwitchProvider(sid, provider, server.port);
+  const after = sessions.get(sid)?.provider;
+  if (resp.ok && after && after !== before) {
+    // The new runtime starts without the earlier turns; say so in the thread.
+    const message: ChatMessage = {
+      id: randomUUID(), role: 'system', timestamp: Date.now(),
+      content: `Switched to ${after}. It starts a new conversation and does not see the earlier messages.`,
+    };
+    if (addMessage(sid, message)) broadcastToSession(sid, { type: 'message', sessionId: sid, message });
+  }
   broadcastSessionList();
   return resp;
 });

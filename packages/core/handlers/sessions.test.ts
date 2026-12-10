@@ -1,5 +1,5 @@
 import { expect, test } from 'bun:test';
-import { handleCreateSession } from './sessions';
+import { handleCreateSession, handleSwitchProvider } from './sessions';
 import { sessions } from '../session/sessions';
 import { setBridgeDeps } from '../provider/lifecycle';
 import { registerProvider } from '../provider/registry';
@@ -14,4 +14,52 @@ test('failed provider creation returns its cause and leaves no ghost session', a
     expect((await response.json() as any).error).toContain('CLI missing');
     expect([...sessions.keys()]).toEqual(before);
   }
+});
+
+function fakeProvider(name: string, spawned: string[], closed: string[]) {
+  return {
+    name,
+    spawn(opts: any) {
+      spawned.push(`${name}:${opts.resumeSessionId ?? 'fresh'}`);
+      return {
+        sessionId: 'x', provider: name,
+        async sendUserMessage() {}, async interrupt() {}, async setModel() {}, async setPermissionMode() {},
+        async close() { closed.push(name); },
+      };
+    },
+  } as any;
+}
+
+test('switching provider moves the session in place and starts the new runtime fresh', async () => {
+  setBridgeDeps({ broadcastToSession() {}, broadcastSessionList() {}, sendBrowserRequest() {} });
+  const spawned: string[] = [];
+  const closed: string[] = [];
+  registerProvider(fakeProvider('fake-a', spawned, closed));
+  registerProvider(fakeProvider('fake-b', spawned, closed));
+  const created = await handleCreateSession(new Request('http://localhost/sessions', { method: 'POST', body: JSON.stringify({ provider: 'fake-a', cwd: '/tmp' }) }), 3111);
+  expect(created.status).toBe(200);
+  const id = (await created.json() as any).id as string;
+  const s = sessions.get(id)!;
+  s.claudeSessionId = 'resume-token-of-a';
+  s.model = 'a-model';
+  s.effort = 'high';
+
+  const res = await handleSwitchProvider(id, 'fake-b', 3111);
+  expect(res.status).toBe(200);
+  expect((await res.json() as any).provider).toBe('fake-b');
+  expect(closed).toEqual(['fake-a']);
+  expect(spawned.at(-1)).toBe('fake-b:fresh');
+  expect(s.provider).toBe('fake-b');
+  expect(s.claudeSessionId).toBeNull();
+  expect(s.model).toBeNull();
+  expect(s.effort).toBeNull();
+
+  // Same provider again: nothing restarts.
+  const again = await handleSwitchProvider(id, 'fake-b', 3111);
+  expect(again.status).toBe(200);
+  expect(closed).toEqual(['fake-a']);
+
+  expect((await handleSwitchProvider(id, 'nope', 3111)).status).toBe(400);
+  expect((await handleSwitchProvider('missing', 'fake-a', 3111)).status).toBe(404);
+  sessions.delete(id);
 });
