@@ -190,6 +190,8 @@ import {
   isSubagentChatter,
 } from './session/state';
 import type { ChatMessage } from './session/state';
+import { onChecklistTurnEnd, takeChecklistNotices, getChecklist, commitChecklist, refreshChecklistSignals } from './session/checklist-store';
+import { applyUserOp, checklistToJSON, type UserOp } from './session/checklist';
 import { loadPRLinks, addPRLink, setPRLinks, removePRLink, getPRLinks, loadPreferences, savePreferences, loadKeybindings, saveKeybindings, loadTailscaleSettings, saveTailscaleSettings } from './session/storage';
 import type { PRLink } from './session/storage';
 import { handleMobileHome } from './handlers/mobile-home';
@@ -686,6 +688,8 @@ function withContextNotices(sessionId: string, text: string, origin: MessageOrig
   const notices = [
     viewerLocationReminder(sessionId),
     origin ? messageOriginReminder(sessionId, origin) : null,
+    // Checklist guard reminders and the user's checklist edits; consumed here.
+    takeChecklistNotices(sessionId),
   ].filter((notice): notice is string => notice !== null);
   return notices.length ? `${notices.join('\n\n')}\n\n${text}` : text;
 }
@@ -712,8 +716,12 @@ async function sendMessageToSession(
   session.replayDone = true;
 
   // Only a person typing carries an origin; resumes and agent dispatch do not,
-  // and get no notices.
-  const outgoing = opts.origin ? withContextNotices(sessionId, text, opts.origin) : text;
+  // and get no viewer/origin notices. They still get the checklist ones
+  // (session/checklist-store.ts): the guard applies to every turn.
+  const checklistNotice = opts.origin ? null : takeChecklistNotices(sessionId);
+  const outgoing = opts.origin
+    ? withContextNotices(sessionId, text, opts.origin)
+    : checklistNotice ? `${checklistNotice}\n\n${text}` : text;
   const meta = (opts.source || opts.origin)
     ? { ...(opts.source ? { source: opts.source } : {}), ...(opts.origin ? { origin: opts.origin } : {}) }
     : undefined;
@@ -749,6 +757,7 @@ setBridgeDeps({
   onTurnComplete: (sessionId, info) => {
     completeAutomationRun(sessionId, info);
     speakTurnResult(sessionId, info.resultText);
+    onChecklistTurnEnd(sessionId, info);
   },
   onError: (sessionId, error) => failAutomationRun(sessionId, error.message),
   onExit: (sessionId, code) => failAutomationRun(sessionId, `Provider exited with code ${code}`),
@@ -2542,7 +2551,35 @@ app.put('/pr-link/:sessionId', async (c) => {
     ? setPRLinks(sessionId, (body as { links: PRLink[] }).links)
     : addPRLink(sessionId, body as PRLink);
   broadcastPrLinks();
+  // A linked PR may tick the checklist's PR/CI/review/merge steps.
+  void refreshChecklistSignals(sessionId);
   return Response.json({ ok: true, links }, { headers: corsHeaders });
+});
+
+// ── Session checklist (user edits) ──────────────────────────────────────────
+// The agent writes the checklist through its tools (provider/checklist-tools.ts);
+// these are the user's edits from the pinned strip: tick/untick a step, add
+// one, or undo the agent's last change to the plan. The agent hears about them
+// at the start of its next turn (takeChecklistNotices).
+app.post('/session-checklist/:sessionId', async (c) => {
+  const sessionId = c.req.param('sessionId');
+  if (!sessions.has(sessionId)) return Response.json({ ok: false, error: 'Session not found' }, { status: 404, headers: corsHeaders });
+  const current = getChecklist(sessionId);
+  if (!current) return Response.json({ ok: false, error: 'This session has no checklist' }, { status: 404, headers: corsHeaders });
+  let body: Record<string, unknown>;
+  try { body = await c.req.raw.json() as Record<string, unknown>; } catch { body = {}; }
+  let op: UserOp;
+  if (body.op === 'toggle' && typeof body.step === 'string') op = { op: 'toggle', step: body.step };
+  else if (body.op === 'add' && typeof body.title === 'string') op = { op: 'add', title: body.title.slice(0, 80) };
+  else if (body.op === 'undo') op = { op: 'undo' };
+  else return Response.json({ ok: false, error: 'Expected {op:"toggle",step} | {op:"add",title} | {op:"undo"}' }, { status: 400, headers: corsHeaders });
+  const res = applyUserOp(current, op);
+  if ('error' in res) return Response.json({ ok: false, error: res.error }, { status: 400, headers: corsHeaders });
+  commitChecklist(sessionId, res.checklist);
+  return Response.json({ ok: true, checklist: checklistToJSON(res.checklist) }, { headers: corsHeaders });
+});
+app.get('/session-checklist/:sessionId', (c) => {
+  return Response.json({ checklist: checklistToJSON(getChecklist(c.req.param('sessionId'))) }, { headers: corsHeaders });
 });
 app.delete('/pr-link/:sessionId', (c) => {
   const url = new URL(c.req.url);

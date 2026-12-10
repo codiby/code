@@ -6,6 +6,7 @@
  * the underlying runtime changes from the Claude CLI to the Agent SDK.
  */
 
+import { turnTracker } from '../session/checklist';
 import { randomUUID } from 'crypto';
 import { ACCEPT_EDITS_TOOLS, ALWAYS_AUTO_APPROVE_TOOLS, MAIN_SESSION_ID, PLAN_DENY_TOOLS, PLAN_READ_ONLY_TOOLS, touchesProtectedPath, USER_INTERACTION_TOOLS } from '../config/config';
 import { log, logError } from '../lib/logger';
@@ -262,6 +263,9 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
         updateSessionState(session.id, s => ({ ...s, isStreaming: true, wasInterrupted: false }));
         deps.broadcastToSession(session.id, { type: 'status', sessionId: session.id, status: 'streaming' });
       }
+
+      // Feeds the "every working session has a plan" guard (session/checklist.ts).
+      turnTracker.noteToolUse(session.id, tool.name);
 
       const mode = session.permissionMode || 'default';
       const toolInput = (tool.input ?? {}) as Record<string, unknown>;

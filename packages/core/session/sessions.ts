@@ -8,6 +8,7 @@ import {
   storedLastUserMessageAt,
 } from './storage';
 import type { Session, PersistedSession, SessionStatus } from '../types';
+import { checklistToJSON, restoreChecklist } from './checklist';
 
 export const sessions = new Map<string, Session>();
 
@@ -26,6 +27,7 @@ export function saveSessions() {
     disposableTtlMs: s.disposableTtlMs ?? null,
     forkPending: s.forkPending || undefined,
     handoffFrom: s.handoffFrom || undefined,
+    checklist: s.checklist ?? undefined,
   }));
   try {
     mkdirSync(CODIBY_DIR, { recursive: true });
@@ -104,6 +106,7 @@ export function loadSessions() {
         disposableTtlMs: p.disposableTtlMs ?? null,
         forkPending: p.forkPending || undefined,
         handoffFrom: p.handoffFrom || undefined,
+        checklist: restoreChecklist(p.checklist),
       });
     }
     log(`[persist] Loaded ${data.length} sessions`);
@@ -192,6 +195,11 @@ export function setStatusBroadcaster(fn: () => void) {
   broadcastSessionList = fn;
 }
 
+/** Repaint every client's session list (no-op until index.ts wires it). */
+export function notifySessionList() {
+  broadcastSessionList?.();
+}
+
 /** If the session is archived, flip it back to `open` and repaint the
  *  sidebar. Called when an archived conversation receives a new incoming
  *  message so it resurfaces in the session list automatically. Returns true
@@ -229,5 +237,6 @@ export function sessionToJSON(s: Session, port: number) {
     effort: s.effort || null,
     provider: s.provider || 'claude',
     disposable_ttl_ms: s.disposableTtlMs ?? null,
+    checklist: checklistToJSON(s.checklist),
   };
 }

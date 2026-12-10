@@ -727,17 +727,27 @@ impl CodibyApp {
                     .flex()
                     .child(
                         div()
-                            .id("chat-scroll")
-                            .relative()
-                            .track_focus(&self.thread_focus)
-                            .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
-                            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.thread_focus.focus(window, cx)))
-                            .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
                             .flex_1()
                             .min_w_0()
                             .h_full()
-                            .child(thread)
-                            .children(self.render_chat_find(cx)),
+                            .flex()
+                            .flex_col()
+                            .children(self.render_checklist_strip(id, cx))
+                            .child(
+                                div()
+                                    .id("chat-scroll")
+                                    .relative()
+                                    .track_focus(&self.thread_focus)
+                                    .key_context(if self.quotes.bar.is_some() { "ChatThread SelectionBar" } else { "ChatThread" })
+                                    .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.thread_focus.focus(window, cx)))
+                                    .on_scroll(cx.listener(|this, _, _, cx| this.dismiss_selection_bar(cx)))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .w_full()
+                                    .child(thread)
+                                    .children(self.render_chat_find(cx)),
+                            )
                     )
                     .children(self.render_drawer(false, cx)),
             )
@@ -1076,6 +1086,7 @@ impl CodibyApp {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .children(self.render_checklist_strip(sid, cx))
                     .child(div().flex_1().min_h_0().min_w_0().flex().child(scroll_box))
                     .child(bottom)
                     .into_any_element()
@@ -1651,7 +1662,7 @@ pub(crate) fn thought_row_in_list(id: &str, text: &str, pane_list: Option<ListSt
 }
 
 /// Animated teal loader matching Electron's `ToolSteps` (`RunLine`) spinner.
-fn tool_spinner(id: impl Into<ElementId>) -> impl IntoElement {
+pub(crate) fn tool_spinner(id: impl Into<ElementId>) -> impl IntoElement {
     div()
         .size(px(16.))
         .flex_none()

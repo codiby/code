@@ -1,6 +1,7 @@
 import type { ChildProcess } from 'child_process';
 import type { ProviderSession } from './provider/types';
 import type { PtyHandle } from './process/pty';
+import type { Checklist } from './session/checklist';
 
 /** A configured remote — points at an entry in the user's ~/.ssh/config. */
 export type Remote = {
@@ -101,6 +102,8 @@ export type Session = {
    *  the next fresh spawn gets the transcript in its system prompt
    *  (provider/handoff.ts). Cleared once the new provider reports its id. */
   handoffFrom?: string | null;
+  /** What is left to finish this session's work (session/checklist.ts). Persisted. */
+  checklist?: Checklist | null;
 };
 
 export type PersistedSession = {
@@ -127,6 +130,7 @@ export type PersistedSession = {
   disposableTtlMs?: number | null;
   forkPending?: boolean;
   handoffFrom?: string | null;
+  checklist?: Checklist | null;
 };
 
 export interface TrackedProcess {

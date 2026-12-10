@@ -8,7 +8,7 @@
 
 use std::collections::HashSet;
 
-use crate::api::{ChatMessage, QueuedMessage};
+use crate::api::{ChatMessage, QueuedMessage, TodoItem};
 
 #[derive(Default)]
 pub(crate) struct Chat {
@@ -29,6 +29,8 @@ pub(crate) struct Chat {
     /// User messages waiting in the bridge's turn queue, shown after the
     /// live reply until they ship.
     pub(crate) queued: Vec<QueuedMessage>,
+    /// The agent's per-turn todo list (`ui.todos`, then `todos` frames).
+    pub(crate) todos: Vec<TodoItem>,
     /// Bumped whenever `messages` changes in place.
     pub(crate) rev: u64,
 }

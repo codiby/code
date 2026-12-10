@@ -125,6 +125,7 @@ const AGENT_INTERNAL = new Set([
   'TodoWrite', 'Task', 'Agent', 'TaskOutput', 'TaskStop', 'KillShell', 'KillBash', 'Skill', 'EnterPlanMode', 'ToolSearch',
   // codiby-code-sdk bookkeeping
   'rename_session', 'post_system_note', 'post_image_to_session', 'suggest_archive', 'suggest_new_session',
+  'checklist_plan', 'checklist_update', 'checklist_get', 'handoff_note',
   'mockup_write', 'mockup_edit', 'mockup_read', 'set_target', 'add_requirements', 'edit_requirement',
   'attach_requirement_image', 'propose_change', 'open_file_in_editor', 'kill_terminal',
 ]);

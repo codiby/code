@@ -1303,17 +1303,49 @@ impl CodibyApp {
             }))
             .child(icon(IconName::Pin, 11., if pinned { pal.accent } else { theme::zinc_500() }));
 
+        // A session with a checklist gets its progress pips in place of the
+        // age and a second line saying where it stands.
+        let checklist = s.checklist.as_ref();
+        let pips = checklist.and_then(CodibyApp::checklist_pips);
+        let status_line = checklist.and_then(|c| CodibyApp::checklist_row_line(c, dot == Dot::Working));
+        let two_lines = status_line.is_some();
+
+        let line1 = div()
+            .w_full()
+            .h(px(if two_lines { 20. } else { 30. }))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .size(px(7.))
+                    .flex_none()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(dot_color)
+                    .when(dot_filled, |d| d.bg(dot_color)),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
+            .children(draft_badge)
+            .children(self.session_remote_badge(s))
+            .child(close_btn)
+            .children(pips)
+            .when(pinned || active, |d| d.child(pin_btn))
+            .when(!active && !pinned && checklist.is_none(), |d| {
+                d.child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child(age))
+            });
+
         div()
             .id(SharedString::from(format!("tab-{}", s.id)))
             .group("tab")
             .w_full()
-            .h(px(30.))
+            .map(|d| if two_lines { d.min_h(px(30.)).py(px(5.)).gap(px(1.)) } else { d.h(px(30.)) })
             .flex_none()
             .px(px(8.))
             .rounded(px(7.))
             .flex()
-            .items_center()
-            .gap(px(8.))
+            .flex_col()
+            .justify_center()
             .text_size(px(12.5))
             .text_color(if active || menu_open { theme::zinc_100() } else { theme::zinc_400() })
             .when(active || menu_open, |d| {
@@ -1349,23 +1381,8 @@ impl CodibyApp {
             .on_drop(cx.listener(move |this, drag: &DraggedSession, _, cx| {
                 this.group_session_into(&drag.id, &drop_id, cx);
             }))
-            .child(
-                div()
-                    .size(px(7.))
-                    .flex_none()
-                    .rounded_full()
-                    .border_1()
-                    .border_color(dot_color)
-                    .when(dot_filled, |d| d.bg(dot_color)),
-            )
-            .child(div().flex_1().min_w_0().truncate().child(s.name.clone()))
-            .children(draft_badge)
-            .children(self.session_remote_badge(s))
-            .child(close_btn)
-            .when(pinned || active, |d| d.child(pin_btn))
-            .when(!active && !pinned, |d| {
-                d.child(div().text_size(px(10.5)).text_color(theme::zinc_500()).child(age))
-            })
+            .child(line1)
+            .children(status_line)
     }
 }
 

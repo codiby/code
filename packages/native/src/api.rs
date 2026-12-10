@@ -243,6 +243,135 @@ pub struct SessionInfo {
     /// Set on a disposable (a direct chat): archived after this long idle.
     #[serde(default)]
     pub disposable_ttl_ms: Option<f64>,
+    /// What is left to finish the session's ticket (`checklist`), or `None`
+    /// when the session has none. A malformed one reads as `None`.
+    #[serde(default, deserialize_with = "lenient")]
+    pub checklist: Option<Checklist>,
+}
+
+/// A session's agent checklist: the steps to finish its ticket, the last
+/// handoff and the last change to the plan.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Checklist {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub goal: String,
+    #[serde(default)]
+    pub ticket: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub steps: Vec<ChecklistStep>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub handoff: Option<Handoff>,
+    #[serde(default, deserialize_with = "lenient")]
+    pub last_change: Option<LastChange>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub updated_at: f64,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct ChecklistStep {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub id: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub title: String,
+    /// `agent` | `user`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub owner: String,
+    /// `todo` | `active` | `done` | `waiting` | `skipped`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub status: String,
+    #[serde(default)]
+    pub evidence: Option<String>,
+    #[serde(default)]
+    pub ask: Option<String>,
+    #[serde(default)]
+    pub reason: Option<String>,
+    /// `template` | `agent` | `user`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub added_by: String,
+    #[serde(default, deserialize_with = "lenient")]
+    pub signal: Option<StepSignal>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct StepSignal {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub kind: String,
+    #[serde(default)]
+    pub column: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct Handoff {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub did: String,
+    #[serde(default)]
+    pub next_for_user: Option<String>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub at: f64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub source: String,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct LastChange {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub at: f64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub by: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub summary: String,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub can_undo: bool,
+}
+
+/// One item of the agent's per-turn todo list (`TodoWrite`).
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+pub struct TodoItem {
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub content: String,
+    /// `pending` | `in_progress` | `completed`.
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub status: String,
+    #[serde(default, rename = "activeForm")]
+    pub active_form: Option<String>,
+}
+
+/// `todos` as the bridge sends them; anything malformed reads as empty.
+pub fn todos_of(v: Option<&Value>) -> Vec<TodoItem> {
+    let Some(arr) = v.and_then(Value::as_array) else { return Vec::new() };
+    arr.iter().filter_map(|t| serde_json::from_value(t.clone()).ok()).collect()
+}
+
+/// An optional field that falls back to `None` rather than failing the whole
+/// record when its shape is not the expected one.
+fn lenient<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned,
+{
+    let v = Value::deserialize(d)?;
+    Ok(if v.is_null() { None } else { serde_json::from_value(v).ok() })
+}
+
+/// `POST /session-checklist/:sessionId` with one edit (`toggle`, `add`,
+/// `undo`): the updated checklist, or the bridge's reason for refusing it.
+/// Blocking.
+pub fn checklist_op(port: u16, session_id: &str, op: &Value) -> Result<Option<Checklist>, String> {
+    if port == 0 {
+        return Err("Host unreachable".into());
+    }
+    let path = format!("/session-checklist/{}", crate::app::urlencode(session_id));
+    let mut res = lenient_agent(Some(Duration::from_secs(30))).post(url(port, &path)).send_json(op).map_err(|e| e.to_string())?;
+    let status = res.status().as_u16();
+    let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
+    if !(200..300).contains(&status) {
+        return Err(refusal(status, &text));
+    }
+    let v: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if v.get("ok").and_then(Value::as_bool) == Some(false) {
+        return Err(v.get("error").and_then(Value::as_str).unwrap_or("refused").to_owned());
+    }
+    Ok(v.get("checklist").filter(|c| !c.is_null()).and_then(|c| serde_json::from_value(c.clone()).ok()))
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -358,6 +487,8 @@ pub enum Event {
         queued: Vec<QueuedMessage>,
         draft_input: Option<String>,
         slash_commands: Vec<String>,
+        /// `ui.todos`: the agent's per-turn todo list.
+        todos: Vec<TodoItem>,
     },
     Message { session_id: String, message: ChatMessage },
     PartialText { session_id: String, text: String },
@@ -366,6 +497,8 @@ pub enum Event {
     Status { session_id: String, status: String, has_queued: bool },
     Queue { session_id: String, queue: Vec<QueuedMessage> },
     SessionName { session_id: String, name: String },
+    /// `todos`: the agent's per-turn todo list changed.
+    Todos { session_id: String, todos: Vec<TodoItem> },
     /// Any other frame, untouched, for modules that consume it
     /// (`inbox_item`, `permission_request`, `todos`, …).
     Raw { kind: String, frame: Value },
@@ -728,8 +861,10 @@ fn parse(text: &str) -> Option<Event> {
                 queued: queue_of(st.get("queuedMessages")),
                 draft_input,
                 slash_commands,
+                todos: todos_of(st.pointer("/ui/todos")),
             }
         }
+        "todos" => Event::Todos { session_id: sid(), todos: todos_of(v.get("todos")) },
         "message" => Event::Message {
             session_id: sid(),
             message: serde_json::from_value(v.get("message")?.clone()).ok()?,

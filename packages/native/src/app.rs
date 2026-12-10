@@ -109,6 +109,9 @@ pub struct CodibyApp {
     pub(crate) composer_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
     /// The selection bar and the quotes waiting in composers (`quote_ui.rs`).
     pub(crate) quotes: crate::quote_ui::Quotes,
+    /// The agent checklist strip: which sessions show it expanded, and the
+    /// "Add a step" input (`checklist_ui.rs`).
+    pub(crate) checklist: crate::checklist_ui::ChecklistUi,
     /// Root focus handle so window-wide shortcuts (⌘B, ⌘K, ⌃1–9) always work
     /// even when neither the composer nor thread holds focus.
     pub(crate) root_focus: FocusHandle,
@@ -279,6 +282,7 @@ impl CodibyApp {
             general_menu: None,
             composer_bounds: Default::default(),
             quotes: Default::default(),
+            checklist: Default::default(),
             root_focus: cx.focus_handle(),
             thread_focus: cx.focus_handle(),
             esc_armed: None,
@@ -350,6 +354,7 @@ impl CodibyApp {
                 queued,
                 draft_input,
                 slash_commands,
+                todos,
             } => {
                 self.activity_snapshot(&session_id, perm_request.is_some(), interrupted);
                 if !slash_commands.is_empty() {
@@ -366,6 +371,7 @@ impl CodibyApp {
                 }
                 let chat = self.chats.entry(session_id.clone()).or_default();
                 chat.apply_state(messages, total_messages, partial_text, partial_thinking, streaming, queued);
+                chat.todos = todos;
                 let parsed_perm = perm_request.as_ref().and_then(crate::permission::PermRequest::parse);
                 if let Some(ref req) = parsed_perm {
                     let sname = self
@@ -416,6 +422,9 @@ impl CodibyApp {
                     s.name = name;
                 }
                 self.rebuild_sections();
+            }
+            Event::Todos { session_id, todos } => {
+                self.chats.entry(session_id).or_default().todos = todos;
             }
             // Terminal output repaints its own view; the app around it is unchanged.
             Event::Raw { kind, frame } if kind == "terminal_data" => {

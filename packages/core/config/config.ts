@@ -126,6 +126,14 @@ export const ALWAYS_AUTO_APPROVE_TOOLS = new Set([
   // Same for offering a new session: it shows a card, and creating the
   // session takes the user's click.
   'mcp__codiby-code__suggest_new_session',
+  // The session checklist and its handoff note (session/checklist.ts) only
+  // write to this session's own record and repaint the pinned strip. The
+  // agent is told to call handoff_note at the end of every turn, so an
+  // approval card here would sit in front of the user on every reply.
+  'mcp__codiby-code__checklist_plan',
+  'mcp__codiby-code__checklist_update',
+  'mcp__codiby-code__checklist_get',
+  'mcp__codiby-code__handoff_note',
 ]);
 
 /**

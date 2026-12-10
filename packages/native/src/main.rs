@@ -19,6 +19,7 @@ mod browser;
 mod browser_window;
 mod chat;
 mod chat_state;
+mod checklist_ui;
 mod direct;
 mod dock;
 mod dock_panes;
