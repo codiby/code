@@ -124,12 +124,19 @@ export function loadSessions() {
  * Deliberately left alone:
  *  - the main session, whose id the Telegram bridge references externally;
  *  - remote sessions, whose transcript lives on the other machine and would
- *    never show up in the local message log.
+ *    never show up in the local message log;
+ *  - sessions touched in the last `PRUNE_GRACE_MS`. The first message is only
+ *    logged once the provider has started and echoed it, so a bridge that
+ *    restarts in that window (a crash, the app replacing a hung sidecar)
+ *    would otherwise delete the session the user just wrote to.
  */
-export function pruneEmptySessions() {
+export const PRUNE_GRACE_MS = 60 * 60 * 1000;
+
+export function pruneEmptySessions(now = Date.now()) {
   const pruned: string[] = [];
   for (const s of sessions.values()) {
     if (s.id === MAIN_SESSION_ID || s.remoteId) continue;
+    if (now - Math.max(s.createdAt || 0, s.updatedAt || 0) < PRUNE_GRACE_MS) continue;
     if (hasStoredMessages(s.id)) continue;
     // An unsent draft still counts as work in progress.
     const ui = loadUIState(s.id);

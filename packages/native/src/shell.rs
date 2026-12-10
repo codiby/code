@@ -355,16 +355,65 @@ fn spawn_sidecar() -> Option<u16> {
     Some(port)
 }
 
+/// Supervisor checks before a live but unresponsive bridge is replaced. One
+/// slow `/health` is normal: a session start walks the tree, loads MCP config
+/// and spawns the provider on the bridge's only thread, and killing it then
+/// took every running turn and the just-created session down with it.
+const SUPERVISOR_MAX_MISSES: u32 = 3;
+const SUPERVISOR_HEALTH_MS: u64 = 3_000;
+
+/// One supervisor tick: whether to respawn. `alive` is `Some` only for a
+/// sidecar this app spawned; a dead process is replaced right away.
+fn supervise_step(misses: &mut u32, alive: Option<bool>, healthy: bool) -> bool {
+    if alive == Some(false) {
+        *misses = 0;
+        return true;
+    }
+    if healthy {
+        *misses = 0;
+        return false;
+    }
+    *misses += 1;
+    if *misses >= SUPERVISOR_MAX_MISSES {
+        *misses = 0;
+        return true;
+    }
+    false
+}
+
+/// `Some(alive)` for the sidecar this app spawned, `None` when it uses a
+/// bridge someone else runs.
+fn sidecar_alive() -> Option<bool> {
+    let slot = SIDECAR_CHILD.get()?;
+    let mut g = slot.lock().ok()?;
+    let child = g.as_mut()?;
+    Some(matches!(child.try_wait(), Ok(None)))
+}
+
 fn start_sidecar_supervisor() {
     std::thread::Builder::new()
         .name("codiby-sidecar-sup".into())
-        .spawn(|| loop {
-            std::thread::sleep(Duration::from_secs(15));
-            let p = RESOLVED_PORT.load(Ordering::Relaxed);
-            if p > 0 && !health_check(p) {
-                log_main(&format!("embedded sidecar port {p} unhealthy; respawning"));
-                if let Some(next) = spawn_sidecar() {
-                    RESOLVED_PORT.store(next, Ordering::Relaxed);
+        .spawn(|| {
+            let mut misses = 0;
+            loop {
+                std::thread::sleep(Duration::from_secs(15));
+                let p = RESOLVED_PORT.load(Ordering::Relaxed);
+                if p == 0 {
+                    continue;
+                }
+                let alive = sidecar_alive();
+                let healthy = alive != Some(false) && api::get_json_within(p, "/health", SUPERVISOR_HEALTH_MS).is_ok();
+                if !healthy && alive != Some(false) {
+                    log_main(&format!("bridge on port {p} slow to answer /health ({}/{SUPERVISOR_MAX_MISSES})", misses + 1));
+                }
+                if supervise_step(&mut misses, alive, healthy) {
+                    log_main(&format!(
+                        "embedded sidecar port {p} {}; respawning",
+                        if alive == Some(false) { "exited" } else { "unresponsive" }
+                    ));
+                    if let Some(next) = spawn_sidecar() {
+                        RESOLVED_PORT.store(next, Ordering::Relaxed);
+                    }
                 }
             }
         })
@@ -727,6 +776,24 @@ impl gpui_kit::Render for PluginOAuthView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn supervisor_tolerates_slow_health_but_replaces_a_dead_or_hung_bridge() {
+        let mut misses = 0;
+        // Two slow answers in a row, then a good one: never respawned.
+        assert!(!supervise_step(&mut misses, Some(true), false));
+        assert!(!supervise_step(&mut misses, Some(true), false));
+        assert!(!supervise_step(&mut misses, Some(true), true));
+        assert_eq!(misses, 0);
+        // Three in a row: hung, respawn.
+        assert!(!supervise_step(&mut misses, Some(true), false));
+        assert!(!supervise_step(&mut misses, Some(true), false));
+        assert!(supervise_step(&mut misses, Some(true), false));
+        // The process exited: respawn at once.
+        assert!(supervise_step(&mut misses, Some(false), false));
+        // Someone else's bridge (no child): same three-strike rule.
+        assert!(!supervise_step(&mut misses, None, false));
+    }
 
     #[::core::prelude::v1::test]
     fn validates_plugin_oauth_spec() {
