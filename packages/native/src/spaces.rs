@@ -109,6 +109,16 @@ pub(crate) struct SpacesState {
     /// Undo toast after clicking "Clear" on Today sessions.
     pub clear_toast: Option<ClearToast>,
     toast_gen: u64,
+    /// The pointer is on a split pane's drag grip: the pane header must not
+    /// start a window move, or it would swallow the drag.
+    pub split_grip_hover: bool,
+}
+
+/// A split pane being dragged by its grip to a new position.
+#[derive(Clone)]
+pub(crate) struct SplitPaneDrag {
+    pub id: String,
+    pub title: String,
 }
 
 /// Normalizes a project color name from `prefs.projects` or a custom swatch id.
@@ -289,6 +299,32 @@ pub(crate) fn ungroup_from_split(groups: &mut Vec<Vec<String>>, id: &str) -> boo
     *groups != before
 }
 
+/// Moves `id` to where `target` sits in their shared split group, shifting
+/// the panes in between. False when they aren't in the same group or are the
+/// same pane.
+pub(crate) fn move_in_split(groups: &mut [Vec<String>], id: &str, target: &str) -> bool {
+    if id == target {
+        return false;
+    }
+    let Some(g) = groups.iter_mut().find(|g| g.iter().any(|x| x == id) && g.iter().any(|x| x == target)) else {
+        return false;
+    };
+    let from = g.iter().position(|x| x == id).unwrap();
+    let to = g.iter().position(|x| x == target).unwrap();
+    let moved = g.remove(from);
+    g.insert(to, moved);
+    true
+}
+
+/// Swaps `id` with the pane to its right (the last pane with the one to its left).
+pub(crate) fn swap_in_split(groups: &mut [Vec<String>], id: &str) -> bool {
+    let Some(g) = groups.iter_mut().find(|g| g.iter().any(|x| x == id)) else { return false };
+    let i = g.iter().position(|x| x == id).unwrap();
+    let j = if i + 1 < g.len() { i + 1 } else if i > 0 { i - 1 } else { return false };
+    g.swap(i, j);
+    true
+}
+
 /// Drops archived/deleted sessions from split groups, dissolving any under 2.
 pub(crate) fn prune_split_groups(groups: &mut Vec<Vec<String>>, open_ids: &HashSet<&str>) -> bool {
     let before = groups.clone();
@@ -372,6 +408,22 @@ impl CodibyApp {
     }
 
     /// Removes `id` from its split group back into a standalone sidebar session.
+    /// Drops split pane `id` where `target` is (drag to reorder).
+    pub(crate) fn reorder_split_pane(&mut self, id: &str, target: &str, cx: &mut Context<Self>) {
+        if move_in_split(&mut self.spaces.split_groups, id, target) {
+            self.save_split_groups();
+            cx.notify();
+        }
+    }
+
+    /// Swaps split pane `id` with its neighbour (the swap button).
+    pub(crate) fn swap_split_pane(&mut self, id: &str, cx: &mut Context<Self>) {
+        if swap_in_split(&mut self.spaces.split_groups, id) {
+            self.save_split_groups();
+            cx.notify();
+        }
+    }
+
     pub(crate) fn ungroup_session(&mut self, id: &str, cx: &mut Context<Self>) {
         self.spaces.session_menu = None;
         let old_siblings: Vec<String> = self
@@ -1318,6 +1370,34 @@ impl CodibyApp {
 mod tests {
     use super::*;
     use std::prelude::v1::test;
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn move_in_split_reorders_within_the_group() {
+        let mut g = vec![ids(&["a", "b", "c"]), ids(&["x", "y"])];
+        assert!(move_in_split(&mut g, "c", "a"));
+        assert_eq!(g[0], ids(&["c", "a", "b"]));
+        assert!(move_in_split(&mut g, "c", "b"));
+        assert_eq!(g[0], ids(&["a", "b", "c"]));
+        // Other group, same pane, unknown: untouched.
+        assert!(!move_in_split(&mut g, "a", "x"));
+        assert!(!move_in_split(&mut g, "a", "a"));
+        assert!(!move_in_split(&mut g, "zz", "a"));
+        assert_eq!(g, vec![ids(&["a", "b", "c"]), ids(&["x", "y"])]);
+    }
+
+    #[test]
+    fn swap_in_split_takes_the_right_neighbour_or_the_left_one_at_the_end() {
+        let mut g = vec![ids(&["a", "b", "c"])];
+        assert!(swap_in_split(&mut g, "a"));
+        assert_eq!(g[0], ids(&["b", "a", "c"]));
+        assert!(swap_in_split(&mut g, "c"));
+        assert_eq!(g[0], ids(&["b", "c", "a"]));
+        assert!(!swap_in_split(&mut g, "nope"));
+    }
 
     fn dummy_session(id: &str) -> SessionInfo {
         serde_json::from_value(json!({"id": id, "name": id, "cwd": "/tmp"})).unwrap()

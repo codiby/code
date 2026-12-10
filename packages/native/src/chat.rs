@@ -809,6 +809,8 @@ impl CodibyApp {
                     cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
                         if this.active.as_deref() != Some(focus_id.as_str()) {
                             this.select_session(focus_id.clone(), cx);
+                        } else if this.spaces.split_grip_hover {
+                            // The grip starts a pane drag, not a window move.
                         } else if ev.click_count == 2 {
                             window.titlebar_double_click();
                         } else {
@@ -828,6 +830,26 @@ impl CodibyApp {
                             d.children(self.render_sidebar_expand_btn(cx))
                                 .child(self.render_space_switcher_chip(cx))
                         })
+                        .child(
+                            div()
+                                .id(SharedString::from(format!("split-grip-{sid}")))
+                                .flex_none()
+                                .h(px(22.))
+                                .w(px(14.))
+                                .rounded(px(5.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_grab()
+                                .hover(|s| s.bg(theme::card_surface_2()))
+                                .tooltip(|window, cx| Tooltip::new("Drag to reorder").build(window, cx))
+                                .on_hover(cx.listener(|this, hovered: &bool, _, _| this.spaces.split_grip_hover = *hovered))
+                                .on_drag(crate::spaces::SplitPaneDrag { id: sid.clone(), title: title.to_string() }, |d, _, _, cx| {
+                                    let name = d.title.clone();
+                                    cx.new(move |_| crate::groups_ui::GroupDragGhost(name))
+                                })
+                                .child(icon(IconName::GripVertical, 12., theme::ink_muted())),
+                        )
                         .child(
                             div()
                                 .size(px(6.5))
@@ -883,6 +905,29 @@ impl CodibyApp {
                             .children(self.render_remote_status())
                             .when(!self.connected, |d| d.child(div().size(px(6.5)).rounded_full().bg(theme::dot_err())))
                             .child(self.render_header_chips(cx))
+                        })
+                        .child({
+                            let swap_id = sid.clone();
+                            let last = slot + 1 == n;
+                            div()
+                                .id(SharedString::from(format!("split-swap-{sid}")))
+                                .size(px(22.))
+                                .flex_none()
+                                .rounded(px(6.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .hover(|s| s.bg(theme::card_surface_2()))
+                                .cursor_pointer()
+                                .tooltip(move |window, cx| {
+                                    Tooltip::new(if last { "Swap with the pane on the left" } else { "Swap with the pane on the right" }).build(window, cx)
+                                })
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.stop_propagation();
+                                    this.swap_split_pane(&swap_id, cx);
+                                }))
+                                .child(icon(IconName::ArrowLeftRight, 12., theme::ink_muted()))
                         })
                         .child(
                             div()
@@ -1036,9 +1081,19 @@ impl CodibyApp {
                     .into_any_element()
             };
 
+            let drop_target = sid.clone();
+            let over_target = sid.clone();
+            let accent = pal.accent;
             let agent_card = crate::ui::card(theme::chat_card_bg())
                 .id(SharedString::from(format!("split-card-{sid}")))
                 .relative()
+                .drag_over::<crate::spaces::SplitPaneDrag>(move |s, d, _, _| {
+                    if d.id != over_target { s.border_2().border_color(accent) } else { s }
+                })
+                .on_drop(cx.listener(move |this, d: &crate::spaces::SplitPaneDrag, _, cx| {
+                    this.spaces.split_grip_hover = false;
+                    this.reorder_split_pane(&d.id, &drop_target, cx);
+                }))
                 .flex_1()
                 .min_w_0()
                 .h_full()
