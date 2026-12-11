@@ -34,7 +34,7 @@ const ok = (text: string): CallToolResult => ({ content: [{ type: 'text', text }
 const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
 
 export const CHECKLIST_PLAN_DESCRIPTION = [
-  'Create the checklist of what is left to finish the work this session is for. The app pins it above the chat and shows its progress in the sidebar, so the user can see where this session stands without asking you.',
+  'Create the checklist of what is left to finish the work this session is for. The app pins it above the chat and shows its progress in the sidebar, so the user can see where this session stands without asking you. It mirrors the conversation and never replaces it: what the user must know or do goes in your chat reply.',
   '',
   'Call it ONCE, as soon as you know what the work is (after reading the ticket or the first request), before changing anything. Start from a template and fit it to the work: drop steps that do not apply, add the ones this work needs, rename steps to say what they mean here.',
   '- Ticket: Implement the change → Tests pass → PR opened → Code review approved → QA → Ready to release',
@@ -51,7 +51,7 @@ export const CHECKLIST_UPDATE_DESCRIPTION = [
   'Ops (`step` takes a step id like "s3" or its title):',
   '- start {step}: the step you are working on now (one at a time).',
   '- done {step, evidence}: the moment it is true, with evidence the user can trust ("CI green on a1b2c3", "PR #412", "3 files, +84 −12").',
-  '- wait {step, ask}: the step needs the user (approval, review, QA, a decision); `ask` says exactly what they must do.',
+  '- wait {step, ask}: the step needs the user (approval, review, QA, a decision); `ask` says exactly what they must do. Ask it in your chat reply too, in full: `ask` only repeats it for the checklist.',
   '- add {title, reason, after?, owner?, signal?}: a step the work turned out to need.',
   '- skip {step, reason}: a step that no longer applies. Never drop a step silently; skip it.',
   '- reopen {step, reason}: a done step that broke.',
@@ -67,6 +67,8 @@ export const HANDOFF_NOTE_DESCRIPTION = [
   '`next_for_user`: the one thing the user must do next, if any ("Approve the DB migration", "Review PR #412"). Omit it when the next move is yours.',
   '',
   'Shown as "Where you left off" above the chat and on the session\'s row in the sidebar. Same language as the conversation.',
+  '',
+  'It summarizes your reply for a glance later; it never replaces it. Anything in `next_for_user` must already be in your chat reply, with its context. Do not refer to this note from the chat.',
 ].join('\n');
 
 export const CHECKLIST_GET_DESCRIPTION =
