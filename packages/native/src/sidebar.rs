@@ -218,8 +218,7 @@ impl CodibyApp {
             .gap(px(5.))
             .child(fav_tile("fav-inbox", IconName::Inbox, "Inbox", NavView::Inbox, inbox_badge))
             .child(fav_tile("fav-board", IconName::SquareKanban, "Board", NavView::Board, None))
-            .child(fav_tile("fav-agent", IconName::Bot, "Agent", NavView::Agent, agent_dot))
-            .child(fav_tile("fav-archived", IconName::Archive, "Archived", NavView::Archived, None));
+            .child(fav_tile("fav-agent", IconName::Bot, "Agent", NavView::Agent, agent_dot));
 
         // 3. Active Space Header + Scrollable Content (Pinned vs. Today, or All Spaces).
         let space_header = self.render_space_header(&pal, cx);
@@ -719,6 +718,17 @@ impl CodibyApp {
                             .flex()
                             .items_center()
                             .gap(px(1.))
+                            // Archived sessions: a quiet entry here; the view itself is full size.
+                            .child(
+                                util_btn("archived", IconName::Archive)
+                                    .when(self.nav == NavView::Archived, |d| d.bg(pal.row_active))
+                                    .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Archived sessions").build(window, cx))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.nav = if this.nav == NavView::Archived { NavView::Sessions } else { NavView::Archived };
+                                        this.views_on_nav(this.nav, cx);
+                                        cx.notify();
+                                    })),
+                            )
                             .child(util_btn("memory", IconName::Brain).on_click(cx.listener(|this, _, window, cx| {
                                 this.open_modal(crate::overlays::Modal::Memory, window, cx)
                             })))
