@@ -1,4 +1,4 @@
-import { CodexAppServer, listCodexModels } from '../provider/codex-app-server';
+import { CodexAppServer, forgetCodexRuntime, listCodexModels } from '../provider/codex-app-server';
 
 export type CodexInfo = {
   available: boolean;
@@ -11,6 +11,8 @@ let inflight: Promise<CodexInfo> | null = null;
 /** Drops the cached catalog so the next read asks Codex again (`/restart`). */
 export function forgetCodexInfo(): void {
   cached = null;
+  // The user may have updated their Codex CLI: pick the newest runtime again.
+  forgetCodexRuntime();
 }
 
 export async function getCodexInfo(): Promise<CodexInfo> {

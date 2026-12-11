@@ -1,8 +1,9 @@
 /** Codex app-server JSONL transport. Keeps the return channel open for approvals. */
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs';
 import { createRequire } from 'node:module';
+import { homedir } from 'node:os';
 import { dirname, join, delimiter } from 'node:path';
 
 export type CodexModel = { id: string; model: string; displayName: string; hidden?: boolean; isDefault: boolean; supportedReasoningEfforts: { reasoningEffort: string; description: string }[] };
@@ -24,26 +25,128 @@ export interface CodexConnection {
 }
 export type CodexConnect = (handlers: CodexHandlers) => CodexConnection;
 
-export function codexRuntime(): { executable: string; env: NodeJS.ProcessEnv } {
-  const binary = process.platform === 'win32' ? 'codex.exe' : 'codex';
-  let nativeRoot = join(import.meta.dir, 'codex-runtime');
-  if (process.env.CODEX_BIN) return { executable: process.env.CODEX_BIN, env: process.env };
-  if (!existsSync(join(nativeRoot, 'bin', binary))) {
-    // Development: resolve the SDK's pinned optional native package. Packaged
-    // servers never enter this branch because they ship the whole runtime.
-    try {
-      const sdkRequire = createRequire(import.meta.resolve('@openai/codex-sdk'));
-      const cliRequire = createRequire(sdkRequire.resolve('@openai/codex/package.json'));
-      const pkg = cliRequire.resolve(`@openai/codex-${process.platform}-${process.arch}/package.json`);
-      const targets: Record<string, string> = { 'darwin-arm64': 'aarch64-apple-darwin', 'darwin-x64': 'x86_64-apple-darwin', 'linux-arm64': 'aarch64-unknown-linux-musl', 'linux-x64': 'x86_64-unknown-linux-musl', 'win32-arm64': 'aarch64-pc-windows-msvc', 'win32-x64': 'x86_64-pc-windows-msvc' };
-      nativeRoot = join(dirname(pkg), 'vendor', targets[`${process.platform}-${process.arch}`]!);
-    } catch {
-      const executable = Bun.which('codex');
-      if (executable) return { executable, env: process.env };
-      throw new Error('Codex runtime is missing. Reinstall Codiby Code or install the Codex CLI.');
-    }
+const BINARY = process.platform === 'win32' ? 'codex.exe' : 'codex';
+const TARGETS: Record<string, string> = { 'darwin-arm64': 'aarch64-apple-darwin', 'darwin-x64': 'x86_64-apple-darwin', 'linux-arm64': 'aarch64-unknown-linux-musl', 'linux-x64': 'x86_64-unknown-linux-musl', 'win32-arm64': 'aarch64-pc-windows-msvc', 'win32-x64': 'x86_64-pc-windows-msvc' };
+
+/** A Codex native runtime: `bin/codex`, `codex-path/` and `codex-package.json`. */
+export type CodexRoot = { root: string; version: string };
+
+/** `1.2.10` > `1.2.9`; pre-release tails (`-darwin-arm64`, `-alpha.1`) ignored. */
+export function compareVersions(a: string, b: string): number {
+  const parts = (v: string) => v.split('-')[0]!.split('.').map(n => parseInt(n, 10) || 0);
+  const [x, y] = [parts(a), parts(b)];
+  for (let i = 0; i < Math.max(x.length, y.length); i++) {
+    const d = (x[i] ?? 0) - (y[i] ?? 0);
+    if (d !== 0) return d;
   }
-  return { executable: join(nativeRoot, 'bin', binary), env: { ...process.env, PATH: `${join(nativeRoot, 'codex-path')}${delimiter}${process.env.PATH || ''}` } };
+  return 0;
+}
+
+/** The newest of `roots`; the first listed wins a tie (the bundled one). */
+export function newestRoot(roots: CodexRoot[]): CodexRoot | null {
+  return roots.reduce<CodexRoot | null>((best, r) => (!best || compareVersions(r.version, best.version) > 0 ? r : best), null);
+}
+
+function readRoot(root: string): CodexRoot | null {
+  if (!existsSync(join(root, 'bin', BINARY))) return null;
+  try {
+    const meta = JSON.parse(readFileSync(join(root, 'codex-package.json'), 'utf-8')) as { version?: string };
+    return meta.version ? { root, version: meta.version } : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The native runtime behind an npm/bun install of `@openai/codex`, from the
+ *  `codex` launcher on disk. Its own `bin/codex.js` needs node, which an app
+ *  opened from the Finder doesn't have on PATH, so go to the binary. */
+function rootFromLauncher(launcher: string): string | null {
+  try {
+    const script = realpathSync(launcher);
+    const pkgDir = dirname(dirname(script));
+    const pkg = createRequire(join(pkgDir, 'package.json')).resolve(`@openai/codex-${process.platform}-${process.arch}/package.json`);
+    return join(dirname(pkg), 'vendor', TARGETS[`${process.platform}-${process.arch}`]!);
+  } catch {
+    return null;
+  }
+}
+
+/** Codex installs the user maintains: PATH plus the usual global bin dirs,
+ *  which a Finder-launched app's PATH lacks. */
+function userLaunchers(home = homedir()): string[] {
+  const dirs = [
+    ...(process.env.PATH || '').split(delimiter),
+    join(home, '.bun', 'bin'),
+    join(home, '.local', 'bin'),
+    join(home, '.npm-global', 'bin'),
+    '/opt/homebrew/bin',
+    '/usr/local/bin',
+  ];
+  try {
+    const nvm = join(home, '.nvm', 'versions', 'node');
+    for (const v of readdirSync(nvm)) dirs.push(join(nvm, v, 'bin'));
+  } catch {}
+  return [...new Set(dirs.filter(Boolean).map(d => join(d, BINARY)))].filter(p => existsSync(p));
+}
+
+function bundledRoot(): string | null {
+  const packaged = join(import.meta.dir, 'codex-runtime');
+  if (existsSync(join(packaged, 'bin', BINARY))) return packaged;
+  // Development: the SDK's pinned optional native package.
+  try {
+    const sdkRequire = createRequire(import.meta.resolve('@openai/codex-sdk'));
+    const cliRequire = createRequire(sdkRequire.resolve('@openai/codex/package.json'));
+    const pkg = cliRequire.resolve(`@openai/codex-${process.platform}-${process.arch}/package.json`);
+    return join(dirname(pkg), 'vendor', TARGETS[`${process.platform}-${process.arch}`]!);
+  } catch {
+    return null;
+  }
+}
+
+let resolved: { executable: string; env: NodeJS.ProcessEnv; version: string | null } | null = null;
+
+/** Forget the chosen runtime so the next spawn looks again (`/restart`,
+ *  after the user updated their Codex CLI). */
+export function forgetCodexRuntime(): void {
+  resolved = null;
+}
+
+/**
+ * The Codex to run: the newest of the runtime shipped with the app and the
+ * ones the user installed. Models come from whichever runs, so a pinned
+ * bundle alone would never show the models a newer CLI already offers.
+ */
+export function codexRuntime(): { executable: string; env: NodeJS.ProcessEnv } {
+  if (process.env.CODEX_BIN) return { executable: process.env.CODEX_BIN, env: process.env };
+  if (resolved) return resolved;
+  const roots: CodexRoot[] = [];
+  const bundled = bundledRoot();
+  const b = bundled ? readRoot(bundled) : null;
+  if (b) roots.push(b);
+  for (const launcher of userLaunchers()) {
+    const root = rootFromLauncher(launcher);
+    const r = root ? readRoot(root) : null;
+    if (r && !roots.some(x => x.root === r.root)) roots.push(r);
+  }
+  const best = newestRoot(roots);
+  if (best) {
+    resolved = {
+      executable: join(best.root, 'bin', BINARY),
+      env: { ...process.env, PATH: `${join(best.root, 'codex-path')}${delimiter}${process.env.PATH || ''}` },
+      version: best.version,
+    };
+    return resolved;
+  }
+  // A native-binary install (Homebrew cask, manual download) on PATH.
+  const executable = Bun.which(BINARY);
+  if (executable) return { executable, env: process.env };
+  throw new Error('Codex runtime is missing. Reinstall Codiby Code or install the Codex CLI.');
+}
+
+/** Version of the runtime `codexRuntime()` picked, for logs and the UI. */
+export function codexRuntimeVersion(): string | null {
+  codexRuntime();
+  return resolved?.version ?? null;
 }
 
 export class CodexAppServer implements CodexConnection {
