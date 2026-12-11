@@ -105,9 +105,9 @@ import {
 import { configureRequirementsRunner } from './requirements/runner';
 import { listBrowserPreviews } from './provider/sdk-tools';
 import { handleListMcpServers, handleAddMcpServer, handleRemoveMcpServer } from './handlers/mcp-servers';
-import { getCodexInfo } from './handlers/codex-info';
+import { forgetCodexInfo, getCodexInfo } from './handlers/codex-info';
 import { handleSessionNotes } from './handlers/session-notes';
-import { getOpencodeInfo } from './handlers/opencode-info';
+import { forgetOpencodeInfo, getOpencodeInfo } from './handlers/opencode-info';
 import { getClaudeInfo } from './handlers/claude-info';
 import { getClaudeVersionStatus, runClaudeUpdate } from './handlers/claude-update';
 import { loadInterruptedTurns, getInterruptedTurns, clearInterruptedTurns } from './session/interrupted';
@@ -1884,6 +1884,11 @@ app.put('/sessions/:id/notes', c => handleSessionNotes(c.req.param('id'), c.req.
 
 app.post('/sessions/:id/restart', async (c) => {
   const sid = c.req.param('id');
+  // A restart is how the user picks up models released since the catalogs
+  // were read: let the next /providers/*/info ask the CLIs again. Claude's
+  // list arrives on its own once the new runtime is up (supported_models).
+  forgetCodexInfo();
+  forgetOpencodeInfo();
   const resp = await handleRestartSession(sid, server.port);
   broadcastSessionList();
   return resp;

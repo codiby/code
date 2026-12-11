@@ -87,6 +87,11 @@ async function fetchInfo(): Promise<OpenCodeInfo> {
   }
 }
 
+/** Drops the cached info so the next read asks OpenCode again (`/restart`). */
+export function forgetOpencodeInfo(): void {
+  cached = null;
+}
+
 export async function getOpencodeInfo(): Promise<OpenCodeInfo> {
   if (cached) return cached;
   if (inflight) return inflight;

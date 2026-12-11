@@ -745,6 +745,7 @@ impl CodibyApp {
     /// Calls `POST /sessions/:id/restart` and posts a system status note on failure/success.
     pub(crate) fn restart_session_by_id(&mut self, sid: String, cx: &mut Context<Self>) {
         let port = self.port_for(&sid);
+        let host = self.sessions.iter().find(|s| s.id == sid).and_then(|s| s.remote_id.clone());
         let sid_req = sid.clone();
         cx.spawn(async move |this, cx| {
             let res = cx
@@ -753,7 +754,12 @@ impl CodibyApp {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let text = match res {
-                    Ok(_) => "Session provider restarted.".to_owned(),
+                    Ok(_) => {
+                        // Models released since the lists were read show up
+                        // after a restart; the bridge dropped its catalogs.
+                        this.load_provider_info_for(host, port, cx);
+                        "Session provider restarted.".to_owned()
+                    }
                     Err(e) => format!("Could not restart session: {e}"),
                 };
                 let mut m = local_user_message(&new_message_id(), &text, Vec::new());

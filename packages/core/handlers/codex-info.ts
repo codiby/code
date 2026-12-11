@@ -8,6 +8,11 @@ export type CodexInfo = {
 let cached: { info: CodexInfo; expires: number } | null = null;
 let inflight: Promise<CodexInfo> | null = null;
 
+/** Drops the cached catalog so the next read asks Codex again (`/restart`). */
+export function forgetCodexInfo(): void {
+  cached = null;
+}
+
 export async function getCodexInfo(): Promise<CodexInfo> {
   if (cached && cached.expires > Date.now()) return cached.info;
   if (inflight) return inflight;

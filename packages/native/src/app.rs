@@ -437,10 +437,40 @@ impl CodibyApp {
         cx.notify();
     }
 
+    /// `supported_models`: a Claude runtime reported the SDK's live model
+    /// list (after a start or a /restart). It replaces the list for that
+    /// session's host, as `/providers/claude/info` would on the next read.
+    fn on_supported_models(&mut self, frame: &Value) {
+        let Some(sid) = frame.get("sessionId").and_then(Value::as_str) else { return };
+        let Some(session) = self.sessions.iter().find(|s| s.id == sid) else { return };
+        let provider = if session.provider.is_empty() { "claude" } else { session.provider.as_str() };
+        if provider != "claude" {
+            return;
+        }
+        let host = session.remote_id.clone();
+        let Some(list) = frame.get("models").and_then(|m| serde_json::from_value::<Vec<api::ModelChoice>>(m.clone()).ok()) else {
+            return;
+        };
+        if list.is_empty() {
+            return;
+        }
+        for m in &list {
+            self.model_labels.insert(m.id.clone(), m.label.clone());
+        }
+        self.launch.host_models.entry(host.clone()).or_default().insert("claude".to_owned(), list.clone());
+        if host.is_none() {
+            self.model_choices = list;
+        }
+    }
+
     /// Frames without a typed event. Each feature module claims its own kinds here.
     pub(crate) fn on_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         if self.on_browser_frame(kind, frame, cx) {
+            return;
+        }
+        if kind == "supported_models" {
+            self.on_supported_models(frame);
             return;
         }
         if kind == "permission_request" {
