@@ -1,7 +1,7 @@
 import { expect, test } from 'bun:test';
-import { handleCreateSession, handleSwitchProvider } from './sessions';
+import { handleCreateSession, handleRestartSession, handleSwitchProvider } from './sessions';
+import { setBridgeDeps, startProviderSession } from '../provider/lifecycle';
 import { sessions } from '../session/sessions';
-import { setBridgeDeps } from '../provider/lifecycle';
 import { registerProvider } from '../provider/registry';
 import { appendMessages } from '../session/storage';
 
@@ -69,5 +69,32 @@ test('switching provider moves the session in place and starts the new runtime f
 
   expect((await handleSwitchProvider(id, 'nope', 3111)).status).toBe(400);
   expect((await handleSwitchProvider('missing', 'fake-a', 3111)).status).toBe(404);
+  sessions.delete(id);
+});
+
+test('a restart hands the messages queued on the old runtime to the new one', async () => {
+  setBridgeDeps({ broadcastToSession() {}, broadcastSessionList() {}, sendBrowserRequest() {} });
+  const sent: string[] = [];
+  let spawns = 0;
+  registerProvider({
+    name: 'fake-queue',
+    spawn() {
+      spawns += 1;
+      const first = spawns === 1;
+      return {
+        sessionId: 'x', provider: 'fake-queue',
+        async sendUserMessage(input: any) { sent.push(`${first ? 'old' : 'new'}:${input.id}:${input.text}`); },
+        getQueuedMessages: () => (first ? [{ id: 'q1', content: 'en que quedo?', timestamp: 1 }] : []),
+        async interrupt() {}, async setModel() {}, async setPermissionMode() {}, async close() {},
+      };
+    },
+  } as any);
+  const created = await handleCreateSession(new Request('http://localhost/sessions', { method: 'POST', body: JSON.stringify({ provider: 'fake-queue', cwd: '/tmp' }) }), 3111);
+  const id = (await created.json() as any).id as string;
+  if (!sessions.get(id)!.providerSession) startProviderSession(sessions.get(id)!, 3111);
+
+  const res = await handleRestartSession(id, 3111);
+  expect(res.status).toBe(200);
+  expect(sent).toEqual(['new:q1:en que quedo?']);
   sessions.delete(id);
 });

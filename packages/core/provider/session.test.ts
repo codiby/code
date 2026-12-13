@@ -184,18 +184,17 @@ describe('ProviderSessionBase turn & queue handler', () => {
     expect(h.completions).toHaveLength(1);
   });
 
-  test('turn-ending error clears active state and queued follow-ups so future sends work', async () => {
+  test('turn-ending error clears active state and runs the queued messages as the next turn', async () => {
     const h = harness();
     await h.session.sendUserMessage({ id: 'm1', text: 'one' });
     await h.session.sendUserMessage({ id: 'm2', text: 'two' });
 
     h.session.emitError('Provider crashed');
+    await Bun.sleep(5);
     expect(h.errors).toEqual(['Provider crashed']);
+    // The user's queued message is not dropped with the failed turn.
     expect(h.session.getQueuedMessages()).toEqual([]);
-
-    // Next message must not stay stuck in the queue.
-    await h.session.sendUserMessage({ id: 'm3', text: 'recover' });
-    expect(h.session.dispatched.map(d => d.text)).toEqual(['one', 'recover']);
+    expect(h.session.dispatched.map(d => d.text)).toEqual(['one', 'two']);
   });
 
   test('steers queued batch right after a main-thread tool batch completes (adapters with steerTurn)', async () => {
@@ -209,20 +208,24 @@ describe('ProviderSessionBase turn & queue handler', () => {
     await h.session.sendUserMessage({ id: 'm3', text: 'steer b' });
 
     h.session.finishTool('sub-1', 't1');
-    h.session.finishTool('t1');
     await Promise.resolve();
-    // t2 still running -> nothing steered yet.
+    // A sub-agent tool is not a boundary.
     expect(h.session.steered).toEqual([]);
-    expect(h.session.getQueuedMessages().map(m => m.id)).toEqual(['m2', 'm3']);
 
-    // t2 finishes -> whole queued batch steers into the active turn without interrupting it.
-    h.session.finishTool('t2');
+    // t1 finishes while t2 (say, a backgrounded command) keeps running: native
+    // steering does not wait for it, and nothing is interrupted.
+    h.session.finishTool('t1');
     await Promise.resolve();
     await Promise.resolve();
     expect(h.session.interruptCalls).toBe(0);
     expect(h.session.steered.map(s => s.text)).toEqual(['steer a\n\nsteer b']);
     expect(h.session.getQueuedMessages()).toEqual([]);
     expect(h.started.map(m => m.id)).toEqual(['m1', 'm2', 'm3']);
+
+    // t2 finishing later has nothing left to steer.
+    h.session.finishTool('t2');
+    await Promise.resolve();
+    expect(h.session.steered.length).toBe(1);
   });
 
   test('falls back to onTurnComplete drain if steerTurn rejects (e.g. turn ended concurrently)', async () => {

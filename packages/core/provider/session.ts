@@ -101,7 +101,11 @@ export abstract class ProviderSessionBase implements ProviderSession {
         downstream.onToolResult(result);
         if (!result.parentToolUseId && !result.agentId && result.toolUseId) {
           const removed = this.inFlightTools.delete(result.toolUseId);
-          if (removed && this.inFlightTools.size === 0) {
+          // Native steering injects into the running turn without stopping
+          // anything, so any finished tool is a boundary. Waiting for the
+          // whole batch let one backgrounded command (Codex keeps long ones
+          // running) hold the user's message until the turn ended.
+          if (removed && (this.steerTurn || this.inFlightTools.size === 0)) {
             this.maybeSteerAfterTool();
           }
         }
@@ -252,14 +256,19 @@ export abstract class ProviderSessionBase implements ProviderSession {
     if (this.closed) return;
     // A provider error during an active turn ends that turn without
     // onTurnComplete in several adapters (Codex, Antigravity, process exit).
-    // Clear turnActive so future messages never wedge, and drop queued
-    // follow-ups that depended on the failed turn.
+    // Clear turnActive so future messages never wedge. Messages the user
+    // queued are theirs, not the failed turn's: they start the next turn
+    // instead of vanishing (startEntries reports and clears them if the
+    // provider can't take them either).
+    let batch: QueuedEntry[] = [];
     if (this.turnActive) {
       this.turnActive = false;
       this.inFlightTools.clear();
-      this.clearQueueInternal();
+      batch = this.drainQueue();
+      if (batch.length > 0) this.emitQueue();
     }
     this.downstream.onError(err);
+    if (batch.length > 0 && !this.closed) void this.startEntries(batch);
   }
 
   private handleAdapterExit(code: number | null): void {

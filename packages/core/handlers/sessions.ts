@@ -268,6 +268,9 @@ export async function handleRestartSession(sessionId: string, port: number): Pro
   // old provider will fire asynchronously — it's now safe to clobber
   // the new session state because `providerSessionGen` has been bumped
   // (see lifecycle.ts + bridge.ts onExit), so the late exit will no-op.
+  // Messages the user queued behind the old turn would die with it: keep
+  // them and hand them to the new runtime once it is up.
+  const queued = session.providerSession?.getQueuedMessages?.() ?? [];
   if (session.providerSession) {
     try { await session.providerSession.close(); } catch {}
     session.providerSession = null;
@@ -299,6 +302,14 @@ export async function handleRestartSession(sessionId: string, port: number): Pro
     log(`[${sessionId.slice(0,8)}] Restarting session (no provider_session_id, starting fresh)`);
     session.replayDone = true;
     startProviderSession(session, port);
+  }
+  // startProviderSession set it; re-read so TypeScript sees the new runtime.
+  const next = sessions.get(sessionId)?.providerSession;
+  if (queued.length > 0 && next) {
+    log(`[${sessionId.slice(0,8)}] Carrying ${queued.length} queued message(s) over the restart`);
+    for (const q of queued) {
+      void next.sendUserMessage({ id: q.id, text: q.content, images: q.images, meta: { source: q.source, origin: q.origin } as any }).catch(() => {});
+    }
   }
   saveSessions();
   return Response.json(sessionToJSON(session, port), { headers: corsHeaders });
