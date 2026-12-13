@@ -314,7 +314,7 @@ const AUTOMATION_FIELDS = {
     description: 'What the agent should do. It runs headless with nobody watching, so be explicit about what it must NOT touch, and about what to do when there is nothing to do.',
   },
   cwd: { type: 'string', description: 'Absolute path to the working directory the spawned session runs in. Required unless targetSessionId is set.' },
-  provider: { type: 'string', description: 'Provider to spawn: "claude", "codex" or "opencode". Defaults to "claude".' },
+  provider: { type: 'string', description: 'Provider to spawn: "claude", "codex", "opencode" or "antigravity". Defaults to "claude".' },
   model: { type: 'string', description: 'Model id for the provider, e.g. "opus". Omit for the provider default.' },
   permissionMode: {
     type: 'string',

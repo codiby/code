@@ -126,6 +126,15 @@ import { getUsageSnapshot } from './handlers/usage';
 import { ClaudeAdapter } from './provider/adapters/claude';
 import { CodexAdapter } from './provider/adapters/codex';
 import { OpenCodeAdapter } from './provider/adapters/opencode';
+import { AntigravityAdapter } from './provider/adapters/antigravity';
+import {
+  getAntigravityInfo,
+  getAntigravityLoginFlow,
+  startAntigravityLogin,
+  submitAntigravityLoginCode,
+  cancelAntigravityLogin,
+  antigravityLogout,
+} from './handlers/antigravity-auth';
 import { registerProvider } from './provider/registry';
 import { setBridgeDeps, startProviderSession } from './provider/lifecycle';
 import { claudeSlashCommands } from './provider/slash-probe';
@@ -218,6 +227,7 @@ registerGlobalErrorHandlers('server');
 registerProvider(new ClaudeAdapter());
 registerProvider(new CodexAdapter());
 registerProvider(new OpenCodeAdapter());
+registerProvider(new AntigravityAdapter());
 
 // `--spawned-by=app|service` (or `CODIBY_SPAWN_MODE=app|service`) tells the
 // server who launched it. Used purely for telemetry and the PATH-enrichment
@@ -1863,6 +1873,41 @@ app.delete('/providers/claude/login', () => {
 
 app.post('/providers/claude/logout', async () => {
   return Response.json(await claudeLogout(), { headers: corsHeaders });
+});
+
+// Antigravity (`agy`): status + models, and in-app sign-in. See handlers/antigravity-auth.ts.
+app.get('/providers/antigravity/info', async (c) => {
+  const refresh = new URL(c.req.url).searchParams.get('refresh') === '1';
+  return Response.json(await getAntigravityInfo(refresh), { headers: corsHeaders });
+});
+
+app.get('/providers/antigravity/login', () => {
+  return Response.json(getAntigravityLoginFlow(), { headers: corsHeaders });
+});
+
+app.post('/providers/antigravity/login', async () => {
+  try {
+    return Response.json(await startAntigravityLogin(), { headers: corsHeaders });
+  } catch (err) {
+    return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500, headers: corsHeaders });
+  }
+});
+
+app.post('/providers/antigravity/login/code', async (c) => {
+  const body = await c.req.json().catch(() => ({})) as { code?: string };
+  try {
+    return Response.json(await submitAntigravityLoginCode(String(body.code ?? '')), { headers: corsHeaders });
+  } catch (err) {
+    return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 400, headers: corsHeaders });
+  }
+});
+
+app.delete('/providers/antigravity/login', () => {
+  return Response.json(cancelAntigravityLogin(), { headers: corsHeaders });
+});
+
+app.post('/providers/antigravity/logout', async () => {
+  return Response.json(await antigravityLogout(), { headers: corsHeaders });
 });
 
 // Plan usage for every signed-in provider. `?refresh=1` skips the TTL cache
