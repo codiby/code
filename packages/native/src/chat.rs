@@ -757,7 +757,17 @@ impl CodibyApp {
                     .w_full()
                     .flex()
                     .justify_center()
-                    .child(div().w_full().min_w_0().max_w(px(896.)).px(px(14.)).pt(px(4.)).pb(px(12.)).child(self.render_composer(true, cx))),
+                    .child(
+                        div()
+                            .w_full()
+                            .min_w_0()
+                            .max_w(px(896.))
+                            .px(px(14.))
+                            .pt(px(4.))
+                            .pb(px(12.))
+                            .children(self.render_suggestions(id, cx))
+                            .child(self.render_composer(true, cx)),
+                    ),
             )
             .children(self.render_terminals_bar(id, cx))
     }
@@ -1072,6 +1082,7 @@ impl CodibyApp {
                             .px(px(14.))
                             .pt(px(4.))
                             .pb(px(12.))
+                            .children(self.render_suggestions(&sid, cx))
                             .child(if focused {
                                 self.render_composer(true, cx).into_any_element()
                             } else {

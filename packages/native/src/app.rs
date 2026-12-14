@@ -112,6 +112,8 @@ pub struct CodibyApp {
     /// The agent checklist strip: which sessions show it expanded, and the
     /// "Add a step" input (`checklist_ui.rs`).
     pub(crate) checklist: crate::checklist_ui::ChecklistUi,
+    /// The agent's archive / new-session suggestions (`suggestions_ui.rs`).
+    pub(crate) suggestions: crate::suggestions_ui::SuggestionsUi,
     /// Root focus handle so window-wide shortcuts (⌘B, ⌘K, ⌃1–9) always work
     /// even when neither the composer nor thread holds focus.
     pub(crate) root_focus: FocusHandle,
@@ -283,6 +285,7 @@ impl CodibyApp {
             composer_bounds: Default::default(),
             quotes: Default::default(),
             checklist: Default::default(),
+            suggestions: crate::suggestions_ui::SuggestionsUi::load(),
             root_focus: cx.focus_handle(),
             thread_focus: cx.focus_handle(),
             esc_armed: None,
