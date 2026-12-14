@@ -117,6 +117,9 @@ impl CodibyApp {
         if let Some(p) = self.render_usage_popover(cx) {
             out.push(p);
         }
+        if let Some(p) = self.render_folder_picker(cx) {
+            out.push(p);
+        }
         let Some(modal) = self.overlays.modal else { return out };
         let panel = match modal {
             Modal::Memory => self.render_memory(window, cx).into_any_element(),

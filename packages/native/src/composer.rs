@@ -783,10 +783,7 @@ impl CodibyApp {
                                                     .when(open, |d| d.bg(theme::surface_lighter()))
                                                     .hover(|s| s.bg(theme::surface_lighter()))
                                                     .cursor_pointer()
-                                                    .on_click(cx.listener(|this, _, _, cx| {
-                                                        this.toggle_menu(Menu::Folder);
-                                                        cx.notify();
-                                                    }))
+                                                    .on_click(cx.listener(|this, _, window, cx| this.toggle_folder_menu(window, cx)))
                                                     .child(icon(IconName::FolderClosed, 12., theme::zinc_500()))
                                                     .child(cwd_label.unwrap_or_else(|| "Folder".into()))
                                                     .child(icon(IconName::ChevronDown, 12., theme::zinc_500())),

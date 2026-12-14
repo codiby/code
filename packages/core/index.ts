@@ -144,7 +144,7 @@ import { effectiveModel, getDefaultModels } from './provider/default-model';
 import { resolvePermissionDecision, clearPendingDecisionsForSession } from './provider/bridge';
 import { handleBrowserResponse, setDesktopBrowserProbe } from './provider/browser-cdp';
 import { handleViewerForwardResponse } from './network/viewer-forward';
-import { handleListDirs, handleListFiles, handleFileIndex, handleDeletePath, handleRenamePath, handleCreateFile, handleCreateDir, handleRevealInFinder } from './handlers/files';
+import { handleListDirs, handleBrowseDirs, handleListFiles, handleFileIndex, handleDeletePath, handleRenamePath, handleCreateFile, handleCreateDir, handleRevealInFinder } from './handlers/files';
 import { handleListSkills, handleGetSkill, handleCreateSkill, handleUpdateSkill, handleDeleteSkill } from './handlers/skills';
 import { handleListMemory, handleReadMemory, handleWriteMemory, handleDeleteMemory, handleMemorySettings } from './handlers/memory';
 import { handleListResources, handleGetResource, handleGetResourceRaw, createResource, handleUpdateResource, handleDeleteResource, purgeSessionResources, saveResource } from './handlers/resources';
@@ -2355,6 +2355,8 @@ app.get('/ls', (c) => {
   const prefix = new URL(c.req.url).searchParams.get('prefix') || '/';
   return handleListDirs(prefix);
 });
+// The new-session folder picker: one folder's subfolders, with git branches.
+app.get('/browse-dirs', (c) => handleBrowseDirs(new URL(c.req.url).searchParams.get('path')));
 app.get('/user-home', () => {
   return Response.json({ home: homedir() }, { headers: corsHeaders });
 });

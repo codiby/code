@@ -278,7 +278,6 @@ impl CodibyApp {
                             .font_weight(FontWeight::LIGHT)
                             .text_color(theme::zinc_400())
                             .child("New session in")
-                            .when(self.has_remotes(), |d| d.child(self.render_host_chip(cx)))
                             .child(self.render_folder_select(cx))
                             .child("with")
                             .child(self.render_provider_select(cx)),
@@ -294,6 +293,7 @@ impl CodibyApp {
     /// "New session in … folder": the folder of the draft or active empty session, with its menu.
     fn render_folder_select(&self, cx: &mut Context<Self>) -> AnyElement {
         let cwd = self.stage_cwd();
+        let host = self.current_place().0;
         let open = self.open_menu == Some(Menu::Folder);
         div()
             .relative()
@@ -309,12 +309,11 @@ impl CodibyApp {
                     .hover(|s| s.bg(theme::surface_light()))
                     .when(open, |d| d.bg(theme::surface_light()))
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_menu(Menu::Folder);
-                        cx.notify();
-                    }))
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_folder_menu(window, cx)))
                     .child(icon(IconName::FolderClosed, 18., theme::zinc_500()))
                     .child(cwd.as_deref().map(short_cwd).unwrap_or_else(|| "folder".into()))
+                    // A remote folder says where it is; this Mac's need no tag.
+                    .children(host.map(|h| crate::folder_picker::header_host_tag(self.host_name(Some(&h)).to_uppercase())))
                     .child(icon(IconName::ChevronDown, 14., theme::zinc_500())),
             )
             .when(open, |d| d.child(self.render_menu(Menu::Folder, Anchor::TopLeft, cx)))

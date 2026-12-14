@@ -68,6 +68,8 @@ pub(crate) enum Pick {
     Mode(String),
     Folder(String),
     Host(Option<String>),
+    /// A folder together with the host it is on (the folder menu and picker).
+    Place { host: Option<String>, cwd: String },
     Provider(String),
     SetDefaultModel { provider: String, model: String },
     SetDefaultMode(String),
@@ -343,6 +345,13 @@ impl CodibyApp {
                     self.draft.worktree_origin = None;
                     self.launch.worktree = None;
                 }
+                Pick::Place { host, cwd } => {
+                    self.draft.host_picked = true;
+                    self.draft.host = host;
+                    self.draft.cwd = Some(cwd);
+                    self.draft.worktree_origin = None;
+                    self.launch.worktree = None;
+                }
                 Pick::Host(h) => {
                     self.draft.host_picked = true;
                     // The folder can't follow to another machine (`changeTarget`):
@@ -367,6 +376,7 @@ impl CodibyApp {
                 Pick::Provider(p) => self.switch_empty_session(sid, Some(p), None, None, cx),
                 Pick::Folder(f) => self.switch_empty_session(sid, None, Some(f), None, cx),
                 Pick::Host(h) => self.switch_empty_session(sid, None, None, Some(h), cx),
+                Pick::Place { host, cwd } => self.switch_empty_session(sid, None, Some(cwd), Some(host), cx),
                 Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}
             }
             return;
@@ -386,6 +396,10 @@ impl CodibyApp {
             }
             Pick::Host(h) => {
                 self.switch_empty_session(sid, None, None, Some(h), cx);
+                return;
+            }
+            Pick::Place { host, cwd } => {
+                self.switch_empty_session(sid, None, Some(cwd), Some(host), cx);
                 return;
             }
             _ => {}
@@ -410,7 +424,7 @@ impl CodibyApp {
                     let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": m}));
                 });
             }
-            Pick::Folder(_) | Pick::Host(_) | Pick::Provider(_) | Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}
+            Pick::Folder(_) | Pick::Host(_) | Pick::Place { .. } | Pick::Provider(_) | Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}
         }
     }
 
@@ -457,6 +471,9 @@ impl CodibyApp {
 
     /// The popover itself, anchored to its parent's top-left corner.
     pub(crate) fn render_menu(&self, which: Menu, corner: Anchor, cx: &mut Context<Self>) -> AnyElement {
+        if which == Menu::Folder {
+            return self.render_folder_menu(corner, cx);
+        }
         let items: Vec<(String, Option<String>, bool, Pick)> = match which {
             Menu::Model => {
                 let current = self.current_model().unwrap_or_default();

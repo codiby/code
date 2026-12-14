@@ -114,6 +114,8 @@ pub struct CodibyApp {
     pub(crate) checklist: crate::checklist_ui::ChecklistUi,
     /// The agent's archive / new-session suggestions (`suggestions_ui.rs`).
     pub(crate) suggestions: crate::suggestions_ui::SuggestionsUi,
+    /// The folder menu's filter and the "Open folder" picker (`folder_picker.rs`).
+    pub(crate) folder_ui: crate::folder_picker::FolderUi,
     /// Root focus handle so window-wide shortcuts (⌘B, ⌘K, ⌃1–9) always work
     /// even when neither the composer nor thread holds focus.
     pub(crate) root_focus: FocusHandle,
@@ -286,6 +288,7 @@ impl CodibyApp {
             quotes: Default::default(),
             checklist: Default::default(),
             suggestions: crate::suggestions_ui::SuggestionsUi::load(),
+            folder_ui: Default::default(),
             root_focus: cx.focus_handle(),
             thread_focus: cx.focus_handle(),
             esc_armed: None,

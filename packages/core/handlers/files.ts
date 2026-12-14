@@ -1,7 +1,7 @@
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'fs';
 import { execFileSync } from 'child_process';
 import { basename, dirname, join, resolve, sep } from 'path';
-import { platform } from 'os';
+import { homedir, platform } from 'os';
 import { corsHeaders } from '../config/config';
 
 /** True when `s` ends with a path separator for the current OS (either `/` or,
@@ -53,6 +53,63 @@ export function handleListDirs(prefix: string): Response {
   } catch {
     return Response.json([], { headers: corsHeaders });
   }
+}
+
+/** Branch checked out in `dir`, or null when it is not a git checkout. Reads
+ *  `.git/HEAD` directly (a worktree's `.git` file points at its own HEAD), so
+ *  listing a folder of repos costs one small read per repo, no `git` spawn. */
+export function gitBranchOf(dir: string): string | null {
+  try {
+    const dotGit = join(dir, '.git');
+    if (!existsSync(dotGit)) return null;
+    let gitDir = dotGit;
+    if (!statSync(dotGit).isDirectory()) {
+      const m = readFileSync(dotGit, 'utf-8').match(/^gitdir:\s*(.+)$/m);
+      if (!m) return null;
+      gitDir = resolve(dir, m[1].trim());
+    }
+    const head = readFileSync(join(gitDir, 'HEAD'), 'utf-8').trim();
+    const ref = head.match(/^ref:\s*refs\/heads\/(.+)$/);
+    return ref ? ref[1] : head.slice(0, 7);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The folder picker's view of one directory: its subfolders (hidden ones
+ * after the rest, build/dependency folders skipped) with the git branch of
+ * each repo, plus the resolved path, its parent and the user's home. `~` and
+ * `~/…` expand to the home folder; an empty path means home.
+ */
+export function handleBrowseDirs(rawPath: string | null): Response {
+  const home = homedir();
+  let path = (rawPath || '').trim() || home;
+  if (path === '~') path = home;
+  else if (path.startsWith('~/')) path = join(home, path.slice(2));
+  path = resolve(path);
+  try {
+    const entries = readdirSync(path, { withFileTypes: true });
+    const dirs = entries
+      .filter(e => (e.isDirectory() || (e.isSymbolicLink() && safeIsDir(join(path, e.name)))) && !SKIP_DIRS.has(e.name))
+      .map(e => {
+        const full = join(path, e.name);
+        return { name: e.name, path: full, git_branch: gitBranchOf(full) };
+      })
+      .sort((a, b) => {
+        const ha = a.name.startsWith('.'), hb = b.name.startsWith('.');
+        if (ha !== hb) return ha ? 1 : -1;
+        return a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
+      });
+    const parent = dirname(path);
+    return Response.json({ path, parent: parent === path ? null : parent, home, dirs }, { headers: corsHeaders });
+  } catch (e: any) {
+    return Response.json({ path, parent: dirname(path), home, dirs: [], error: e?.code === 'ENOENT' ? 'Folder not found' : (e?.message || 'Cannot read folder') }, { headers: corsHeaders });
+  }
+}
+
+function safeIsDir(p: string): boolean {
+  try { return statSync(p).isDirectory(); } catch { return false; }
 }
 
 export function handleListFiles(dirPath: string): Response {

@@ -648,6 +648,15 @@ impl CodibyApp {
         hosts.remote_of(host).as_deref() == want
     }
 
+    /// The remote a project folder lives on (`None` = this machine).
+    pub(crate) fn folder_remote(&self, host: &tree::FolderHost) -> Option<String> {
+        let hosts = Hosts {
+            local: self.remotes.local_host.clone(),
+            remotes: self.remotes.list.iter().filter_map(|r| Some((r.id.clone(), r.host_id.clone()?))).collect(),
+        };
+        hosts.remote_of(host)
+    }
+
     /// True when there is a remote to pick, so the stage shows the picker.
     pub(crate) fn has_remotes(&self) -> bool {
         !self.remotes.list.is_empty()
