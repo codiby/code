@@ -266,6 +266,19 @@ impl CodibyApp {
                 this.open_menu = None;
                 this.folder_ui.filter = None;
                 cx.notify();
+            }))
+            // ⌘O is Open File elsewhere; while this menu is open it opens the picker.
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                let k = &ev.keystroke;
+                if k.key == "o" && k.modifiers.platform && !k.modifiers.shift && !k.modifiers.alt {
+                    this.open_folder_picker(window, cx);
+                    cx.stop_propagation();
+                } else if k.key == "escape" {
+                    this.open_menu = None;
+                    this.folder_ui.filter = None;
+                    cx.stop_propagation();
+                    cx.notify();
+                }
             }));
         if let Some((input, _)) = &self.folder_ui.filter {
             list = list.child(
@@ -315,7 +328,8 @@ impl CodibyApp {
                         .flex_col()
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child("Open folder…"))
                         .child(div().truncate().text_size(px(11.5)).text_color(theme::zinc_500()).child("Browse this Mac or a remote host")),
-                ),
+                )
+                .child(div().flex_none().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child("⌘O")),
         );
         list = list.child(div().my(px(5.)).mx(px(4.)).h(px(1.)).bg(theme::border()));
         list = list.child(

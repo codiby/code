@@ -1,7 +1,7 @@
 {
   "name": "codiby-code",
   "type": "module",
-  "version": "0.31.241",
+  "version": "0.31.242",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "workspaces": [
