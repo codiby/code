@@ -152,8 +152,8 @@ type Turn = {
 };
 
 export class AntigravitySession extends ProviderSessionBase {
-  private connection: AcpConnection;
-  private ready: Promise<void>;
+  private connection!: AcpConnection;
+  private ready!: Promise<void>;
   private acpSessionId = '';
   private active: Turn | null = null;
   private running: Turn | null = null;
@@ -161,22 +161,37 @@ export class AntigravitySession extends ProviderSessionBase {
   private failed = false;
   /** Base model ids the session offers (`configOptions.model`). */
   private models: string[] = [];
+  /** Bumped per `agy acp` process; events from an older one are ignored. */
+  private connGen = 0;
+  /**
+   * The last cancel went unanswered: `agy` is wedged (seen when the disk
+   * filled up mid-tool). The next turn starts a fresh process that resumes
+   * the conversation instead of queueing behind a prompt that never ends.
+   */
+  private wedged = false;
 
   constructor(
     private opts: SpawnOptions,
     events: ProviderEvents,
-    connect: AcpConnect,
+    private connect: AcpConnect,
     private interruptWaitMs = INTERRUPT_WAIT_MS,
   ) {
     super('antigravity', opts.sessionId, events);
     this.opts = { ...opts };
+    this.open();
+  }
+
+  /** Starts an `agy acp` process and initializes (or resumes) the session on it. */
+  private open() {
+    const gen = ++this.connGen;
+    const live = () => gen === this.connGen;
     let spawnError: unknown = null;
     try {
-      this.connection = connect({
-        notification: (method, params) => { if (method === 'session/update') this.update(params); },
-        request: (method, params) => this.agentRequest(method, params),
+      this.connection = this.connect({
+        notification: (method, params) => { if (live() && method === 'session/update') this.update(params); },
+        request: (method, params) => live() ? this.agentRequest(method, params) : Promise.resolve({ outcome: { outcome: 'cancelled' } }),
         exit: error => {
-          if (this.closed || this.failed) return;
+          if (!live() || this.closed || this.failed) return;
           this.failed = true;
           this.running?.done.resolve();
           this.events.onError(error);
@@ -190,12 +205,25 @@ export class AntigravitySession extends ProviderSessionBase {
     }
     this.ready = spawnError ? Promise.reject(spawnError) : this.initialize();
     void this.ready.catch(error => {
-      if (this.closed || this.failed) return;
+      if (!live() || this.closed || this.failed) return;
       this.failed = true;
       this.events.onError(this.explain(error));
       this.events.onExit(1);
       void this.connection.close();
     });
+  }
+
+  /** Replaces a wedged `agy` process with a fresh one on the same conversation. */
+  private reopen() {
+    this.wedged = false;
+    const old = this.connection;
+    if (this.acpSessionId) {
+      this.opts.resumeSessionId = this.acpSessionId;
+      this.opts.forkSession = false;
+    }
+    this.acpSessionId = '';
+    this.open();
+    void old.close().catch(() => {});
   }
 
   private explain(error: unknown): Error {
@@ -282,6 +310,7 @@ export class AntigravitySession extends ProviderSessionBase {
     const current = () => !this.closed && !this.failed && this.active === turn;
     try {
       await previous;
+      if (this.wedged && !turn.cancelled) this.reopen();
       try { await this.ready; } catch { return; }
       if (!current()) return;
       if (turn.cancelled) {
@@ -433,10 +462,17 @@ export class AntigravitySession extends ProviderSessionBase {
   protected async interruptTurn() {
     const turn = this.active;
     if (!turn) return;
-    await Promise.race([
-      Promise.all([this.cancelTurn(turn), this.pendingRun]),
-      Bun.sleep(this.interruptWaitMs),
+    const settled = await Promise.race([
+      Promise.all([this.cancelTurn(turn), this.pendingRun]).then(() => true),
+      Bun.sleep(this.interruptWaitMs).then(() => false),
     ]);
+    if (settled || this.closed) return;
+    // `agy` never answered the cancel. End the turn here (its `run` resolves
+    // as interrupted and frees `pendingRun`), and let the next turn start on
+    // a new process: chaining behind this one would hang every later message.
+    this.wedged = true;
+    turn.done.resolve();
+    await this.pendingRun;
   }
 
   async setModel(model: string | null) {

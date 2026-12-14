@@ -314,20 +314,68 @@ describe('AntigravitySession', () => {
     await session.interrupt({ clearQueue: true });
     expect(session.getQueuedMessages()).toEqual([]);
 
-    // Barge-in sends a new message; it waits for old turn to settle before calling session/prompt.
+    // The agent never answered the cancel: the old turn was given up on, so
+    // the barge-in goes out at once on a fresh process resuming the same
+    // conversation, instead of waiting behind a prompt that may never end.
+    expect(completions).toEqual([{ stopReason: 'interrupted' }]);
     await session.sendUserMessage({ id: 'a3', text: 'barge-in' });
     await Bun.sleep(10);
-    expect(promptTexts).toEqual(['old']);
+    expect(promptTexts).toEqual(['old', 'barge-in']);
+    expect(fake.sent.filter(m => m.method === 'session/resume').map(m => m.params.sessionId)).toEqual(['acp-1']);
 
-    // Old turn finally finishes cancelled → must stay silent and let barge-in start.
+    // A late answer to the abandoned prompt changes nothing.
     prompts[0]!.resolve({ stopReason: 'cancelled' });
     await Bun.sleep(10);
-    expect(promptTexts).toEqual(['old', 'barge-in']);
-    expect(completions).toHaveLength(0);
+    expect(completions).toHaveLength(1);
 
     prompts[1]!.resolve({ stopReason: 'end_turn' });
     await Bun.sleep(10);
-    expect(completions).toEqual([{ stopReason: 'end_turn', usage: undefined, model: undefined }]);
+    expect(completions.at(-1)).toEqual({ stopReason: 'end_turn', usage: undefined, model: undefined });
+    await session.close();
+  });
+
+  test('a wedged agent that ignores Stop does not swallow the messages sent after it', async () => {
+    // Seen live: a tool hung (disk full), Stop got no answer from agy, and
+    // "?", "continua", "." sat behind the dead prompt with Working… forever.
+    const promptTexts: string[] = [];
+    const completions: any[] = [];
+    let connections = 0;
+    const rec = recorder();
+    rec.events.onTurnComplete = (info) => { completions.push(info); };
+    const fake = fakeConnect(async (method, params) => {
+      if (method === 'initialize') { connections++; return {}; }
+      if (method === 'session/new') return newSession;
+      if (method === 'session/resume') return {};
+      if (method === 'session/prompt') {
+        promptTexts.push(params.prompt[0].text);
+        // The first process never answers; the fresh one does.
+        return connections === 1 ? new Promise(() => {}) : { stopReason: 'end_turn' };
+      }
+      return {};
+    });
+
+    const session = new AntigravitySession({ ...opts, model: null, effort: null }, rec.events, fake.connect, 10);
+    await session.sendUserMessage({ id: 'a1', text: 'crear un tripoai' });
+    await Bun.sleep(10);
+    await session.sendUserMessage({ id: 'a2', text: '?' });
+    await session.sendUserMessage({ id: 'a3', text: 'continua' });
+
+    await session.interrupt();
+    await Bun.sleep(20);
+
+    expect(connections).toBe(2);
+    expect(promptTexts).toEqual(['crear un tripoai', '?\n\ncontinua']);
+    expect(completions).toEqual([
+      { stopReason: 'interrupted', hasQueuedNext: true },
+      { stopReason: 'end_turn', usage: undefined, model: undefined },
+    ]);
+    expect(session.getQueuedMessages()).toEqual([]);
+
+    // And the session keeps working afterwards.
+    await session.sendUserMessage({ id: 'a4', text: '.' });
+    await Bun.sleep(10);
+    expect(promptTexts.at(-1)).toBe('.');
+    expect(completions).toHaveLength(3);
     await session.close();
   });
 
