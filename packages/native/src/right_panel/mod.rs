@@ -90,6 +90,18 @@ pub(crate) enum Drawer {
     Agents,
 }
 
+/// An image resource fetched for its card and the viewer.
+#[derive(Clone)]
+pub(crate) enum ResPic {
+    Loading,
+    Ready { thumb: crate::images::Picture, bytes: std::sync::Arc<Vec<u8>> },
+    Failed,
+}
+
+pub(crate) fn res_key(sid: &str, rid: &str) -> String {
+    format!("{sid}/{rid}")
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub(crate) struct Resource {
     #[serde(default)]
@@ -188,6 +200,8 @@ pub(crate) struct RightPanel {
     pub drawer: Option<Drawer>,
     pub resources: Vec<Resource>,
     pub resources_loading: bool,
+    /// Image resources' thumbnails and bytes, by `<session>/<resource id>`.
+    pub resource_pics: std::collections::HashMap<String, ResPic>,
     pub resource_filter: &'static str,
     pub agent_filter: &'static str,
     pub selected_task: Option<String>,
@@ -229,6 +243,7 @@ impl Default for RightPanel {
             drawer: None,
             resources: Vec::new(),
             resources_loading: false,
+            resource_pics: Default::default(),
             resource_filter: "all",
             agent_filter: "all",
             selected_task: None,
@@ -499,12 +514,75 @@ impl CodibyApp {
         }
         self.right.resources_loading = true;
         let sid_owned = sid.to_owned();
-        self.rp_get::<Vec<Resource>>(format!("/sessions/{}/resources", enc(sid)), cx, move |this, res, _| {
+        self.rp_get::<Vec<Resource>>(format!("/sessions/{}/resources", enc(sid)), cx, move |this, res, cx| {
             if this.right.session.as_deref() == Some(sid_owned.as_str()) {
                 this.right.resources = res.unwrap_or_default();
                 this.right.resources_loading = false;
+                this.load_resource_pics(&sid_owned, cx);
             }
         });
+    }
+
+    /// Fetches the image resources not fetched yet (one after another, off
+    /// the main thread) and makes each card's thumbnail as it arrives.
+    pub(crate) fn load_resource_pics(&mut self, sid: &str, cx: &mut Context<Self>) {
+        // Only the shown session's pictures stay: their bytes back the viewer.
+        let prefix = format!("{sid}/");
+        self.right.resource_pics.retain(|k, _| k.starts_with(&prefix));
+        let todo: Vec<String> = self
+            .right
+            .resources
+            .iter()
+            .filter(|r| r.kind == "image" && !r.id.is_empty())
+            .filter(|r| !self.right.resource_pics.contains_key(&res_key(sid, &r.id)))
+            .map(|r| r.id.clone())
+            .collect();
+        if todo.is_empty() {
+            return;
+        }
+        for rid in &todo {
+            self.right.resource_pics.insert(res_key(sid, rid), ResPic::Loading);
+        }
+        let port = self.port_for(sid);
+        let sid = sid.to_owned();
+        cx.spawn(async move |this, cx| {
+            for rid in todo {
+                let path = format!("/sessions/{}/resources/{}/raw", enc(&sid), enc(&rid));
+                let pic = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let bytes = crate::api::get_bytes(port, &path).ok()?;
+                        let thumb = crate::images::thumbnail(&bytes, 392, 240)?;
+                        Some(ResPic::Ready { thumb, bytes: std::sync::Arc::new(bytes) })
+                    })
+                    .await
+                    .unwrap_or(ResPic::Failed);
+                let key = res_key(&sid, &rid);
+                if this.update(cx, |this, cx| {
+                    this.right.resource_pics.insert(key, pic);
+                    cx.notify();
+                }).is_err() {
+                    return;
+                }
+            }
+        })
+        .detach();
+    }
+
+    /// Opens the viewer on image resource `rid`, with the session's other
+    /// fetched images beside it.
+    pub(crate) fn open_resource_image(&mut self, sid: &str, rid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let mut items = Vec::new();
+        let mut index = 0;
+        for r in self.right.resources.iter().filter(|r| r.kind == "image") {
+            let Some(ResPic::Ready { bytes, .. }) = self.right.resource_pics.get(&res_key(sid, &r.id)) else { continue };
+            let Some(full) = crate::images::decode_bytes(bytes.as_ref().clone()) else { continue };
+            if r.id == rid {
+                index = items.len();
+            }
+            items.push(full);
+        }
+        self.open_pictures(items, index, window, cx);
     }
 
     fn load_notes(&mut self, sid: &str, _window: &mut Window, cx: &mut Context<Self>) {

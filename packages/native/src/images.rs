@@ -70,6 +70,31 @@ fn decode(media_type: &str, data: &str) -> Option<Picture> {
     picture(Arc::new(Image::from_bytes(format, bytes)))
 }
 
+/// A picture from raw file bytes, its format sniffed (Resources' images).
+pub(crate) fn decode_bytes(bytes: Vec<u8>) -> Option<Picture> {
+    let format = match image::guess_format(&bytes).ok()? {
+        image::ImageFormat::Png => ImageFormat::Png,
+        image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+        image::ImageFormat::Gif => ImageFormat::Gif,
+        image::ImageFormat::WebP => ImageFormat::Webp,
+        image::ImageFormat::Bmp => ImageFormat::Bmp,
+        image::ImageFormat::Tiff => ImageFormat::Tiff,
+        _ => return None,
+    };
+    picture(Arc::new(Image::from_bytes(format, bytes)))
+}
+
+/// A small PNG copy of an image, at most `max_w`×`max_h`, for a card: a
+/// 3440×1440 screenshot drawn at card size would keep the whole bitmap on
+/// the GPU for every card. Slow (decode + resize): call off the main thread.
+pub(crate) fn thumbnail(bytes: &[u8], max_w: u32, max_h: u32) -> Option<Picture> {
+    let img = image::load_from_memory(bytes).ok()?;
+    let small = img.thumbnail(max_w, max_h);
+    let mut out = std::io::Cursor::new(Vec::new());
+    small.write_to(&mut out, image::ImageFormat::Png).ok()?;
+    Some(Picture { image: Arc::new(Image::from_bytes(ImageFormat::Png, out.into_inner())), width: small.width() as f32, height: small.height() as f32 })
+}
+
 fn insert(key: String, value: Option<Picture>) {
     CACHE.with(|c| {
         let mut c = c.borrow_mut();
@@ -392,6 +417,18 @@ impl CodibyApp {
         cx.notify();
     }
 
+    /// Opens the viewer on `items` (not a thread's pictures: Resources').
+    pub(crate) fn open_pictures(&mut self, items: Vec<Picture>, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+        let focus = cx.focus_handle();
+        focus.focus(window, cx);
+        let index = index.min(items.len() - 1);
+        self.image_viewer = Some(Viewer { items, index, focus });
+        cx.notify();
+    }
+
     fn close_image_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.image_viewer = None;
         self.composer.update(cx, |s, cx| s.focus(window, cx));
@@ -540,6 +577,26 @@ impl CodibyApp {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        let img = image::RgbaImage::from_pixel(w, h, image::Rgba([10, 20, 30, 255]));
+        let mut out = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(img).write_to(&mut out, image::ImageFormat::Png).unwrap();
+        out.into_inner()
+    }
+
+    #[::core::prelude::v1::test]
+    fn wide_screenshot_thumbnail_keeps_its_shape() {
+        let t = thumbnail(&png(3440, 1440), 392, 240).unwrap();
+        assert_eq!((t.width, t.height), (392., 164.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn raw_bytes_decode_with_their_real_size() {
+        let p = decode_bytes(png(40, 20)).unwrap();
+        assert_eq!((p.width, p.height), (40., 20.));
+        assert!(decode_bytes(b"not an image".to_vec()).is_none());
+    }
 
     fn png_b64() -> String {
         let img = image::RgbaImage::from_pixel(6, 3, image::Rgba([1, 2, 3, 255]));

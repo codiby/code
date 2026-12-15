@@ -378,7 +378,15 @@ impl CodibyApp {
             let sid = self.right.session.clone().unwrap_or_default();
             let mut grid = div().flex().flex_wrap().gap(px(if as_sheet { 12. } else { 14. }));
             for (idx, r) in shown.into_iter().enumerate() {
-                let mut card = resource_card(idx, r, as_sheet);
+                let pic = self.right.resource_pics.get(&super::res_key(&sid, &r.id));
+                let mut card = resource_card(idx, r, as_sheet, pic);
+                if r.kind == "image" && !sid.is_empty() && matches!(pic, Some(super::ResPic::Ready { .. })) {
+                    let (sid, rid) = (sid.clone(), r.id.clone());
+                    card = card
+                        .cursor_pointer()
+                        .hover(|s| s.border_color(rgb(SKY_300)))
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_resource_image(&sid, &rid, window, cx)));
+                }
                 if r.kind == "mockup" && !sid.is_empty() {
                     let (sid, rid, name) = (sid.clone(), r.id.clone(), r.name.clone());
                     card = card
@@ -568,7 +576,7 @@ impl CodibyApp {
     }
 }
 
-fn resource_card(idx: usize, r: &Resource, as_sheet: bool) -> Stateful<Div> {
+fn resource_card(idx: usize, r: &Resource, as_sheet: bool, pic: Option<&super::ResPic>) -> Stateful<Div> {
     let (glyph, tint, tag) = match r.kind.as_str() {
         "image" => (IconName::Image, Hsla::from(rgb(SKY_300)).opacity(0.7), SKY_300),
         "mockup" => (IconName::LayoutGrid, Hsla::from(rgb(VIOLET_400)).opacity(0.6), VIOLET_300),
@@ -592,7 +600,12 @@ fn resource_card(idx: usize, r: &Resource, as_sheet: bool) -> Stateful<Div> {
                 .flex()
                 .items_center()
                 .justify_center()
-                .child(icon(glyph, 38., tint))
+                .overflow_hidden()
+                .map(|d| match pic {
+                    Some(super::ResPic::Ready { thumb, .. }) => d.child(img(thumb.image.clone()).size_full().object_fit(ObjectFit::Cover)),
+                    Some(super::ResPic::Loading) => d.child(div().opacity(0.5).child(icon(glyph, 38., tint))),
+                    _ => d.child(icon(glyph, 38., tint)),
+                })
                 .child(
                     div()
                         .absolute()

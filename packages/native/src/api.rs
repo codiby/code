@@ -77,6 +77,15 @@ pub fn get_text(port: u16, path: &str) -> anyhow::Result<String> {
     Ok(ureq::get(url(port, path)).call()?.body_mut().read_to_string()?)
 }
 
+/// `GET <path>` → raw bytes (e.g. a resource's image). Blocking.
+pub fn get_bytes(port: u16, path: &str) -> anyhow::Result<Vec<u8>> {
+    if port == 0 {
+        anyhow::bail!("host unreachable");
+    }
+    let mut res = ureq::get(url(port, path)).call()?;
+    Ok(res.body_mut().with_config().limit(64 * 1024 * 1024).read_to_vec()?)
+}
+
 /// `<method> <path>` with a JSON body → JSON (or `null` for an empty body).
 pub fn send_json(port: u16, method: &str, path: &str, body: &Value) -> anyhow::Result<Value> {
     let u = url(port, path);
