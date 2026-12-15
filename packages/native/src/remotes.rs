@@ -19,7 +19,6 @@ use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use gpui_kit::*;
-use gpui_kit::prelude::FluentBuilder as _;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -33,7 +32,6 @@ pub(crate) const REMOTE_GROUP_PREFIX: &str = "rmt:";
 
 /// Fallback accent for a remote without a colour (`#a78bfa` in the web).
 const REMOTE_ACCENT: u32 = 0xa78bfa;
-const LOCAL_ACCENT: u32 = 0x71717a;
 
 #[derive(Clone, Debug, Deserialize)]
 struct RemoteTarget {
@@ -569,58 +567,6 @@ impl CodibyApp {
         )
     }
 
-    /// The new-session stage's host chip: "Host" (dashed) until a host is
-    /// picked, then the host's name in its colour (`GroupComposer`).
-    pub(crate) fn render_host_chip(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::menus::Menu;
-        let (host_id, picked) = match self.composer_session() {
-            Some(s) => (s.remote_id.as_deref(), true),
-            None => (self.draft.host.as_deref(), self.draft.host_picked),
-        };
-        let host = host_id.and_then(|rid| self.remotes.list.iter().find(|r| r.id == rid));
-        let (label, accent) = match (picked, host) {
-            (false, _) => ("Host".to_owned(), LOCAL_ACCENT),
-            (true, None) => ("Local".to_owned(), LOCAL_ACCENT),
-            (true, Some(r)) => (r.name.clone(), accent_of(r.color.as_deref())),
-        };
-        let c = theme::rgb(accent);
-        let open = self.open_menu == Some(Menu::Host);
-        let chip = div()
-            .id("new-host")
-            .h(px(22.))
-            .px(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(theme::alpha(c, 0.25))
-            .bg(theme::alpha(c, if open { 0.16 } else { 0.08 }))
-            .flex()
-            .items_center()
-            .gap(px(6.))
-            .text_size(px(11.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(c)
-            .hover(|s| s.bg(theme::alpha(c, 0.16)))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_menu(Menu::Host);
-                cx.notify();
-            }))
-            .child(
-                div()
-                    .size(px(6.))
-                    .rounded_full()
-                    .when(picked, |d| d.bg(c))
-                    .when(!picked, |d| d.border_1().border_dashed().border_color(c)),
-            )
-            .child(label.to_uppercase())
-            .child(crate::ui::icon(gpui_kit::assets::IconName::ChevronDown, 12., theme::alpha(c, 0.6)));
-        div()
-            .relative()
-            .child(chip)
-            .when(open, |d| d.child(self.render_menu(Menu::Host, Anchor::TopLeft, cx)))
-            .into_any_element()
-    }
-
     /// Menu rows for the host picker: `(label, sub, selected, host)`.
     pub(crate) fn host_menu_items(&self) -> Vec<(String, Option<String>, bool, Option<String>)> {
         let (current, picked) = match self.composer_session() {
@@ -657,10 +603,6 @@ impl CodibyApp {
         hosts.remote_of(host)
     }
 
-    /// True when there is a remote to pick, so the stage shows the picker.
-    pub(crate) fn has_remotes(&self) -> bool {
-        !self.remotes.list.is_empty()
-    }
 }
 
 /// `Some(Some(rid))`: every session below is on that remote; `Some(None)`:

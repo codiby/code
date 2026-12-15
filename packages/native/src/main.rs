@@ -20,6 +20,7 @@ mod browser_window;
 mod chat;
 mod chat_state;
 mod checklist_ui;
+mod diff_view;
 mod folder_picker;
 mod suggestions_ui;
 mod direct;

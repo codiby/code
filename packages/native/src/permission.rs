@@ -148,13 +148,7 @@ impl CodibyApp {
         };
         match (req.tool_name.as_str(), s("old_string"), s("new_string"), s("command"), s("content")) {
             ("Edit", Some(old), Some(new), _, _) => {
-                card = card.child(
-                    div()
-                        .flex()
-                        .gap(px(4.))
-                        .child(div().flex_1().min_w_0().child(code_box(old.to_owned(), red_400())))
-                        .child(div().flex_1().min_w_0().child(code_box(new.to_owned(), green_400()))),
-                );
+                card = card.child(crate::diff_view::render(old, new, 360.));
             }
             ("Bash", _, _, Some(cmd), _) => {
                 card = card.child(code_box(format!("$ {cmd}"), green_400()));

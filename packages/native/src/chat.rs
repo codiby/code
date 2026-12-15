@@ -1991,13 +1991,7 @@ fn tool_details(name: &str, input: Option<&Value>, result: Option<&ChatMessage>,
 
     match (name, s("old_string"), s("new_string"), s("command"), s("content")) {
         ("Edit", Some(old), Some(new), _, _) => {
-            body = body.child(
-                div()
-                    .flex()
-                    .gap(px(4.))
-                    .child(div().flex_1().min_w_0().child(block(clip(old, 4000), theme::red_400())))
-                    .child(div().flex_1().min_w_0().child(block(clip(new, 4000), theme::green_400()))),
-            );
+            body = body.child(crate::diff_view::render(old, new, 320.));
         }
         ("Bash", _, _, Some(cmd), _) => body = body.child(block(format!("$ {cmd}"), theme::green_400())),
         ("Write", _, _, _, Some(content)) => body = body.child(block(clip(content, 10000), theme::zinc_300())),
