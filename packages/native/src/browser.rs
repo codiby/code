@@ -115,6 +115,11 @@ pub(crate) struct BrowserTab {
     /// Where the host last placed the view, in its window: for snapshots
     /// and for docking back at the old size.
     pub host: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Size the agent pinned the page to (`browser_resize`), in points. The
+    /// view takes exactly this inside its area when it fits, else fills it.
+    pub viewport: Rc<Cell<Option<(f32, f32)>>>,
+    /// The space the panel or window gives the view, whatever its size.
+    pub area: Rc<Cell<Option<Bounds<Pixels>>>>,
     /// GPUI's handle on the web view, once a window has painted it: GPUI then
     /// composites the view beneath its own content, so menus, popovers,
     /// dialogs and tooltips drawn over the panel cover the page (like
@@ -236,6 +241,8 @@ impl CodibyApp {
                                 last_url: url,
                                 network: BrowserNetworkState::default(),
                                 host: Rc::default(),
+                                viewport: Rc::default(),
+                                area: Rc::default(),
                                 native: RefCell::default(),
                                 _sub: None,
                             });
@@ -286,6 +293,10 @@ impl CodibyApp {
                 let request_id = s(frame, "requestId");
                 let action = s(frame, "action");
                 let args = frame.get("args").cloned().unwrap_or(Value::Null);
+                if action == "resize" {
+                    self.browser_resize(&sid, &name, &args, request_id, cx);
+                    return true;
+                }
                 let executor = cx.background_executor().clone();
                 cx.spawn(async move |this, cx| {
                     let out = handle(&view, &action, &args, &executor).await;
@@ -333,6 +344,8 @@ impl CodibyApp {
                         last_url: String::new(),
                         network: BrowserNetworkState::default(),
                         host: Rc::default(),
+                        viewport: Rc::default(),
+                        area: Rc::default(),
                         native: RefCell::default(),
                         _sub: None,
                     });
@@ -1125,7 +1138,34 @@ fn browser_host(tab: &BrowserTab, window: &mut Window, cx: &mut App) -> Div {
     .size_full();
     // Rounded to sit inside a card's frame (the native view clips itself).
     tab.view.set_corner_radius(8.);
-    div().relative().flex_1().min_h_0().bg(gpui_kit::white()).child(probe).children(native)
+    let area = tab.area.clone();
+    let area_probe = canvas(move |bounds, _, _| area.set(Some(bounds)), |_, _, _, _| {}).absolute().size_full();
+    let pinned = pinned_size(tab.viewport.get(), tab.area.get());
+    let page = div().relative().bg(gpui_kit::white()).child(probe).children(native);
+    let page = match pinned {
+        // The size the agent asked for, centred, the rest of the area dimmed.
+        Some((w, h)) => page.flex_none().w(px(w)).h(px(h)),
+        None => page.size_full(),
+    };
+    div()
+        .relative()
+        .flex_1()
+        .min_h_0()
+        .bg(if pinned.is_some() { Hsla::from(crate::theme::base()) } else { gpui_kit::white() })
+        .flex()
+        .items_center()
+        .justify_center()
+        .overflow_hidden()
+        .child(area_probe)
+        .child(page)
+}
+
+/// The pinned viewport when it fits in `area` (half a point of slack for
+/// rounding), else `None`: the view fills the area.
+pub(crate) fn pinned_size(viewport: Option<(f32, f32)>, area: Option<Bounds<Pixels>>) -> Option<(f32, f32)> {
+    let (w, h) = viewport?;
+    let a = area?;
+    (w <= f32::from(a.size.width) + 0.5 && h <= f32::from(a.size.height) + 0.5).then_some((w, h))
 }
 
 thread_local! {
@@ -2185,5 +2225,28 @@ mod network_ui_tests {
         assert!(pretty.contains("\n"));
         assert!(pretty.contains("\"ok\": true"));
         assert!(net_pretty_json("plain text").is_none());
+    }
+}
+
+#[cfg(test)]
+mod resize_tests {
+    use super::pinned_size;
+    use gpui_kit::{Bounds, point, px, size};
+
+    fn area(w: f32, h: f32) -> Option<Bounds<gpui_kit::Pixels>> {
+        Some(Bounds { origin: point(px(0.), px(0.)), size: size(px(w), px(h)) })
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_size_that_fits_is_kept_exactly() {
+        assert_eq!(pinned_size(Some((390., 844.)), area(600., 900.)), Some((390., 844.)));
+        assert_eq!(pinned_size(Some((600., 900.)), area(599.7, 900.)), Some((600., 900.)));
+    }
+
+    #[::core::prelude::v1::test]
+    fn too_big_or_unknown_area_fills_instead() {
+        assert_eq!(pinned_size(Some((1440., 900.)), area(600., 900.)), None);
+        assert_eq!(pinned_size(Some((400., 400.)), None), None);
+        assert_eq!(pinned_size(None, area(600., 900.)), None);
     }
 }

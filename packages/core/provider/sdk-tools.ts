@@ -787,6 +787,41 @@ export function buildSessionTools(sessionId: string, deps: SdkToolDeps): Session
         },
       ),
       tool(
+        'browser_resize',
+        [
+          "Set a named browser preview's viewport to an exact size in CSS pixels, e.g. to take a screenshot at a desktop (1440×900), laptop (1280×800) or phone (390×844) size. Call browser_take_screenshot after it.",
+          'In the desktop app the preview keeps its place when the size fits the panel; when it does not, the browser is popped out into its own window sized to fit (the user can dock it back). The result says which, and the size the page actually got.',
+          'Call it with no width and height to go back to filling the panel or window.',
+        ].join('\n'),
+        {
+          name: NAME_SCHEMA,
+          width: z.number().int().min(200).max(4096).optional().describe('Viewport width in CSS px (200–4096). Pass with height.'),
+          height: z.number().int().min(200).max(4096).optional().describe('Viewport height in CSS px (200–4096). Pass with width.'),
+        },
+        async (args) => {
+          const name = sanitizeBrowserName(args.name);
+          if (!name) return invalidName(args.name);
+          if (!getBrowserPreview(sessionId, name)) return notOpen(name);
+          if ((args.width === undefined) !== (args.height === undefined)) {
+            return { content: [{ type: 'text', text: 'Pass both width and height, or neither to reset.' }], isError: true };
+          }
+          try {
+            const r = (await cdpRequest(sessionId, name, 'resize', { width: args.width, height: args.height }, deps.sendBrowserRequest)) as {
+              width: number; height: number; mode: string;
+            };
+            const where: Record<string, string> = {
+              panel: 'in its panel',
+              window: 'in its own window (popped out: the size did not fit the panel)',
+              emulated: '(emulated viewport)',
+              fill: 'filling its panel or window again',
+            };
+            return { content: [{ type: 'text', text: `"${name}" viewport is now ${r.width}×${r.height} ${where[r.mode] ?? ''}`.trim() + '.' }] };
+          } catch (e) {
+            return browserToolError(sessionId, e);
+          }
+        },
+      ),
+      tool(
         'browser_click',
         'Click an element in a named browser preview, identified by a `ref` from the most recent browser_snapshot(name=…). Scrolls into view first, then calls `.click()` for plain left-clicks (works reliably even when the element is covered by an overlay). For right/middle/double clicks, dispatches synthetic mouse events at the element\'s centre.',
         {

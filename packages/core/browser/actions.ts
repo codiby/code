@@ -66,6 +66,7 @@ type RemoteObjectResult<T = unknown> = {
 
 /** Same action names the Electron path accepts (provider/browser-cdp.ts `CdpAction`). */
 export type BrowserAction =
+  | 'resize'
   | 'snapshot'
   | 'take_screenshot'
   | 'click'
@@ -319,6 +320,32 @@ export async function snapshot(page: PageSession): Promise<{ url: string; title:
 export async function screenshot(page: PageSession): Promise<{ format: 'png'; data: string }> {
   const r = await page.send<{ data: string }>('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
   return { format: 'png', data: r.data };
+}
+
+/** Smallest and largest viewport side `browser_resize` accepts, in CSS px. */
+export const MIN_VIEWPORT = 200;
+export const MAX_VIEWPORT = 4096;
+
+/**
+ * Pin the page's viewport to `width`×`height` CSS px (both omitted: back to
+ * the window's own size). Headless Chromium has no window to fit, so the
+ * size is emulated and always applies exactly.
+ */
+export async function resize(page: PageSession, opts: { width?: number; height?: number }): Promise<{ width: number; height: number; mode: 'emulated' | 'fill' }> {
+  if (opts.width === undefined && opts.height === undefined) {
+    await page.send('Emulation.clearDeviceMetricsOverride');
+    const r = await page.send<{ result: { value: { w: number; h: number } } }>('Runtime.evaluate', { expression: '({ w: innerWidth, h: innerHeight })', returnByValue: true });
+    return { width: r.result?.value?.w ?? 0, height: r.result?.value?.h ?? 0, mode: 'fill' };
+  }
+  const width = clampSide(opts.width, 'width');
+  const height = clampSide(opts.height, 'height');
+  await page.send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 0, mobile: false });
+  return { width, height, mode: 'emulated' };
+}
+
+function clampSide(v: number | undefined, label: string): number {
+  if (v === undefined || !Number.isFinite(v)) throw new Error(`browser_resize needs both width and height (or neither, to reset); ${label} is missing`);
+  return Math.round(Math.min(MAX_VIEWPORT, Math.max(MIN_VIEWPORT, v)));
 }
 
 /** Compressed frame for the live view — smaller and cheaper than the PNG the tools save. */
@@ -720,6 +747,8 @@ function reqString(args: Record<string, unknown>, key: string, action: string): 
 
 export async function dispatchAction(page: PageSession, action: BrowserAction, args: Record<string, unknown> = {}): Promise<unknown> {
   switch (action) {
+    case 'resize':
+      return resize(page, { width: optNumber(args.width), height: optNumber(args.height) });
     case 'snapshot':
       return snapshot(page);
     case 'take_screenshot':

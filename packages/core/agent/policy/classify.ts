@@ -133,7 +133,7 @@ const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'BashO
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_TOOLS = new Set(['Bash', 'ui_exec', 'spawn_terminal']);
 const BROWSER_READ = new Set(['browser_snapshot', 'browser_take_screenshot', 'browser_screenshot', 'browser_close', 'browser_wait_for',
-  'browser_console_messages', 'browser_network_requests', 'browser_scroll', 'browser_hover', 'browser_tabs', 'ui_browser_close']);
+  'browser_console_messages', 'browser_network_requests', 'browser_scroll', 'browser_resize', 'browser_hover', 'browser_tabs', 'ui_browser_close']);
 const BROWSER_NAV = new Set(['browser_open', 'browser_navigate', 'ui_browser_open']);
 const BROWSER_ACT = new Set(['browser_click', 'browser_type', 'browser_press_key', 'browser_select_option', 'browser_handle_dialog',
   'browser_drag', 'browser_fill_form']);

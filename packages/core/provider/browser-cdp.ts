@@ -33,6 +33,7 @@ type Pending = {
 const pending = new Map<string, Pending>();
 
 export type CdpAction =
+  | 'resize'
   | 'snapshot'
   | 'take_screenshot'
   | 'click'

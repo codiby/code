@@ -99,9 +99,13 @@ fn open_browser_window(app: Entity<CodibyApp>, sid: String, cx: &mut App) {
         return;
     };
     let title = if tab.title.is_empty() { "Browser".to_owned() } else { tab.title.clone() };
-    // Roomier than the side pane, at least as big as it was.
+    // Roomier than the side pane, at least as big as it was; exactly the
+    // agent's viewport (plus tabs and URL bar) when it asked for one.
     let was = tab.host.get().map(|b| b.size).unwrap_or_default();
-    let size = size(px(f32::from(was.width).max(1100.)), px((f32::from(was.height) + 74.).max(780.)));
+    let size = match tab.viewport.get() {
+        Some((w, h)) => size(px(w.max(480.)), px((h + WINDOW_CHROME_H).max(320.))),
+        None => size(px(f32::from(was.width).max(1100.)), px((f32::from(was.height) + WINDOW_CHROME_H).max(780.))),
+    };
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
         titlebar: Some(TitlebarOptions { title: Some(title.clone().into()), ..TitleBar::title_bar_options() }),
@@ -143,6 +147,12 @@ fn open_browser_window(app: Entity<CodibyApp>, sid: String, cx: &mut App) {
     });
 }
 
+/// Height of the popped-out window's tabs and URL bar above the page.
+const WINDOW_CHROME_H: f32 = 74.;
+/// `browser_resize` bounds, as in the bridge's tool.
+const MIN_SIDE: f64 = 200.;
+const MAX_SIDE: f64 = 4096.;
+
 fn to_rect(b: Option<Bounds<Pixels>>) -> Rect {
     b.map(|b| Rect {
         x: f64::from(b.origin.x),
@@ -154,6 +164,85 @@ fn to_rect(b: Option<Bounds<Pixels>>) -> Rect {
 }
 
 impl CodibyApp {
+    /// `browser_resize`: pins the page to `width`×`height` points. It stays in
+    /// the side pane when that fits; otherwise the browser pops out into a
+    /// window sized for it (or its window grows). Without a size the page
+    /// fills its pane or window again. Answers, once laid out, with the size
+    /// the page really got and where.
+    pub(crate) fn browser_resize(&mut self, sid: &str, name: &str, args: &serde_json::Value, request_id: String, cx: &mut Context<Self>) {
+        let Some(i) = self.browsers.find(sid, name) else { return };
+        let side = |k: &str| args.get(k).and_then(serde_json::Value::as_f64).map(|v| v.clamp(MIN_SIDE, MAX_SIDE).round() as f32);
+        let want = side("width").zip(side("height"));
+        let tab = &self.browsers.tabs[i];
+        tab.viewport.set(want);
+        let (host, area) = (tab.host.clone(), tab.area.clone());
+        let detached = self.browsers.detached.contains_key(sid);
+        let fits = want.is_some_and(|v| crate::browser::pinned_size(Some(v), area.get()).is_some());
+        let mode = match want {
+            None => "fill",
+            Some(_) if fits => if detached { "window" } else { "panel" },
+            Some(_) => "window",
+        };
+        // Make the page active so the size is visible on screen.
+        self.browsers.active.insert(sid.to_owned(), name.to_owned());
+        self.browsers.open_panels.insert(sid.to_owned());
+        if let Some((w, h)) = want.filter(|_| !fits) {
+            if detached {
+                self.grow_browser_window(sid, w, h, &area, cx);
+            } else {
+                self.detach_browser(sid, cx);
+            }
+        }
+        cx.notify();
+        let sid = sid.to_owned();
+        cx.spawn(async move |this, cx| {
+            // A popped-out window takes a few frames to open and lay out.
+            cx.background_executor().timer(std::time::Duration::from_millis(if mode == "window" { 700 } else { 250 })).await;
+            // The window opened smaller than asked (its chrome is a guess): grow once more.
+            if let Some((w, h)) = want {
+                let short = host.get().is_some_and(|b| f32::from(b.size.width) + 0.5 < w || f32::from(b.size.height) + 0.5 < h);
+                if short {
+                    let grown = this
+                        .update(cx, |this, cx| {
+                            let open = this.browsers.detached.contains_key(&sid);
+                            if open {
+                                this.grow_browser_window(&sid, w, h, &area, cx);
+                            }
+                            open
+                        })
+                        .unwrap_or(false);
+                    if grown {
+                        cx.background_executor().timer(std::time::Duration::from_millis(400)).await;
+                    }
+                }
+            }
+            let got = host.get().map(|b| (f32::from(b.size.width).round(), f32::from(b.size.height).round())).unwrap_or_default();
+            let reply = serde_json::json!({
+                "type": "browser_response", "sessionId": sid, "requestId": request_id,
+                "result": {"width": got.0, "height": got.1, "mode": mode},
+            });
+            let _ = this.update(cx, |this, _| this.client_for(&sid).send(reply));
+        })
+        .detach();
+    }
+
+    /// Resizes the session's popped-out window so its page area is `w`×`h`.
+    fn grow_browser_window(&mut self, sid: &str, w: f32, h: f32, area: &std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>, cx: &mut Context<Self>) {
+        let Some(window) = self.browsers.detached.get(sid).map(|d| d.window) else { return };
+        let area = area.get();
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, _| {
+                let now = window.viewport_size();
+                // Whatever the window spends around the page area stays the same.
+                let (cw, ch) = match area {
+                    Some(a) => ((f32::from(now.width) - f32::from(a.size.width)).max(0.), (f32::from(now.height) - f32::from(a.size.height)).max(0.)),
+                    None => (0., WINDOW_CHROME_H),
+                };
+                window.resize(size(px(w + cw), px(h + ch)));
+            });
+        });
+    }
+
     pub(crate) fn browser_detached(&self, session_id: &str) -> bool {
         self.browsers.detached.contains_key(session_id)
     }

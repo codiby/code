@@ -173,3 +173,23 @@ describe('actions', () => {
     expect(await dispatchAction(never, 'wait_for', { text: 'x', timeoutMs: 150 }).catch(e => e.message)).toBe('wait_for timed out after 150ms');
   });
 });
+
+describe('resize', () => {
+  test('emulates the exact viewport, clamped to sane bounds', async () => {
+    const { page, calls } = fakePage();
+    expect(await dispatchAction(page, 'resize', { width: 1440, height: 900 })).toEqual({ width: 1440, height: 900, mode: 'emulated' });
+    expect(calls.at(-1)).toEqual({ method: 'Emulation.setDeviceMetricsOverride', params: { width: 1440, height: 900, deviceScaleFactor: 0, mobile: false } });
+    expect(await dispatchAction(page, 'resize', { width: 50, height: 99999 })).toMatchObject({ width: 200, height: 4096 });
+  });
+
+  test('no size goes back to the window and reports it', async () => {
+    const { page, calls } = fakePage(m => (m === 'Runtime.evaluate' ? { result: { value: { w: 800, h: 600 } } } : {}));
+    expect(await dispatchAction(page, 'resize', {})).toEqual({ width: 800, height: 600, mode: 'fill' });
+    expect(calls[0]!.method).toBe('Emulation.clearDeviceMetricsOverride');
+  });
+
+  test('one side alone is refused', async () => {
+    const { page } = fakePage();
+    await expect(dispatchAction(page, 'resize', { width: 800 })).rejects.toThrow('both width and height');
+  });
+});
