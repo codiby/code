@@ -25,6 +25,8 @@ export interface ServerEntry {
   readonly providers: readonly string[];
   /** Llave del host, para comprobar su firma en el canal directo. */
   readonly publicKey?: string;
+  /** El bridge del agente en el hub: ahí corre el chat directo. */
+  readonly agent?: boolean;
 }
 
 export const SERVER_COLORS = [
@@ -112,6 +114,7 @@ export function serversFromHosts(hub: Pick<HubConfig, 'url' | 'token'>, hosts: r
       token: hub.token,
       providers: host.providers,
       publicKey: host.publicKey,
+      agent: host.agent,
     }));
 }
 

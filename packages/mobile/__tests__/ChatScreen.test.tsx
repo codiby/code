@@ -17,7 +17,10 @@ import { loadDirectContext } from '../src/api/directChat';
 import type { ChatMessage, SessionSummary } from '../src/api/types';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
-  getItem: async () => 'claude',
+  // The saved provider is Claude; no model was picked.
+  getItem: async (key: string) => (key.endsWith('provider') ? 'claude' : null),
+  setItem: async () => undefined,
+  removeItem: async () => undefined,
 }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
@@ -33,18 +36,24 @@ jest.mock('../src/screens/SessionChatScreen', () => ({
 jest.mock('../src/screens/NewSessionSheet', () => ({
   NewSessionSheet: jest.fn(() => null),
 }));
+let mockAgentId: string | null = 'a';
 jest.mock('../src/config/ServerConfigContext', () => ({
   useServers: () => ({
     isLoaded: true,
+    // The direct chat runs on the hub's agent bridge ('a' unless a test says otherwise).
     servers: [
-      { id: 'a', name: 'Studio' },
-      { id: 'b', name: 'Laptop' },
+      { id: 'b', name: 'Laptop', agent: mockAgentId === 'b' },
+      { id: 'a', name: 'Studio', agent: mockAgentId === 'a' },
     ],
     routes: {
       a: { baseUrl: 'http://a', token: 'a' },
       b: { baseUrl: 'http://b', token: 'b' },
     },
   }),
+}));
+jest.mock('../src/api/providers', () => ({
+  ...jest.requireActual('../src/api/providers'),
+  fetchProviderModels: jest.fn(() => Promise.resolve([])),
 }));
 jest.mock('../src/api/directChat', () => ({
   ...jest.requireActual('../src/api/directChat'),
@@ -115,6 +124,7 @@ const recommendation: ChatMessage = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockAgentId = 'a';
   (loadDirectContext as jest.Mock).mockResolvedValue({
     sessions: [destination],
     hosts: [
@@ -330,4 +340,27 @@ test('una ruta «here» conserva el chat temporal como sesión normal, sin crear
     tree.unmount();
     card.unmount();
   });
+});
+
+test('the direct chat runs on the hub agent with Claude by default, whatever host is listed first', async () => {
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<ChatScreen onOpenSession={jest.fn()} onBack={jest.fn()} />);
+  });
+  await act(async () => {
+    await tree.root.findByType(Composer).props.onSend('Hola', []);
+  });
+  expect(createSession).toHaveBeenCalledWith('http://a', 'a', 'a', expect.objectContaining({ provider: 'claude', model: null }));
+});
+
+test('without an agent on the hub it says so instead of picking a host', async () => {
+  mockAgentId = null;
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<ChatScreen onOpenSession={jest.fn()} onBack={jest.fn()} />);
+  });
+  await act(async () => {
+    await expect(tree.root.findByType(Composer).props.onSend('Hola', [])).rejects.toThrow('no agent');
+  });
+  expect(createSession).not.toHaveBeenCalled();
 });

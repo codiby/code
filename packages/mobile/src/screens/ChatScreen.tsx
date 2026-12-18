@@ -26,7 +26,7 @@ import {
 import { invalidateHome } from '../api/home';
 import { LATEST_SEQ, fetchMessages, sendMessage } from '../api/messages';
 import { readMessages, writeMessages } from '../api/messageStore';
-import { PROVIDERS } from '../api/providers';
+import { fetchProviderModels, PROVIDERS, type ProviderModel, type ProviderName } from '../api/providers';
 import {
   createSession,
   deleteSession,
@@ -57,11 +57,21 @@ interface ChatScreenProps {
   readonly onBack: () => void;
 }
 
+const DIRECT_PROVIDER_KEY = 'codiby.direct-provider';
+const DIRECT_MODEL_KEY = 'codiby.direct-model';
+
+/** The direct chat's agent: Claude unless the user picked another. */
+async function savedDirectChoice(): Promise<{ provider: ProviderName; model: string | null }> {
+  const [provider, model] = await Promise.all([
+    AsyncStorage.getItem(DIRECT_PROVIDER_KEY).catch(() => null),
+    AsyncStorage.getItem(DIRECT_MODEL_KEY).catch(() => null),
+  ]);
+  const p = PROVIDERS.find(x => x === provider) ?? 'claude';
+  return { provider: p, model: p === provider ? model || null : null };
+}
+
 async function savedProvider() {
-  const saved = await AsyncStorage.getItem('codiby.new-session-provider').catch(
-    () => null,
-  );
-  return PROVIDERS.find(p => p === saved) ?? 'claude';
+  return (await savedDirectChoice()).provider;
 }
 
 interface StartedChat {
@@ -303,7 +313,6 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('');
-  const [serverId, setServerId] = useState('');
   const [showHosts, setShowHosts] = useState(false);
   const [initial, setInitial] = useState<NewSessionSheetProps['initial']>();
   const attempted = useRef(new Set<string>());
@@ -313,7 +322,48 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   const [fusing, setFusing] = useState<SessionSummary | null>(null);
   const morph = useRef(new Animated.Value(0)).current;
   const reachable = servers.filter(s => !!routes[s.id]?.baseUrl);
-  const selected = reachable.find(s => s.id === serverId) ?? reachable[0];
+  // The conversation always runs on the hub's agent bridge; context still
+  // comes from every reachable host.
+  const agentHost = servers.find(s => s.agent);
+  const selected = agentHost && routes[agentHost.id]?.baseUrl ? agentHost : undefined;
+  const [provider, setProvider] = useState<ProviderName>('claude');
+  const [model, setModel] = useState<string | null>(null);
+  const [models, setModels] = useState<ProviderModel[]>([]);
+  useEffect(() => {
+    savedDirectChoice().then(choice => {
+      setProvider(choice.provider);
+      setModel(choice.model);
+    });
+  }, []);
+  const agentRoute = agentHost ? routes[agentHost.id] : undefined;
+  useEffect(() => {
+    if (!agentRoute?.baseUrl) {
+      setModels([]);
+      return;
+    }
+    let cancelled = false;
+    fetchProviderModels(agentRoute.baseUrl, agentRoute.token, provider)
+      .then(found => !cancelled && setModels(found))
+      .catch(() => !cancelled && setModels([]));
+    return () => {
+      cancelled = true;
+    };
+  }, [agentRoute?.baseUrl, agentRoute?.token, provider]);
+  const offered = PROVIDERS.filter(p => !agentHost?.providers?.length || agentHost.providers.includes(p));
+  const chooseProvider = (next: ProviderName) => {
+    setProvider(next);
+    setModel(null);
+    AsyncStorage.setItem(DIRECT_PROVIDER_KEY, next).catch(() => undefined);
+    AsyncStorage.removeItem(DIRECT_MODEL_KEY).catch(() => undefined);
+  };
+  const chooseModel = (next: string | null) => {
+    setModel(next);
+    if (next) {
+      AsyncStorage.setItem(DIRECT_MODEL_KEY, next).catch(() => undefined);
+    } else {
+      AsyncStorage.removeItem(DIRECT_MODEL_KEY).catch(() => undefined);
+    }
+  };
 
   const start = async (text: string, images: MessageImage[]) => {
     if (busyRef.current) {
@@ -321,7 +371,9 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
     }
     if (!selected) {
       throw new Error(
-        'No host is responding. Check the connections in Settings.',
+        agentHost
+          ? 'The hub agent is offline. Try again in a moment.'
+          : 'The hub has no agent yet. Turn it on in the hub (CODIBY_HUB_AGENT=1).',
       );
     }
     busyRef.current = true;
@@ -347,8 +399,8 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
         const session = await createSession(host.baseUrl, host.token, host.id, {
           cwd: host.home,
           name: 'Direct chat',
-          provider: await savedProvider(),
-          model: null,
+          provider,
+          model,
           disposableTtlMs: DIRECT_TTL_MS,
         });
         pending = { session, context };
@@ -586,7 +638,7 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   const hostControl = (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel="Choose the temporary chat's host"
+      accessibilityLabel="Choose the direct chat's agent and model"
       disabled={busy || !!started.current}
       onPress={() => setShowHosts(true)}
       className="min-h-10 flex-row items-center gap-1"
@@ -596,11 +648,7 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
         numberOfLines={1}
         className="flex-shrink text-[11px] text-slate-500"
       >
-        {chat
-          ? hostName
-          : serverId
-          ? selected?.name
-          : `Automatic · ${reachable.length} hosts`}{' '}
+        {`${provider}${model ? ` · ${models.find(m => m.id === model)?.label ?? model}` : ''} · ${chat ? hostName ?? 'hub' : 'hub'}`}{' '}
         {chat ? '' : '⌄'}
       </Text>
     </Pressable>
@@ -760,29 +808,50 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
           className="rounded-t-[26px] bg-white p-5"
         >
           <Text className="mb-2 text-[20px] font-bold tracking-[-0.6px] text-slate-900">
-            Temporary agent host
+            Agent
           </Text>
           <Text className="mb-4 text-[12px] leading-5 text-slate-500">
-            Context will be gathered from every available host. Where your work
-            goes is decided afterwards.
+            The chat runs on your hub. Context is gathered from every host, and
+            the work goes wherever it belongs afterwards.
           </Text>
-          {[{ id: '', name: 'Automatic' }, ...reachable].map(s => (
-            <Pressable
-              key={s.id}
-              accessibilityRole="button"
-              accessibilityState={{ selected: serverId === s.id }}
-              onPress={() => {
-                setServerId(s.id);
-                setShowHosts(false);
-              }}
-              className="mb-2 h-12 flex-row items-center justify-between rounded-[22px] bg-slate-100 px-4"
-            >
-              <Text className="text-[14px] font-medium text-slate-900">{s.name}</Text>
-              <Text className="text-slate-500">
-                {serverId === s.id ? '✓' : ''}
-              </Text>
-            </Pressable>
-          ))}
+          <View className="mb-3 flex-row flex-wrap gap-2">
+            {offered.map(p => (
+              <Pressable
+                key={p}
+                accessibilityRole="button"
+                accessibilityState={{ selected: provider === p }}
+                onPress={() => chooseProvider(p)}
+                className={`h-10 justify-center rounded-[20px] px-4 ${provider === p ? 'bg-slate-900' : 'bg-slate-100'}`}
+              >
+                <Text className={`text-[13px] font-semibold ${provider === p ? 'text-white' : 'text-slate-700'}`}>{p}</Text>
+              </Pressable>
+            ))}
+          </View>
+          {models.length > 0 ? (
+            <>
+              <Text className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-slate-500">Model</Text>
+              <View className="mb-2 flex-row flex-wrap gap-2">
+                {[{ id: '', label: 'Default' }, ...models].map(m => (
+                  <Pressable
+                    key={m.id || 'default'}
+                    accessibilityRole="button"
+                    accessibilityState={{ selected: (model ?? '') === m.id }}
+                    onPress={() => chooseModel(m.id || null)}
+                    className={`h-9 justify-center rounded-[18px] px-3 ${(model ?? '') === m.id ? 'bg-slate-900' : 'bg-slate-100'}`}
+                  >
+                    <Text className={`text-[12px] ${(model ?? '') === m.id ? 'text-white' : 'text-slate-700'}`}>{m.label}</Text>
+                  </Pressable>
+                ))}
+              </View>
+            </>
+          ) : null}
+          <Pressable
+            accessibilityRole="button"
+            onPress={() => setShowHosts(false)}
+            className="mt-3 h-11 items-center justify-center rounded-[22px] bg-slate-100"
+          >
+            <Text className="text-[13px] font-semibold text-slate-700">Done</Text>
+          </Pressable>
         </View>
       </Modal>
       <NewSessionSheet

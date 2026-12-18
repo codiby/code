@@ -6,7 +6,7 @@ import { requestJson } from './client';
  * escritos: una máquina que no tenga el CLI instalado falla al crear, y eso se
  * ve como error de la hoja, no como una lista vacía.
  */
-export const PROVIDERS = ['claude', 'codex', 'opencode'] as const;
+export const PROVIDERS = ['claude', 'codex', 'opencode', 'antigravity'] as const;
 
 export type ProviderName = (typeof PROVIDERS)[number];
 

@@ -33,6 +33,8 @@ export interface HubHost {
   readonly lastSeenAt: number | null;
   /** The host's key: it signs its end of a direct channel (p2p/manager.ts). */
   readonly publicKey: string;
+  /** The hub's own agent bridge: the direct chat runs there. */
+  readonly agent: boolean;
 }
 
 // ---------------------------------------------------------------------------
@@ -207,6 +209,7 @@ function parseHost(value: unknown): HubHost | null {
     providers: Array.isArray(h.providers) ? h.providers.filter((p): p is string => typeof p === 'string') : [],
     lastSeenAt: typeof h.lastSeenAt === 'number' ? h.lastSeenAt : null,
     publicKey: typeof h.publicKey === 'string' ? h.publicKey : '',
+    agent: h.agent === true,
   };
 }
 
