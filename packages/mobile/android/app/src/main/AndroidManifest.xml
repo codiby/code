@@ -41,6 +41,16 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
+        <!-- Opened as the phone's assistant (assist/), and by older assist gestures. -->
+        <intent-filter>
+            <action android:name="android.intent.action.ASSIST" />
+            <category android:name="android.intent.category.DEFAULT" />
+        </intent-filter>
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <data android:scheme="codiby" android:host="assist" />
+        </intent-filter>
         <!-- The hub's bootstrap QR (codiby://hub?url=…&code=…), read by the system camera. -->
         <intent-filter>
             <action android:name="android.intent.action.VIEW" />
@@ -68,6 +78,32 @@
           <data android:mimeType="image/*" />
         </intent-filter>
       </activity>
+
+      <!-- Digital assistant app (Settings → Default apps): assist/ -->
+      <service
+        android:name=".assist.CodibyVoiceInteractionService"
+        android:label="@string/app_name"
+        android:permission="android.permission.BIND_VOICE_INTERACTION"
+        android:exported="true">
+        <meta-data android:name="android.voice_interaction" android:resource="@xml/codiby_voice_interaction" />
+        <intent-filter>
+          <action android:name="android.service.voice.VoiceInteractionService" />
+        </intent-filter>
+      </service>
+      <service
+        android:name=".assist.CodibyVoiceSessionService"
+        android:permission="android.permission.BIND_VOICE_INTERACTION"
+        android:exported="true" />
+      <service
+        android:name=".assist.CodibyRecognitionService"
+        android:label="@string/app_name"
+        android:exported="true">
+        <meta-data android:name="android.speech" android:resource="@xml/codiby_recognition" />
+        <intent-filter>
+          <action android:name="android.speech.RecognitionService" />
+          <category android:name="android.intent.category.DEFAULT" />
+        </intent-filter>
+      </service>
 
       <!-- Phone access (agent/PhoneAgentService.kt): only the system can bind
            it, and only once the user turns it on in Settings → Accessibility. -->

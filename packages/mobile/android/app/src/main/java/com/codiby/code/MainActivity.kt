@@ -1,5 +1,8 @@
 package com.codiby.code
 
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
 import com.facebook.react.ReactActivity
 import com.facebook.react.ReactActivityDelegate
 import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnabled
@@ -20,6 +23,28 @@ class MainActivity : ReactActivity() {
    */
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
+
+  /**
+   * The assist gesture can arrive as ACTION_ASSIST (no URL); JavaScript only
+   * sees Linking URLs, so it becomes `codiby://assist` (App.tsx opens the
+   * direct chat with the hub's agent).
+   */
+  private fun withAssistUrl(intent: Intent?): Intent? {
+    if (intent?.action == Intent.ACTION_ASSIST && intent.data == null) {
+      intent.data = Uri.parse("codiby://assist")
+    }
+    return intent
+  }
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    withAssistUrl(intent)
+    super.onCreate(savedInstanceState)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    withAssistUrl(intent)
+    super.onNewIntent(intent)
+  }
 
   override fun onPause() {
     wasPaused = true

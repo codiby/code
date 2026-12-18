@@ -9,6 +9,7 @@ import {
   StatusBar,
   useWindowDimensions,
   View,
+  Linking,
 } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
@@ -200,6 +201,23 @@ function AppContent() {
   }, []);
 
   const backToConversations = useCallback(() => setActiveTab('home'), []);
+
+  // Opened as the phone's assistant (codiby://assist, android/…/assist/):
+  // straight to the direct chat with the hub's agent.
+  useEffect(() => {
+    const go = (url: string | null | undefined) => {
+      if (!url?.startsWith('codiby://assist')) {
+        return;
+      }
+      setLayers([]);
+      setOpenSession(null);
+      progress.value = 0;
+      setActiveTab('chat');
+    };
+    Linking.getInitialURL().then(go).catch(() => undefined);
+    const sub = Linking.addEventListener('url', event => go(event.url));
+    return () => sub.remove();
+  }, [progress]);
 
   /**
    * Solo monta la pantalla, fuera de cuadro. La animación no arranca aquí: si

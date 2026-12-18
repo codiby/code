@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Codiby as the phone's digital assistant (assist/CodibyVoiceSessionService.kt). -->
+<voice-interaction-service xmlns:android="http://schemas.android.com/apk/res/android"
+    android:sessionService="com.codiby.code.assist.CodibyVoiceSessionService"
+    android:recognitionService="com.codiby.code.assist.CodibyRecognitionService"
+    android:supportsAssist="true"
+    android:supportsLaunchVoiceAssistFromKeyguard="false" />

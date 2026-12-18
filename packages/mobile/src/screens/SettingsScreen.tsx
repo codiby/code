@@ -1,6 +1,6 @@
 import Clipboard from '@react-native-clipboard/clipboard';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Pressable, Text, View } from 'react-native';
+import { Alert, Linking, Platform, Pressable, Text, View } from 'react-native';
 
 import { ExecApprovals } from '../components/ExecApprovals';
 import { HostCard } from '../components/HostCard';
@@ -217,6 +217,29 @@ export function SettingsScreen() {
           ))}
         </View>
         <PhoneAccessSection />
+        {Platform.OS === 'android' ? (
+          <>
+            <Text className="mb-2 mt-7 text-[11px] font-semibold uppercase tracking-widest text-slate-500">
+              Phone assistant
+            </Text>
+            <Text className="mb-3 text-xs leading-5 text-slate-500">
+              Make Codiby your digital assistant: holding the home or power
+              button opens the direct chat with your hub's agent. Pick Codiby
+              under Digital assistant app.
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => {
+                Linking.sendIntent('android.settings.VOICE_INPUT_SETTINGS').catch(() =>
+                  Linking.sendIntent('android.settings.MANAGE_DEFAULT_APPS_SETTINGS').catch(() => Linking.openSettings()),
+                );
+              }}
+              className="h-11 items-center justify-center rounded-[22px] bg-slate-100 px-3 active:opacity-70"
+            >
+              <Text className="text-xs font-semibold text-slate-600">Choose the assistant app</Text>
+            </Pressable>
+          </>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           onPress={confirmSignOut}
