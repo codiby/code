@@ -50,6 +50,21 @@ const WHATSAPP_TOOLS: CommsTool[] = [
     },
   },
   {
+    name: 'whatsapp_sync_history',
+    description:
+      "Bring older messages of one WhatsApp chat from the owner's phone into the hub, when whatsapp_messages does not go back far enough. Works backwards from the oldest stored message, up to about 45 s per call, and says how far it got: call it again to go on. The phone has to be online; read the result with whatsapp_messages.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        jid: { type: 'string', description: 'Chat JID (from whatsapp_chats or whatsapp_contacts) or a phone number with country code.' },
+        messages: { type: 'number', description: 'How many older messages to ask for. Default 200, max 1000.' },
+        since: { type: 'string', description: 'Stop once this date is reached, ISO-8601 (2025-06-01).' },
+        ...ACCOUNT,
+      },
+      required: ['jid'],
+    },
+  },
+  {
     name: 'whatsapp_send',
     description: 'Send a WhatsApp text message as the owner. Say who and what before sending; the owner approves it.',
     inputSchema: {
@@ -146,6 +161,8 @@ const SLACK_TOOLS: CommsTool[] = [
 /** Reads skip the approval card; sending to people does not. */
 export const COMMS_READ_TOOLS: ReadonlySet<string> = new Set([
   'whatsapp_status', 'whatsapp_chats', 'whatsapp_contacts', 'whatsapp_messages',
+  // Asks only the owner's own phone, and writes only to the hub's copy.
+  'whatsapp_sync_history',
   'slack_whoami', 'slack_self', 'slack_search', 'slack_channels', 'slack_read', 'slack_users',
 ]);
 
@@ -184,18 +201,64 @@ const when = (seconds: unknown): string =>
 // WhatsApp (wacli's tRPC API)
 // ---------------------------------------------------------------------------
 
-async function wacli(path: string, input: Record<string, unknown> | undefined, mutation = false): Promise<any> {
+async function wacli(path: string, input: Record<string, unknown> | undefined, mutation = false, timeoutMs = 30_000): Promise<any> {
   const base = process.env.CODIBY_WACLI_URL!.replace(/\/+$/, '');
   const headers = { authorization: `Bearer ${process.env.CODIBY_WACLI_TOKEN}`, 'content-type': 'application/json' };
   const clean = input ? Object.fromEntries(Object.entries(input).filter(([, v]) => v !== undefined && v !== '')) : undefined;
   const res = mutation
-    ? await fetch(`${base}/trpc/${path}`, { method: 'POST', headers, body: JSON.stringify(clean ?? {}), signal: AbortSignal.timeout(30_000) })
+    ? await fetch(`${base}/trpc/${path}`, { method: 'POST', headers, body: JSON.stringify(clean ?? {}), signal: AbortSignal.timeout(timeoutMs) })
     : await fetch(`${base}/trpc/${path}${clean ? `?input=${encodeURIComponent(JSON.stringify(clean))}` : ''}`, { headers, signal: AbortSignal.timeout(30_000) });
   const body = await res.json().catch(() => null) as any;
   if (!res.ok || body?.error) {
     throw new Error(body?.error?.message ?? body?.error?.json?.message ?? `wacli answered ${res.status}`);
   }
   return body?.result?.data;
+}
+
+/** WhatsApp hands out at most this many per request. */
+const HISTORY_PAGE = 50;
+/** Hosts give a hub tool 60 s (mcp/hub-comms.ts): stop well before. */
+const HISTORY_BUDGET_MS = 45_000;
+
+interface HistoryPage {
+  fetched: number;
+  received: number;
+  oldest?: { jid: string; id: string; fromMe: boolean; timestamp: number } | null;
+}
+
+/** Walks one chat back a page at a time until the target, the date, the end or the time budget. */
+async function syncHistory(account: string | undefined, jid: string, target: number, since: number | null): Promise<CallToolResult> {
+  const deadline = Date.now() + HISTORY_BUDGET_MS;
+  let anchor: HistoryPage['oldest'];
+  let received = 0;
+  let added = 0;
+  let why = '';
+  while (!why) {
+    const left = deadline - Date.now();
+    if (left < 5_000) { why = 'Time is up for this call; call again to go further back.'; break; }
+    const timeoutMs = Math.min(30_000, left);
+    let page: HistoryPage;
+    try {
+      page = await wacli('messages.fetchHistory', {
+        account, jid, count: Math.min(HISTORY_PAGE, target - received), timeoutMs, ...(anchor ? { anchor } : {}),
+      }, true, timeoutMs + 2_000);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (!/timed out|timeout/i.test(message)) throw error;
+      why = 'The phone did not answer in time. It has to be on and online with WhatsApp; try again in a moment.';
+      break;
+    }
+    received += page.received;
+    added += page.fetched;
+    const previous = anchor?.timestamp ?? Infinity;
+    const moved = !!page.oldest && page.oldest.id !== anchor?.id && page.oldest.timestamp <= previous;
+    if (page.received === 0 || !moved) why = 'The phone has nothing older to give for this chat.';
+    else if (received >= target) why = 'Got what was asked for; call again to go further back.';
+    if (moved) anchor = page.oldest;
+    if (since && anchor && anchor.timestamp <= since) why = 'Reached the date asked for.';
+  }
+  const reach = anchor ? ` The chat now goes back to ${when(anchor.timestamp)} UTC.` : '';
+  return text(`${added} new messages stored (${received} received).${reach} ${why}`);
 }
 
 async function runWhatsApp(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
@@ -230,6 +293,13 @@ async function runWhatsApp(name: string, args: Record<string, unknown>): Promise
       if (!rows?.length) return text('No messages stored for that chat.');
       return untrusted(rows.map(m =>
         `[${when(m.timestamp)}] ${m.fromMe ? 'Me' : m.sender ?? 'Them'}: ${m.body ?? `(${m.type})`}`));
+    }
+    case 'whatsapp_sync_history': {
+      const jid = str(args.jid);
+      if (!jid) return text('jid is required', true);
+      const since = str(args.since) ? Date.parse(str(args.since)) : null;
+      if (Number.isNaN(since)) return text('since must be an ISO-8601 date, like 2025-06-01', true);
+      return syncHistory(account, jid, num(args.messages, 200, 1000), since === null ? null : since / 1000);
     }
     case 'whatsapp_send': {
       const jid = str(args.jid);

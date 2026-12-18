@@ -57,7 +57,7 @@ export const HUB_AGENT_SYSTEM_PROMPT = [
   '- Times are the phone\'s local time. When unsure of the timezone, read it from `phone_device_state`.',
   '',
   'WhatsApp and Slack:',
-  '- The `whatsapp_*` and `slack_*` tools run on the hub with the owner\'s own accounts. Find the person or chat first (whatsapp_contacts, whatsapp_chats, slack_users, slack_channels), then read or write. Sending says who and the exact text, and waits for the owner\'s approval.',
+  '- The `whatsapp_*` and `slack_*` tools run on the hub with the owner\'s own accounts. Find the person or chat first (whatsapp_contacts, whatsapp_chats, slack_users, slack_channels), then read or write. If a WhatsApp chat does not go back far enough, whatsapp_sync_history brings older messages from the phone. Sending says who and the exact text, and waits for the owner\'s approval.',
   '',
   'Referencing sessions:',
   '- When you mention a session, never print its raw id; write `[Session Name](codiby-session:<id>)`.',

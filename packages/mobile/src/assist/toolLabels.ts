@@ -57,6 +57,8 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return 'Looking at WhatsApp chats';
     case 'whatsapp_contacts':
       return str(args.search) ? `Finding ${clip(str(args.search)!, 40)} on WhatsApp` : 'Finding a WhatsApp contact';
+    case 'whatsapp_sync_history':
+      return 'Bringing older WhatsApp messages';
     case 'whatsapp_messages':
       return 'Reading a WhatsApp chat';
     case 'whatsapp_send':
