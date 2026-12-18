@@ -277,6 +277,13 @@ function columnsOf(table: string): ColumnInfo[] {
   }
 }
 
+// Hub: devices learned their FCM token after the table first shipped.
+{
+  const hubDeviceColumns = sqlite.query('PRAGMA table_info(hub_devices)').all() as { name: string }[];
+  if (!hubDeviceColumns.some(c => c.name === 'fcm_token')) sqlite.exec('ALTER TABLE hub_devices ADD COLUMN fcm_token TEXT');
+  if (!hubDeviceColumns.some(c => c.name === 'fcm_platform')) sqlite.exec('ALTER TABLE hub_devices ADD COLUMN fcm_platform TEXT');
+}
+
 export const database = drizzle(sqlite, { schema });
 export function closeDatabase(): void { sqlite.close(); }
 /** Raw handle for what drizzle can't express (FTS5 queries in agent/memory). */

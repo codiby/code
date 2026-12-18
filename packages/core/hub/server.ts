@@ -20,6 +20,8 @@ import { createHostsProxyRouter } from '../api/routes/hosts-proxy';
 import { createHubPublicRouter, createHubRouter } from '../api/routes/hub';
 import { createHubQueueRouter } from '../api/routes/hub-queue';
 import { createHubAggregatesRouter } from '../api/routes/hub-aggregates';
+import { createHubPushPublicRouter, createHubPushRouter } from '../api/routes/hub-push';
+import { startHubPush } from './push';
 import { createDocsApp } from '../api/swagger';
 import { withSchemas } from '../api/validate';
 import { CODIBY_DIR, HOST, PORT, corsHeaders } from '../config/config';
@@ -49,12 +51,14 @@ export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
     { headers: corsHeaders },
   ));
   app.route('/', createHubPublicRouter());
+  app.route('/', createHubPushPublicRouter());
   app.route('/docs', createDocsApp(getPort, () => app));
 
   app.use('*', deviceOnly);
   app.route('/', createHubRouter());
   app.route('/', createHubQueueRouter());
   app.route('/', createHubAggregatesRouter());
+  app.route('/', createHubPushRouter());
   app.route('/', createHostsProxyRouter());
 
   app.notFound(() => Response.json({ error: 'Not found' }, { status: 404, headers: corsHeaders }));
@@ -106,6 +110,7 @@ export function startHub(): void {
 
   startLinkHeartbeat();
   startQueueSweeper();
+  startHubPush();
   log(`[hub] Codiby hub ${APP_VERSION} listening on ${HOST}:${server.port}`);
 
   const portFile = process.env.CODIBY_CODE_PORT_FILE || join(CODIBY_DIR, 'server.port');

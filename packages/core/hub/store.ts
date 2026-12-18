@@ -71,18 +71,19 @@ export interface PublicDevice {
   name: string;
   kind: string;
   hasKey: boolean;
+  hasPush: boolean;
   createdAt: number;
   lastSeenAt: number | null;
   revokedAt: number | null;
 }
 
 function publicDevice(d: HubDeviceRecord): PublicDevice {
-  return { id: d.id, name: d.name, kind: d.kind, hasKey: !!d.publicKey, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt, revokedAt: d.revokedAt };
+  return { id: d.id, name: d.name, kind: d.kind, hasKey: !!d.publicKey, hasPush: !!d.fcmToken, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt, revokedAt: d.revokedAt };
 }
 
 export function enrollDevice(input: { name: string; kind: DeviceKind; publicKey?: string }, now = Date.now()): { device: PublicDevice; token: string } {
   const token = randomBytes(32).toString('base64url');
-  const row = { id: randomUUID(), name: input.name, kind: input.kind, tokenHash: sha256(token), publicKey: input.publicKey ?? null, createdAt: now, lastSeenAt: now, revokedAt: null };
+  const row = { id: randomUUID(), name: input.name, kind: input.kind, tokenHash: sha256(token), publicKey: input.publicKey ?? null, fcmToken: null, fcmPlatform: null, createdAt: now, lastSeenAt: now, revokedAt: null };
   database.insert(hubDevices).values(row).run();
   return { device: publicDevice(row), token };
 }
@@ -99,6 +100,21 @@ export function deviceByToken(token: string, now = Date.now()): PublicDevice | n
     row.lastSeenAt = now;
   }
   return publicDevice(row);
+}
+
+/** Where the hub's pushes go for a device; null clears it. */
+export function setDevicePushToken(id: string, token: string | null, platform: 'android' | 'ios' | null): void {
+  // A token belongs to one install: drop it from any other device row first.
+  if (token) database.update(hubDevices).set({ fcmToken: null, fcmPlatform: null }).where(eq(hubDevices.fcmToken, token)).run();
+  database.update(hubDevices).set({ fcmToken: token, fcmPlatform: platform }).where(eq(hubDevices.id, id)).run();
+}
+
+/** Live devices that can get a push. */
+export function pushTargets(): { id: string; token: string; platform: string }[] {
+  return database.select({ id: hubDevices.id, token: hubDevices.fcmToken, platform: hubDevices.fcmPlatform }).from(hubDevices)
+    .where(isNull(hubDevices.revokedAt)).all()
+    .filter((d): d is { id: string; token: string; platform: string } => !!d.token)
+    .map((d) => ({ id: d.id, token: d.token, platform: d.platform ?? 'android' }));
 }
 
 export function listDevices(): PublicDevice[] {

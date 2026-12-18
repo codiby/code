@@ -422,6 +422,10 @@ export const hubDevices = sqliteTable('hub_devices', {
   tokenHash: text('token_hash').notNull(),
   /** Ed25519 raw public key generated on the device, for signed approvals (phase 4). */
   publicKey: text('public_key'),
+  /** FCM registration token for the hub's pushes (hub/push.ts). */
+  fcmToken: text('fcm_token'),
+  /** 'android' | 'ios', for the FCM message shape. */
+  fcmPlatform: text('fcm_platform'),
   createdAt: integer('created_at').notNull(),
   lastSeenAt: integer('last_seen_at'),
   revokedAt: integer('revoked_at'),

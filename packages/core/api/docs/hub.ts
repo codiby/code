@@ -37,6 +37,7 @@ const hubDevice = z.object({
   name: z.string(),
   kind: z.string(),
   hasKey: z.boolean().describe('Whether the device registered its Ed25519 public key.'),
+  hasPush: z.boolean().describe('Whether the device registered an FCM token for the hub\'s pushes.'),
   createdAt: z.number(),
   lastSeenAt: z.number().nullable(),
   revokedAt: z.number().nullable(),
@@ -54,6 +55,15 @@ const queueItem = z.object({
   deliveredAt: z.number().nullable(),
   result: z.unknown().describe('The host\'s answer `{ status, body }`, or `{ reason }`.'),
   sessionId: z.string().optional(),
+});
+
+const pushStatusSchema = z.object({
+  configured: z.boolean().describe('A Firebase service account is set.'),
+  projectId: z.string().nullable(),
+  devices: z.number().describe('Devices with an FCM token.'),
+  lastError: z.string().nullable(),
+  lastErrorAt: z.number().nullable(),
+  lastSuccessAt: z.number().nullable(),
 });
 
 const proxyDescription = [
@@ -175,6 +185,29 @@ export const hubDocs: RouteDocs = {
     summary: 'The hub\'s event stream (server-sent events)',
     description: 'Each event is `{ type, hostId, data, at }`: `host.status`, `queue`, and what hosts report (`sessions`, `approval.requested`, `approval.resolved`, `turn.complete`). Starts with every host\'s status. `?hostId=` follows one host.',
     query: z.object({ hostId: z.string().optional() }),
+  },
+  'GET /hub/push': {
+    tags: ['Hub push'],
+    summary: 'Whether the hub can push, and to how many devices',
+    response: pushStatusSchema,
+  },
+  'POST /hub/push/register': {
+    tags: ['Hub push'],
+    summary: 'Register (or clear, with null) this device\'s FCM token',
+    description: 'The hub then pushes every host\'s permission requests, their answers and finished turns to it, with `host` set to the `hostId`.',
+    body: z.object({ fcmToken: z.string().nullable(), platform: z.enum(['android', 'ios']).optional() }),
+    response: pushStatusSchema,
+  },
+  'POST /hub/push/test': {
+    tags: ['Hub push'],
+    summary: 'Send a test push to every registered device',
+    response: pushStatusSchema.extend({ sent: z.number(), failed: z.number() }),
+  },
+  'POST /hub/push/firebase': {
+    tags: ['Hub push'],
+    summary: 'Set the Firebase service account (its JSON as the body)',
+    description: 'Only from a shell on the hub; `CODIBY_FIREBASE_SERVICE_ACCOUNT` takes precedence when set.',
+    response: pushStatusSchema,
   },
   'GET /hosts/:id/api/ws': {
     tags: ['Hub proxy'],
