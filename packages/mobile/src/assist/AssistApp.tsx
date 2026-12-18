@@ -89,6 +89,8 @@ export function AssistPanel() {
   const [chat, setChat] = useState<Chat | null>(null);
   const [typed, setTyped] = useState('');
   const listening = useRef<Listening | null>(null);
+  /** false once the panel is gone: a late engine start is cancelled. */
+  const alive = useRef(true);
   const level = useRef(new Animated.Value(0)).current;
   const enter = useRef(new Animated.Value(0)).current;
   const agent = servers.find(s => s.agent);
@@ -189,9 +191,12 @@ export function AssistPanel() {
       return;
     }
     const settings = await loadVoiceSettings();
+    if (!alive.current) {
+      return;
+    }
     let finished = false;
     try {
-      listening.current = await listen(settings, hub, {
+      const handle = await listen(settings, hub, {
         onReady: () => setPhase(current => (current === 'starting' ? 'listening' : current)),
         onPartial: text => {
           setPartial(text);
@@ -234,6 +239,13 @@ export function AssistPanel() {
           setPhase('error');
         },
       });
+      // Closed while the engine was starting: it would keep the microphone
+      // open with no panel, and the next panel would have to cut it off.
+      if (!alive.current) {
+        handle.cancel();
+        return;
+      }
+      listening.current = handle;
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase('error');
@@ -261,7 +273,13 @@ export function AssistPanel() {
     };
   }, [hub, startListening]);
 
-  useEffect(() => () => listening.current?.cancel(), []);
+  useEffect(
+    () => () => {
+      alive.current = false;
+      listening.current?.cancel();
+    },
+    [],
+  );
 
   useSessionSocket({
     serverId: chat?.serverId ?? '',
