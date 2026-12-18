@@ -32,11 +32,11 @@ import { createSession, keepSession } from '../api/sessions';
 import { SocketProvider } from '../api/SocketProvider';
 import type { ChatMessage, PermissionRequest } from '../api/types';
 import { useSessionSocket } from '../api/useSessionSocket';
-import { PermissionCard } from '../components/Chat/PermissionCard';
 import { Markdown } from '../components/Markdown';
 import { ServerConfigProvider, useServers } from '../config/ServerConfigContext';
 import { useIsDark } from '../theme';
 import { applyThemePreference, loadThemePreference } from '../themePreference';
+import { describeApproval, describeToolUse } from './toolLabels';
 import {
   ensureMicPermission,
   joinTranscript,
@@ -92,6 +92,8 @@ export function AssistPanel() {
   /** What the agent waits on the owner to approve, answered here. */
   const [permission, setPermission] = useState<PermissionRequest | null>(null);
   const [responding, setResponding] = useState(false);
+  /** What the agent is doing with a tool right now, in plain words. */
+  const [activity, setActivity] = useState('');
   const listening = useRef<Listening | null>(null);
   /** false once the panel is gone: a late engine start is cancelled. */
   const alive = useRef(true);
@@ -289,11 +291,22 @@ export function AssistPanel() {
     serverId: chat?.serverId ?? '',
     sessionId: chat?.sessionId ?? '',
     enabled: chat !== null,
-    onPartialText: text => setReply(text),
+    onPartialText: text => {
+      setReply(text);
+      setActivity('');
+    },
     onPartialThinking: () => undefined,
+    // Only what the agent says is shown; a tool call becomes one line of
+    // what it is doing, and its result and the reasoning are left out.
     onMessage: (message: ChatMessage) => {
-      if (message.role === 'assistant' && !message.toolName && message.content.trim()) {
+      if (message.role !== 'assistant' || message.isThinking || message.isToolResult) {
+        return;
+      }
+      if (message.toolName) {
+        setActivity(describeToolUse(message.toolName, message.toolInput));
+      } else if (message.content.trim()) {
         setReply(message.content);
+        setActivity('');
       }
     },
     onPermission: request => {
@@ -302,6 +315,7 @@ export function AssistPanel() {
     },
     onStatus: status => {
       if (status === 'turn_complete' || status === 'interrupted') {
+        setActivity('');
         setPhase(current => (current === 'answering' ? 'done' : current));
       }
     },
@@ -376,9 +390,11 @@ export function AssistPanel() {
           : 'Listening…'
         : phase === 'sending'
           ? 'Sending…'
-          : phase === 'answering' && !reply
-            ? 'Thinking…'
-            : '';
+          : phase === 'answering' && activity
+            ? `${activity}…`
+            : phase === 'answering' && !reply
+              ? 'Thinking…'
+              : '';
 
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end' }}>
@@ -414,19 +430,18 @@ export function AssistPanel() {
           </Text>
         ) : null}
         {permission ? (
-          <View style={{ marginBottom: 10 }}>
-            <PermissionCard
-              request={permission}
-              isBusy={responding}
-              onRespond={allow => {
-                setResponding(true);
-                // The bridge answers with permission_cancelled, which clears it.
-                if (!respondPermission(permission.requestId, allow)) {
-                  setResponding(false);
-                }
-              }}
-            />
-          </View>
+          <ApprovalCard
+            request={permission}
+            busy={responding}
+            dark={dark}
+            onRespond={allow => {
+              setResponding(true);
+              // The bridge answers with permission_cancelled, which clears it.
+              if (!respondPermission(permission.requestId, allow)) {
+                setResponding(false);
+              }
+            }}
+          />
         ) : null}
         {reply ? (
           <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 6 }}>
@@ -531,6 +546,74 @@ export function AssistPanel() {
         </View>
       </Animated.View>
     </KeyboardAvoidingView>
+  );
+}
+
+/** An approval in plain words, with the two answers side by side. */
+function ApprovalCard({
+  request,
+  busy,
+  dark,
+  onRespond,
+}: {
+  request: PermissionRequest;
+  busy: boolean;
+  dark: boolean;
+  onRespond: (allow: boolean) => void;
+}) {
+  const { title, detail } = describeApproval(request.toolName, request.input);
+  const text = dark ? '#f2f2f3' : '#18181b';
+  const muted = dark ? '#a1a1aa' : '#71717a';
+  return (
+    <View
+      style={{
+        marginBottom: 12,
+        borderRadius: 18,
+        padding: 14,
+        backgroundColor: dark ? '#2a2618' : '#fff8e6',
+      }}
+    >
+      <Text style={{ color: text, fontSize: 16, fontWeight: '600' }}>{title}</Text>
+      {detail ? (
+        <Text numberOfLines={4} style={{ color: muted, fontSize: 14, marginTop: 4 }}>
+          {detail}
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={() => onRespond(false)}
+          style={{
+            flex: 1,
+            height: 42,
+            borderRadius: 21,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: dark ? '#34343a' : '#ececf1',
+            opacity: busy ? 0.5 : 1,
+          }}
+        >
+          <Text style={{ color: text, fontSize: 15, fontWeight: '600' }}>Deny</Text>
+        </Pressable>
+        <Pressable
+          accessibilityRole="button"
+          disabled={busy}
+          onPress={() => onRespond(true)}
+          style={{
+            flex: 1,
+            height: 42,
+            borderRadius: 21,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: '#7c5cff',
+            opacity: busy ? 0.5 : 1,
+          }}
+        >
+          <Text style={{ color: '#ffffff', fontSize: 15, fontWeight: '600' }}>Allow</Text>
+        </Pressable>
+      </View>
+    </View>
   );
 }
 
