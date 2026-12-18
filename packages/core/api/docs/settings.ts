@@ -331,6 +331,24 @@ export const settingsDocs: RouteDocs = {
   },
 
   // ── Slack ──────────────────────────────────────────────────────────────────
+  'GET /comms/tools': {
+    tags: ['Integrations'],
+    summary: 'WhatsApp and Slack tools this bridge runs (the hub agent): their MCP definitions',
+    description: 'Hosts list them in their own MCP through the hub. `reads` are the ones that need no approval.',
+    scope: 'control',
+    response: z.object({
+      tools: z.array(z.object({ name: z.string(), description: z.string(), inputSchema: z.record(z.string(), z.unknown()) })),
+      reads: z.array(z.string()),
+    }),
+  },
+  'POST /comms/call': {
+    tags: ['Integrations'],
+    summary: 'Run one WhatsApp or Slack tool on this bridge',
+    description: 'Answers with an MCP tool result (`content`, `isError`). 404 for a tool this bridge does not have.',
+    scope: 'control',
+    body: z.object({ name: z.string(), args: z.record(z.string(), z.unknown()).optional() }),
+    response: z.object({ content: z.array(z.record(z.string(), z.unknown())), isError: z.boolean().optional() }),
+  },
   'GET /integrations/slack': {
     tags: ['Integrations'],
     summary: 'Slack connections and the app manifest to create one',

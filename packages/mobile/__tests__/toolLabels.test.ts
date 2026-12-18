@@ -23,3 +23,11 @@ test('a reply is read aloud without its markdown', () => {
     'Listo. Puse una alarma a las 7:00. Ver la sesión.',
   );
 });
+
+test('WhatsApp and Slack read in plain words too', () => {
+  expect(describeToolUse('mcp__codiby-code__whatsapp_send', { name: 'Esposita' })).toBe('Messaging Esposita on WhatsApp');
+  expect(describeApproval('mcp__codiby-code__whatsapp_send', { name: 'Esposita', jid: '521', text: 'Llego en 20' })).toEqual({
+    title: 'Send a WhatsApp message to Esposita?',
+    detail: 'Llego en 20',
+  });
+});

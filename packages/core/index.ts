@@ -108,6 +108,7 @@ import { createTerminalsRouter } from './api/routes/terminals';
 import { createTunnelsRouter } from './api/routes/tunnels';
 import { createVoiceRouter } from './api/routes/voice';
 import { createWebSocketsRouter } from './api/routes/websockets';
+import { createCommsRouter } from './api/routes/comms';
 import { createHubLinkRouter } from './api/routes/hub-link';
 import { scopeLookup } from './api/scope';
 import { startHubLink } from './link/manager';
@@ -1403,6 +1404,7 @@ for (const router of [
   createMcpRouter(),
   createProvidersRouter(),
   createSlackRouter(),
+  createCommsRouter(),
   createVoiceRouter(),
   createRemotesRouter(routeDeps),
   createPeersRouter(),

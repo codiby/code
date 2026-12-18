@@ -33,6 +33,11 @@ services:
       # public IP (Cloudflare does not proxy UDP) and the shared secret.
       CODIBY_TURN_URLS: ${CODIBY_TURN_URLS:-}
       CODIBY_TURN_SECRET: ${CODIBY_TURN_SECRET:-}
+      # WhatsApp and Slack tools on the hub's agent, shared with every host
+      # (integrations/comms.ts): wacli below, and a Slack user token (xoxp-).
+      CODIBY_WACLI_URL: ${CODIBY_WACLI_URL:-}
+      CODIBY_WACLI_TOKEN: ${WACLI_TOKEN:-}
+      CODIBY_SLACK_TOKEN: ${CODIBY_SLACK_TOKEN:-}
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude
@@ -71,6 +76,35 @@ services:
       - --denied-peer-ip=10.0.0.0-10.255.255.255
       - --denied-peer-ip=172.16.0.0-172.31.255.255
       - --denied-peer-ip=192.168.0.0-192.168.255.255
+
+  # The owner's WhatsApp backend (wacli, a separate project) next to the hub.
+  # Off unless COMPOSE_PROFILES includes wacli. Built from its source on the
+  # server (WACLI_SRC) and keeping its data there (WACLI_DATA: auth, store,
+  # recordings, nick, .wacli/config.json). The hub reaches it at
+  # CODIBY_WACLI_URL=http://wacli:3000; it has no public port.
+  wacli:
+    profiles: ["wacli"]
+    build:
+      context: ${WACLI_SRC:-/srv/wacli}
+      dockerfile: Dockerfile.hub
+    restart: unless-stopped
+    environment:
+      WACLI_TOKEN: ${WACLI_TOKEN:-}
+      PORT: 3000
+      LOG_LEVEL: ${WACLI_LOG_LEVEL:-warn}
+      AUTH_DIR: /data/auth
+      CONFIG_PATH: /data/.wacli/config.json
+      STORE_PATH: /data/store/wacli.db
+      RECORDINGS_DIR: /data/recordings
+      NICK_DATA_DIR: /data/nick
+      NICK_ENABLED: ${WACLI_NICK_ENABLED:-false}
+      NICK_TIMEZONE: ${WACLI_TIMEZONE:-UTC}
+      VOIP_PREWARM: "0"
+      VOIP_RELAY: "0"
+    volumes:
+      - ${WACLI_DATA:-/srv/wacli/data}:/data
+    expose:
+      - "3000"
 
 volumes:
   hub-data:

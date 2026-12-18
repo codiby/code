@@ -51,6 +51,25 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return 'Reading a web page';
     case 'TodoWrite':
       return 'Planning the steps';
+    case 'whatsapp_status':
+      return 'Checking WhatsApp';
+    case 'whatsapp_chats':
+      return 'Looking at WhatsApp chats';
+    case 'whatsapp_contacts':
+      return str(args.search) ? `Finding ${clip(str(args.search)!, 40)} on WhatsApp` : 'Finding a WhatsApp contact';
+    case 'whatsapp_messages':
+      return 'Reading a WhatsApp chat';
+    case 'whatsapp_send':
+      return str(args.name) ? `Messaging ${str(args.name)} on WhatsApp` : 'Sending a WhatsApp message';
+    case 'slack_search':
+      return 'Searching Slack';
+    case 'slack_channels':
+    case 'slack_users':
+      return 'Looking around Slack';
+    case 'slack_read':
+      return str(args.channel) ? `Reading ${str(args.channel)} on Slack` : 'Reading Slack';
+    case 'slack_send':
+      return str(args.channel) ? `Posting in ${str(args.channel)} on Slack` : 'Posting on Slack';
     default:
       return 'Working on it';
   }
@@ -82,6 +101,10 @@ export function describeApproval(name: string, input: Record<string, unknown> | 
       return { title: `Cancel an order waiting for ${host}?`, detail: null };
     case 'route_request':
       return { title: 'Decide where this request goes?', detail: null };
+    case 'whatsapp_send':
+      return { title: `Send a WhatsApp message to ${str(args.name) ?? str(args.jid) ?? 'someone'}?`, detail: text ? clip(text, 200) : null };
+    case 'slack_send':
+      return { title: `Post on Slack in ${str(args.channel) ?? 'a channel'}?`, detail: text ? clip(text, 200) : null };
     default:
       return { title: `${describeToolUse(name, input)}?`, detail: null };
   }
