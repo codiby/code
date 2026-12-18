@@ -1,0 +1,235 @@
+# Codiby Hub
+
+Status: **design, not implemented.** This is the reference plan for the hub;
+update it as decisions change.
+
+## Goal
+
+One always-on server (the **hub**, on a VPS) that every Codiby host connects
+to, so that:
+
+- the Android app talks to a single address and sees every machine (Mac,
+  Windows/WSL, ryzen9…);
+- the Codiby Agent runs on the hub and can manage the other hosts through MCP
+  tools (sessions, updates, restarts, and commands with prior approval);
+- no host exposes a port to the internet;
+- devices can still talk directly to a host (P2P over WebRTC) when they can
+  reach it, with the hub only introducing them.
+
+```
+Android ──────► Hub (VPS, role=hub) ◄────── Mac bridge (outbound link)
+   │             agent, inventory,   ◄────── Windows/WSL bridge
+   │             queue, push, audit  ◄────── ryzen9 bridge
+   └── WebRTC (phase 5) ──────────────────► any host, directly
+```
+
+## Decisions
+
+| Topic | Decision |
+|---|---|
+| Hub location | A VPS, deployed with Dokploy (Docker), DNS on Cloudflare. TLS terminates at Traefik. |
+| Hub software | The same `packages/core` bridge with `CODIBY_ROLE=hub`. Docker is for the hub only; hosts keep running natively (launchd/systemd) because they need the user's files and CLIs. |
+| Agent provider on the hub | Claude Code with the user's subscription, logged in through `claude setup-token`, stored on a volume. |
+| Native app (Mac) | Keeps talking to its local bridge; that bridge links to the hub. Other hosts are reached through the hub (later phase). |
+| ryzen9 | Becomes a regular host; its Cloudflare Tunnel is retired. |
+| `exec` | Allowed only with a prior approval signed on the phone. |
+| Offline hosts | Orders are queued and delivered on reconnect, if still valid. Defaults: 24 h for queued messages, 1 h for `exec` approvals. |
+| P2P | WebRTC (data channels), hub as signalling, Google STUN, coturn on the VPS as TURN, hub relay as last resort. |
+| Installer | Interactive (`codiby setup`, built on `@clack/prompts`), with flags for unattended installs. |
+
+## Identities
+
+| Who | Credential | How it is obtained |
+|---|---|---|
+| Owner | — | The first hub start prints a one-time bootstrap code (and QR). |
+| Device (Android, native app) | Device token + Ed25519 key pair | The first device redeems the bootstrap code; later devices are added from an enrolled one. |
+| Host (each bridge) | Ed25519 key pair; the hub stores the public key | `codiby setup` (or `codiby link <code>`) redeems a host code; the hub assigns a `hostId`. |
+
+Codes are 8 characters, single-use, valid 10 minutes, stored hashed.
+Revoking a device token or a host key takes effect immediately.
+
+## Host permissions
+
+Each host decides what the hub may do; the hub cannot override it.
+
+| Level | Allows | Default |
+|---|---|---|
+| `read` | Sessions, messages, status | on |
+| `write` | Create sessions, send messages, answer agent permission requests | on |
+| `control` | Update / restart the bridge | on |
+| `exec` | Arbitrary commands | with prior approval only |
+
+Every route gets a `scope` in its `RouteDoc` (read / write / control), so a
+request arriving through the hub is checked against the host's permissions
+from the same metadata that already drives validation and the OpenAPI spec.
+
+### Signed `exec`
+
+1. The agent asks to run `cmd` on host X.
+2. The approval reaches the phone with the exact command, host and folder.
+3. On approval, the phone signs `{hostId, cmd, cwd, expiresAt, nonce}` with
+   its device key.
+4. The host verifies the signature against the device keys it trusts and only
+   then runs the command.
+
+A compromised hub can read and write sessions but cannot run commands on a
+host, because it cannot sign as the phone.
+
+## Host ↔ hub link (`WS /hub/link`)
+
+Authentication: the hub sends `{t:"challenge", nonce}`; the host answers
+`{t:"auth", hostId, ts, sig}` with an Ed25519 signature of
+`nonce | hostId | ts` (rejected if `ts` is more than 60 s off); then
+`hello {version, protocolVersion, permissions, providers, sessionsSummary}`.
+
+Frames are JSON (binary as base64, at most 1 MB per frame, larger payloads
+chunked):
+
+| Frame | Fields | Direction |
+|---|---|---|
+| `http.request` | `id, method, path, query, headers` (allowlist), `body?` | hub → host |
+| `http.response`, `http.chunk` | `id, status, headers` / `id, data, end` | host → hub |
+| `ws.open`, `ws.data`, `ws.close` | `ch, path, query` / `ch, data, binary` / `ch, code` | both |
+| `credit` | `ch, bytes` (256 KB window per channel) | both |
+| `event` | session state, permission requests, turns finished | host → hub |
+| `command`, `command.result` | control / exec actions, idempotent `commandId` | hub → host → hub |
+| `ping`, `pong` | every 20 s; offline after 60 s without an answer | both |
+
+On the host, `http.request` runs in-process through the bridge's own
+`app.fetch` (no network hop), and `ws.*` frames attach to the existing
+WebSocket handlers through an adapter that mimics Bun's socket. The host
+reconnects with exponential backoff and receives its queue on `welcome`. A
+host with an old `protocolVersion` is marked "needs update" and only accepts
+`host_update`.
+
+## Offline queue
+
+| Order | Delivered on reconnect if |
+|---|---|
+| Message to a session | the session still exists and it is younger than 24 h |
+| Create a session | nobody cancelled it |
+| `update` / `restart` | deduplicated (latest wins); dropped if the host is already on that version |
+| `exec` | the signed approval has not expired; otherwise the approval is requested again |
+| Agent-originated orders | optionally, the agent confirms they are still needed |
+
+The queue of each host is visible and cancellable from the app. Wake-on-LAN
+through another host on the same network is a later option.
+
+## Hub API (devices)
+
+GET and POST only, like the rest of the bridge API. All behind a `device`
+gate (`Authorization: Bearer <device token>`).
+
+| Group | Routes |
+|---|---|
+| Hosts | `GET /hosts`, `GET /hosts/:id`, `POST /hosts/:id/rename`, `/remove`, `/update`, `/restart` |
+| Queue | `GET /hosts/:id/queue`, `POST /hosts/:id/queue/:qid/cancel` |
+| Proxy | `GET\|POST /hosts/:id/api/*`, `WS /hosts/:id/ws` (503 `{offline:true}` while offline in phase 1) |
+| Aggregates | `GET /sessions` (every host, with `hostId`), `GET /inbox`, `GET /search`, `GET /events` (SSE) |
+| Approvals | `GET /approvals`, `POST /approvals/:id/approve` (with signature), `/deny` |
+| Devices | `GET /devices`, `POST /hub/devices/enroll`, `POST /devices/:id/revoke` |
+| Enrollment | `POST /hub/codes`, `POST /hub/enroll` (used by hosts), `WS /hub/link` |
+| Audit | `GET /audit?hostId=&since=` |
+
+On each host bridge: `GET /hub` (link status), `POST /hub/link` (redeem a
+code), `POST /hub/unlink`, `POST /hub/permissions/update`.
+
+## Agent MCP tools (on the hub)
+
+| Tool | Level | Notes |
+|---|---|---|
+| `hosts_list`, `host_status` | read | online/offline, version, permissions |
+| `host_sessions`, `host_session_read` | read | |
+| `host_session_spawn`, `host_session_send`, `host_session_stop` | write | queued when the host is offline |
+| `host_permission_respond` | write | answer a permission request of an agent on that host |
+| `host_update`, `host_restart` | control | go through the agent's approval policy |
+| `host_exec` | exec | always creates a signed approval; never runs directly |
+| `host_queue`, `host_queue_cancel` | write | |
+| `route_request` | read | picks the host and project for a request (replaces the Android direct-chat routing) |
+
+The host inventory and status are injected into the agent's prompt.
+
+## P2P (WebRTC)
+
+1. A device asks the hub to reach host X directly.
+2. The hub relays the WebRTC offer/answer and ICE candidates over the device's
+   connection and the host's link; it never sees the payload.
+3. Both sides use STUN (`stun:stun.l.google.com:19302`) to find their public
+   address; coturn on the VPS relays when NAT traversal fails (common on
+   mobile carriers).
+4. The data channel carries the same frames as the hub link, so clients only
+   switch transport.
+
+Each side signs its DTLS fingerprint with its device/host key in the
+signalling messages, so a compromised hub cannot sit in the middle.
+
+Attempt order: same LAN → STUN → TURN (coturn) → relay through the hub.
+
+Libraries: `react-native-webrtc` on Android; `node-datachannel`
+(libdatachannel) in the bridge — **needs a spike to confirm it runs under Bun**
+on macOS, Linux and WSL.
+
+## Installer (`codiby setup`)
+
+`install.sh` prepares Bun and runs `bun scripts/setup.ts`:
+
+1. Role: hub or host.
+2. Agents to enable (Claude Code, Codex, OpenCode, Antigravity): detect, offer
+   to install, log in (the CLI's headless flow, or an API key when it has
+   none), test, and save the list to `~/.codiby/config.json` (`providers`).
+   The bridge only offers enabled agents.
+3. Hub: domain, agent provider for the Codiby Agent, optional channels
+   (Telegram, WhatsApp), bootstrap code with a QR in the terminal.
+4. Host: hub URL, link code, permissions.
+5. Service: launchd/systemd on hosts (Dokploy runs the hub), then a health and
+   link check.
+
+`codiby setup` re-runs it; `codiby providers` shows the agents. Every answer
+has a flag for unattended installs, e.g.
+`install.sh --yes --role host --providers claude,codex --hub https://hub… --code ABCD-1234`.
+Without a TTY it never prompts.
+
+## Hub deployment (Dokploy)
+
+- Image: `oven/bun`, the bundled `server.js`, the Claude Code CLI.
+- Volumes: `/data` (`CODIBY_DATA_DIR`: database, keys, config, queue) and
+  `/root/.claude` (the `setup-token` credential).
+- Env: `CODIBY_ROLE=hub`, `CLAUDE_UI_HOST=0.0.0.0`; healthcheck on `/health`.
+- Traefik terminates TLS for the hub's domain on Cloudflare DNS (enable
+  WebSockets if the record is proxied).
+- First run: open the container terminal in Dokploy and run `codiby setup`.
+- Phase 5 adds a `coturn` service next to it.
+
+## Code layout
+
+| Path | Contents |
+|---|---|
+| `packages/core/hub/` | Hub role: store, enrollment, link server, proxy, `/hosts`, `/devices`, `/hub/*` routers |
+| `packages/core/link/` | Host side: link client, reconnection, local execution of hub requests |
+| `packages/core/config/node.ts` | `~/.codiby/config.json`: `{ role, providers, hub: { url, hostId }, permissions }` |
+| `scripts/setup.ts` | The interactive installer |
+| `docker/hub/` | `Dockerfile` and an example `compose.yaml` for Dokploy |
+
+Hub tables (drizzle, SQLite): `hub_hosts` (id, name, publicKey, permissions,
+version, protocolVersion, status, lastSeenAt), `hub_devices` (id, name, kind,
+tokenHash, publicKey, createdAt, revokedAt), `hub_codes` (codeHash, kind,
+expiresAt, usedAt), `hub_audit` (at, actor, hostId, action, detail); the queue
+table comes in phase 2.
+
+## Phases
+
+| Phase | Delivers | Done when |
+|---|---|---|
+| 1. Minimal hub | Hub role and Docker image, `codiby setup`, enrollment, signed link, `GET /hosts`, HTTP/WS proxy; Android connects only to the hub (QR enrollment, host picker) | From the Android, connected only to the hub, you open a session on the Mac and on Windows and chat live, with no open ports on either |
+| 2. Queue and events | Queue with validity rules, host events, aggregates (`/sessions`, `/inbox`, `/events`), push from the hub | A message to a powered-off host is delivered when it comes back |
+| 3. Managing agent | Codiby Agent on the hub, host MCP tools, `route_request` | "Open a session on my Windows in repo X" from Telegram works |
+| 4. Signed exec | Device keys, signed approvals, host-side verification, audit | An `exec` without a valid phone signature is refused by the host even when it comes from the hub |
+| 5. P2P | Spike (`node-datachannel` in Bun, `react-native-webrtc`), signalling on the hub, direct transport, coturn, automatic fallback | The Android reaches the Mac directly on the same LAN and through STUN/TURN outside it |
+| 6. Cleanup | Native app reaches other hosts through the hub; remove SSH pairing, `/peer/*` and the mobile server list | No host exposes a port to the internet |
+
+## Phase 1 tests
+
+- Unit: link challenge/signature, frame codec, credit flow control.
+- Integration: a hub and two hosts in temporary homes (`startTestBridge`):
+  enroll, link, proxy `GET /sessions` and a `/ws` stream, drop a host and see
+  it go offline.
