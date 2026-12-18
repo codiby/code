@@ -8,7 +8,9 @@ import { hostname } from 'os';
 import type { HostPermissions } from '../api/scope';
 import { loadNodeConfig, loadOrCreateHostKey, saveNodeConfig } from '../config/node';
 import { log } from '../lib/logger';
+import { onApproval } from '../agent/registry';
 import { HubLinkClient, type LinkedBridge } from './client';
+import { emitHostEvent } from './events';
 
 let bridge: LinkedBridge | null = null;
 let client: HubLinkClient | null = null;
@@ -55,6 +57,14 @@ function startClient(): void {
 /** At boot (index.ts): remember the bridge and link if a hub is configured. */
 export function startHubLink(linked: LinkedBridge): void {
   bridge = linked;
+  // Every session's permission requests reach the hub (and from there, the phone).
+  onApproval({
+    onRequested: (e) => emitHostEvent('approval.requested', {
+      requestId: e.requestId, sessionId: e.sessionId, sessionName: e.sessionName,
+      toolName: e.toolName, title: e.title, summary: e.summary,
+    }),
+    onResolved: (e) => emitHostEvent('approval.resolved', { requestId: e.requestId, allow: e.allow, via: e.via }),
+  });
   if (loadNodeConfig().hub) {
     log(`[hub-link] connecting to ${loadNodeConfig().hub!.url}`);
     startClient();

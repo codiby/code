@@ -113,7 +113,48 @@ describe('hub link, end to end', () => {
     expect((await hubGet(`/hosts/${ids.win}/api/sessions`)).status).toBe(200);
   });
 
+  test('the hub lists every host\'s sessions, searches and inbox', async () => {
+    const created = await (await hubPost(`/hosts/${ids.mac}/api/sessions`, { name: 'agregada', defer_start: true })).json() as any;
+    let listed: any[] = [];
+    for (let i = 0; i < 50; i++) {
+      listed = ((await (await hubGet('/sessions')).json()) as any).sessions;
+      if (listed.some((s) => s.id === created.id)) break;
+      await Bun.sleep(100);
+    }
+    expect(listed.find((s) => s.id === created.id)).toMatchObject({ name: 'agregada', hostId: ids.mac, hostName: 'mac', hostStatus: 'online' });
+    const search = await hubGet('/search?q=nada-que-encontrar');
+    expect(search.status).toBe(200);
+    expect(await search.json()).toMatchObject({ results: [], errors: [] });
+    const inbox = await (await hubGet('/inbox')).json() as any;
+    expect(Array.isArray(inbox.items)).toBe(true);
+    expect(inbox.errors).toEqual([]);
+  });
+
   test('a host that stops goes offline and the proxy says so', async () => {
+    // Follow the hub's event stream while it happens.
+    const events: any[] = [];
+    const controller = new AbortController();
+    const sse = await fetch(`${hub.base}/events?hostId=${ids.win}&t=${token}`, { signal: controller.signal });
+    expect(sse.headers.get('content-type')).toContain('text/event-stream');
+    const reader = sse.body!.getReader();
+    void (async () => {
+      let buf = '';
+      try {
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) return;
+          buf += new TextDecoder().decode(value);
+          let i;
+          while ((i = buf.indexOf('\n\n')) >= 0) {
+            const chunk = buf.slice(0, i);
+            buf = buf.slice(i + 2);
+            const data = chunk.split('\n').find((l) => l.startsWith('data: '));
+            if (data) events.push(JSON.parse(data.slice(6)));
+          }
+        }
+      } catch {}
+    })();
+    await Bun.sleep(100);
     win.stop();
     let status = '';
     for (let i = 0; i < 50 && status !== 'offline'; i++) {
@@ -126,5 +167,10 @@ describe('hub link, end to end', () => {
     expect(await res.json()).toMatchObject({ offline: true });
     // The other host is unaffected.
     expect((await hubGet(`/hosts/${ids.mac}/api/sessions`)).status).toBe(200);
+    // Its sessions still show, marked offline; the stream said so too.
+    const listed = ((await (await hubGet('/sessions')).json()) as any).hosts;
+    expect(listed.find((h: any) => h.id === ids.win).status).toBe('offline');
+    expect(events.some((e) => e.type === 'host.status' && e.data.status === 'offline')).toBe(true);
+    controller.abort();
   });
 });

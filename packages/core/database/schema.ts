@@ -478,6 +478,13 @@ export const hubQueue = sqliteTable('hub_queue', {
   index('hub_queue_host_status_idx').on(table.hostId, table.status, table.createdAt),
 ]);
 
+/** The last session list each host sent (event `sessions`): what `/sessions` shows for offline hosts. */
+export const hubHostSessions = sqliteTable('hub_host_sessions', {
+  hostId: text('host_id').primaryKey(),
+  sessions: text('sessions').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
 export type HubQueueRecord = typeof hubQueue.$inferSelect;
 export type HubHostRecord = typeof hubHosts.$inferSelect;
 export type HubDeviceRecord = typeof hubDevices.$inferSelect;

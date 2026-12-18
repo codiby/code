@@ -190,6 +190,27 @@ describe('hub', () => {
     await Bun.sleep(50);
   });
 
+  test('what a host reports reaches the event stream and the session list', async () => {
+    const sse = await fetch(`${hub.base}/events?t=${token}`);
+    const reader = sse.body!.getReader();
+    let text = '';
+    const host = await scriptedHost(hostId);
+    host.send({ t: 'event', event: 'sessions', data: [{ id: 's9', name: 'desde evento', updated_at: 5 }] });
+    host.send({ t: 'event', event: 'approval.requested', data: { requestId: 'r1', sessionId: 's9', toolName: 'Bash', title: 'ls' } });
+    const until = Date.now() + 3000;
+    while (Date.now() < until && !text.includes('approval.requested')) {
+      const { value } = await reader.read();
+      text += new TextDecoder().decode(value);
+    }
+    await reader.cancel();
+    expect(text).toContain('event: approval.requested');
+    expect(text).toContain('"requestId":"r1"');
+    const { sessions } = await (await get('/sessions')).json() as any;
+    expect(sessions.find((s: any) => s.id === 's9')).toMatchObject({ name: 'desde evento', hostId });
+    host.ws.close();
+    await Bun.sleep(50);
+  });
+
   test('a revoked device is refused at once', async () => {
     const { code } = await (await post('/hub/codes', { kind: 'device' })).json() as any;
     const second = await (await post('/hub/devices/enroll', { code, name: 'tablet', kind: 'android' }, false)).json() as any;

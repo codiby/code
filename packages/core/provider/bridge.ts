@@ -6,6 +6,7 @@
  * the underlying runtime changes from the Claude CLI to the Agent SDK.
  */
 
+import { emitHostEvent } from '../link/events';
 import { turnTracker } from '../session/checklist';
 import { randomUUID } from 'crypto';
 import { ACCEPT_EDITS_TOOLS, ALWAYS_AUTO_APPROVE_TOOLS, MAIN_SESSION_ID, PLAN_DENY_TOOLS, PLAN_READ_ONLY_TOOLS, touchesProtectedPath, USER_INTERACTION_TOOLS } from '../config/config';
@@ -517,6 +518,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
           if (preview.trim()) {
             notify({ type: 'turn_complete', sessionId: session.id, preview });
           }
+          emitHostEvent('turn.complete', { sessionId: session.id, sessionName: session.name, preview });
         } catch {}
       }
     },

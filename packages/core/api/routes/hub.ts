@@ -14,6 +14,7 @@ import { EnrollError, bootstrapBanner, enrollDeviceWithCode, enrollHostWithCode,
 import { newLinkState } from '../../hub/links';
 import { audit, getHost, listDevices, listHosts, removeHost, renameHost, revokeDevice } from '../../hub/store';
 import { getLink } from '../../hub/links';
+import { forgetHostSessions } from '../../hub/events';
 import { DEFAULT_HOST_PERMISSIONS } from '../scope';
 import { loopbackOnly } from '../access';
 import { upgradeWebSocket } from '../http';
@@ -94,6 +95,7 @@ export function createHubRouter(): Router {
     const id = c.req.param('id');
     getLink(id)?.close(4410, 'removed');
     if (!removeHost(id)) return json({ error: 'Host not found' }, 404);
+    forgetHostSessions(id);
     audit(actorOf(c), 'host.remove', id);
     return json({ ok: true });
   });

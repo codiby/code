@@ -113,6 +113,7 @@ import { createWebSocketsRouter } from './api/routes/websockets';
 import { createHubLinkRouter } from './api/routes/hub-link';
 import { scopeLookup } from './api/scope';
 import { startHubLink } from './link/manager';
+import { sessionsChanged as hubSessionsChanged, setSessionsSource } from './link/events';
 import { enabledProviders } from './config/node';
 import { listProviders } from './provider/registry';
 import { withSchemas } from './api/validate';
@@ -276,6 +277,7 @@ function broadcastSessionList() {
   for (const ws of frontendClients) {
     try { ws.send(msg); } catch {}
   }
+  hubSessionsChanged();
 }
 
 /** Broadcast the configured-remotes list to all clients. Live tunnel status is
@@ -1638,6 +1640,7 @@ const server = Bun.serve({
   websocket: websocketHandlers,
 });
 
+setSessionsSource(() => buildFullSessionList());
 // Link to the hub when config.json names one (docs/hub.md). The hub's
 // requests run through this same app and WebSocket handlers, checked against
 // the scopes of the routes registered above.

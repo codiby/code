@@ -21,6 +21,7 @@ import {
 } from './protocol';
 import { frontendMessageScope } from './ws-scope';
 import { commandAnswer, recordCommand } from './commands';
+import { currentSessions, onHostEvent } from './events';
 
 const COMMAND_HEADER = 'x-codiby-command-id';
 
@@ -87,6 +88,7 @@ export class HubLinkClient {
   private reassembler = new WsReassembler();
   /** Responses still streaming to the hub, by request id: `http.cancel` stops them. */
   private streams = new Map<string, ReadableStreamDefaultReader<Uint8Array>>();
+  private offEvents: (() => void) | null = null;
   readonly status: LinkStatus = { connected: false, lastError: null, connectedAt: null };
 
   constructor(private readonly bridge: LinkedBridge, private options: LinkOptions) {}
@@ -97,6 +99,9 @@ export class HubLinkClient {
 
   start(): void {
     this.stopped = false;
+    this.offEvents ??= onHostEvent((e) => {
+      if (this.status.connected) this.send({ t: 'event', event: e.event, ...(e.data === undefined ? {} : { data: e.data }) });
+    });
     this.connect();
     this.watchdog ??= setInterval(() => {
       // The hub pings every 20 s; silence for a minute means the link is dead.
@@ -106,6 +111,8 @@ export class HubLinkClient {
 
   stop(): void {
     this.stopped = true;
+    this.offEvents?.();
+    this.offEvents = null;
     if (this.retryTimer) clearTimeout(this.retryTimer);
     if (this.watchdog) clearInterval(this.watchdog);
     this.watchdog = null;
@@ -174,6 +181,8 @@ export class HubLinkClient {
         this.status.lastError = frame.needsUpdate ? 'The hub says this bridge needs an update' : null;
         this.status.connectedAt = Date.now();
         log(`[hub-link] linked to ${this.options.hubUrl} as ${this.options.hostId}`);
+        // The hub's copy of the session list starts fresh on every link.
+        this.send({ t: 'event', event: 'sessions', data: currentSessions() });
         return;
       case 'error':
         this.status.lastError = frame.error;

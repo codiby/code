@@ -19,6 +19,7 @@ import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm';
 import { database } from '../database';
 import { hubQueue, type HubQueueRecord } from '../database/schema';
 import { log } from '../lib/logger';
+import { publish } from './events';
 import type { HostLink } from './links';
 import { audit } from './store';
 
@@ -75,6 +76,7 @@ export function onQueueChange(fn: (item: QueueItem) => void): () => void {
 function changed(row: HubQueueRecord | undefined): void {
   if (!row) return;
   const item = view(row);
+  publish('queue', item.hostId, item);
   for (const fn of listeners) { try { fn(item); } catch {} }
 }
 

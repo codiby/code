@@ -144,6 +144,38 @@ export const hubDocs: RouteDocs = {
     summary: 'Cancel an order that is still waiting',
     response: queueItem,
   },
+  'GET /sessions': {
+    tags: ['Hub aggregates'],
+    summary: 'Every host\'s sessions, with `hostId`',
+    description: 'From the last list each host reported (it sends one on every link and after every change), so the sessions of an offline host still show, with `hostStatus`.',
+    response: z.object({
+      sessions: z.array(z.record(z.string(), z.unknown())),
+      hosts: z.array(z.object({ id: z.string(), name: z.string(), status: z.string(), sessionsUpdatedAt: z.number().nullable() })),
+    }),
+  },
+  'GET /inbox': {
+    tags: ['Hub aggregates'],
+    summary: 'Open inbox items of every online host, newest first',
+    response: z.object({
+      items: z.array(z.record(z.string(), z.unknown())),
+      errors: z.array(z.object({ hostId: z.string(), error: z.string().optional() })),
+    }),
+  },
+  'GET /search': {
+    tags: ['Hub aggregates'],
+    summary: 'Search the transcripts of every online host',
+    query: z.object({ q: z.string().optional(), status: z.string().optional() }),
+    response: z.object({
+      results: z.array(z.record(z.string(), z.unknown())),
+      errors: z.array(z.object({ hostId: z.string(), error: z.string().optional() })),
+    }),
+  },
+  'GET /events': {
+    tags: ['Hub aggregates'],
+    summary: 'The hub\'s event stream (server-sent events)',
+    description: 'Each event is `{ type, hostId, data, at }`: `host.status`, `queue`, and what hosts report (`sessions`, `approval.requested`, `approval.resolved`, `turn.complete`). Starts with every host\'s status. `?hostId=` follows one host.',
+    query: z.object({ hostId: z.string().optional() }),
+  },
   'GET /hosts/:id/api/ws': {
     tags: ['Hub proxy'],
     summary: 'Same as `/hosts/{id}/ws` (WebSocket)',

@@ -12,6 +12,7 @@ import {
   decodeFrame, encodeFrame, verifyAuth, wsDataFrames, type Frame, type FrameOf,
 } from '../link/protocol';
 import { log } from '../lib/logger';
+import { hostEvent, publish } from './events';
 import { deliverQueue, requeueInterrupted } from './queue';
 import { audit, hostPublicKey, recordHello, setHostPermissions, setHostStatus } from './store';
 
@@ -165,6 +166,10 @@ export class HostLink {
         return;
       case 'permissions':
         setHostPermissions(this.hostId, frame.permissions);
+        publish('host.status', this.hostId, { permissions: frame.permissions });
+        return;
+      case 'event':
+        hostEvent(this.hostId, frame.event, frame.data);
         return;
       default:
         return;
@@ -250,6 +255,7 @@ export function linkMessage(socket: LinkSocket, state: LinkSocketState, raw: str
     state.stage = 'ready';
     link.send({ t: 'welcome', hostId, ...(needsUpdate ? { needsUpdate: true } : {}) });
     audit(`host:${hostId}`, 'link.up', hostId, { version: frame.version });
+    publish('host.status', hostId, { status: needsUpdate ? 'needs_update' : 'online', version: frame.version });
     log(`[hub] host ${hostId} linked (${frame.version})`);
     // What waited for this host goes out now (not to an outdated one).
     if (!needsUpdate) void deliverQueue(link).catch((err) => log(`[hub] queue delivery to ${hostId} failed: ${err}`));
@@ -268,6 +274,7 @@ export function linkClosed(state: LinkSocketState): void {
     links.delete(link.hostId);
     setHostStatus(link.hostId, 'offline');
     requeueInterrupted(link.hostId);
+    publish('host.status', link.hostId, { status: 'offline' });
     audit(`host:${link.hostId}`, 'link.down', link.hostId);
     log(`[hub] host ${link.hostId} offline`);
   }
