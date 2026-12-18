@@ -17,7 +17,7 @@ export const CODE_TTL_MS = 10 * 60_000;
 const CODE_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
 
 export type CodeKind = 'bootstrap' | 'device' | 'host';
-export type DeviceKind = 'android' | 'ios' | 'native' | 'agent';
+export type DeviceKind = 'android' | 'ios' | 'native' | 'agent' | 'api';
 export type HostStatus = 'online' | 'offline' | 'needs_update';
 
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');

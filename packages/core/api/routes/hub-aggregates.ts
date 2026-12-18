@@ -41,11 +41,16 @@ const time = (v: unknown) => (typeof v === 'number' ? v : typeof v === 'string' 
 export function createHubAggregatesRouter(): Router {
   const router = createRouter();
 
-  router.get('/sessions', () => {
-    const hosts = listHosts();
-    const sessions: Record<string, unknown>[] = hosts.flatMap((host) => (hostSessions(host.id)?.sessions ?? []).map((s) => ({
+  router.get('/sessions', (c) => {
+    const onlyHost = c.req.query('hostId');
+    const status = c.req.query('status');
+    const q = c.req.query('q')?.toLowerCase();
+    const hosts = listHosts().filter((h) => !onlyHost || h.id === onlyHost || h.name.toLowerCase() === onlyHost.toLowerCase());
+    const sessions: Record<string, unknown>[] = hosts.flatMap((host) => (hostSessions(host.id)?.sessions ?? []).map((s): Record<string, unknown> => ({
       ...s, hostId: host.id, hostName: host.name, hostStatus: host.status,
-    })));
+    })))
+      .filter((s) => !status || s.status === status)
+      .filter((s) => !q || `${s.name ?? ''} ${s.cwd ?? ''}`.toLowerCase().includes(q));
     sessions.sort((a, b) => time(b.updated_at) - time(a.updated_at));
     return json({
       sessions,

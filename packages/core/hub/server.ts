@@ -20,6 +20,7 @@ import { routeDocs } from '../api/route-docs';
 import { createHostsProxyRouter } from '../api/routes/hosts-proxy';
 import { createHubPublicRouter, createHubRouter } from '../api/routes/hub';
 import { createHubQueueRouter } from '../api/routes/hub-queue';
+import { createHubSessionsRouter } from '../api/routes/hub-sessions';
 import { createHubAggregatesRouter } from '../api/routes/hub-aggregates';
 import { createHubPushPublicRouter, createHubPushRouter } from '../api/routes/hub-push';
 import { createDeviceKeysRouter, createHubApprovalsRouter } from '../api/routes/hub-approvals';
@@ -82,6 +83,7 @@ export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
   app.route('/', createHubRouter());
   app.route('/', createHubQueueRouter());
   app.route('/', createHubAggregatesRouter());
+  app.route('/', createHubSessionsRouter());
   app.route('/', createHubPushRouter());
   app.route('/', createHubApprovalsRouter());
   app.route('/', createHostsProxyRouter());
