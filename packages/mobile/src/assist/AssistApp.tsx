@@ -12,6 +12,7 @@ import {
   ActivityIndicator,
   Animated,
   BackHandler,
+  DeviceEventEmitter,
   Easing,
   NativeModules,
   KeyboardAvoidingView,
@@ -378,6 +379,25 @@ export function AssistPanel() {
       setPhase('error');
     });
   };
+
+  // The side key again while the panel is up (AssistActivity.onNewIntent),
+  // as a walkie-talkie: talk again, or, mid-sentence, send what was said.
+  const pushToTalk = useRef(() => {});
+  pushToTalk.current = () => {
+    if (phase === 'listening') {
+      listening.current?.stop();
+    } else if (phase !== 'starting' && phase !== 'sending') {
+      startListening();
+    }
+  };
+  useEffect(() => {
+    const sub = DeviceEventEmitter.addListener('codibyAssist', (event: { type?: string }) => {
+      if (event?.type === 'again') {
+        pushToTalk.current();
+      }
+    });
+    return () => sub.remove();
+  }, []);
 
   const micTap = () => {
     if (phase === 'listening') {
