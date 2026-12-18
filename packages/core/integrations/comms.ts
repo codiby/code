@@ -57,7 +57,7 @@ const WHATSAPP_TOOLS: CommsTool[] = [
       type: 'object',
       properties: {
         jid: { type: 'string', description: 'Chat JID (from whatsapp_chats or whatsapp_contacts) or a phone number with country code.' },
-        messages: { type: 'number', description: 'How many older messages to ask for. Default 200, max 1000.' },
+        messages: { type: 'number', description: 'How many new older messages to bring, about. Default 200, max 1000.' },
         since: { type: 'string', description: 'Stop once this date is reached, ISO-8601 (2025-06-01).' },
         ...ACCOUNT,
       },
@@ -240,7 +240,7 @@ async function syncHistory(account: string | undefined, jid: string, target: num
     let page: HistoryPage;
     try {
       page = await wacli('messages.fetchHistory', {
-        account, jid, count: Math.min(HISTORY_PAGE, target - received), timeoutMs, ...(anchor ? { anchor } : {}),
+        account, jid, count: HISTORY_PAGE, timeoutMs, ...(anchor ? { anchor } : {}),
       }, true, timeoutMs + 2_000);
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -253,7 +253,7 @@ async function syncHistory(account: string | undefined, jid: string, target: num
     const previous = anchor?.timestamp ?? Infinity;
     const moved = !!page.oldest && page.oldest.id !== anchor?.id && page.oldest.timestamp <= previous;
     if (page.received === 0 || !moved) why = 'The phone has nothing older to give for this chat.';
-    else if (received >= target) why = 'Got what was asked for; call again to go further back.';
+    else if (added >= target) why = 'Got what was asked for; call again to go further back.';
     if (moved) anchor = page.oldest;
     if (since && anchor && anchor.timestamp <= since) why = 'Reached the date asked for.';
   }
