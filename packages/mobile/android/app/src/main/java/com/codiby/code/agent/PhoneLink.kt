@@ -39,6 +39,15 @@ class PhoneLink(
     private val scheduler = Executors.newSingleThreadScheduledExecutor()
     private val links = ConcurrentHashMap<String, Link>()
 
+    /**
+     * Runs [task] on the link thread. Sockets still report their end after the
+     * service is gone (Phone access turned off, another accessibility client
+     * taking over), and by then there is no thread and nothing left to do.
+     */
+    private fun later(task: () -> Unit) {
+        try { scheduler.execute(task) } catch (_: java.util.concurrent.RejectedExecutionException) {}
+    }
+
     inner class Link(val serverId: String, val name: String, private val token: String, private val urls: List<String>) {
         // Order-free: the app reorders the routes as it probes them, and that
         // alone must not tear down a working link. The route is chosen here.
@@ -53,11 +62,11 @@ class PhoneLink(
         /** Results that found no socket (mid network switch), resent after the next hello. */
         private val outbox = java.util.concurrent.ConcurrentLinkedQueue<Pair<Long, String>>()
 
-        fun start() = scheduler.execute { connect() }
+        fun start() = later { connect() }
 
         fun stop() {
             stopped = true
-            scheduler.execute {
+            later {
                 retry?.cancel(false)
                 socket?.close(1000, "Phone access turned off")
                 socket = null
@@ -70,8 +79,8 @@ class PhoneLink(
          * and may hang for a while before failing. Drop it and dial again on
          * the new network at once, starting from the best route for it.
          */
-        fun restart(state: NetworkWatcher.State) = scheduler.execute {
-            if (stopped) return@execute
+        fun restart(state: NetworkWatcher.State) = later {
+            if (stopped) return@later
             retry?.cancel(false)
             val old = socket
             socket = null
@@ -135,12 +144,9 @@ class PhoneLink(
                     // A dial from before a network change that opened late.
                     if (stopped || socket !== webSocket) { webSocket.close(1000, null); return }
                     try {
-                        connected = true
-                        attempt = 0
+                        // Open is not linked: through the hub the socket opens
+                        // before the host takes or refuses it. `welcome` says so.
                         webSocket.send(hello().toString())
-                        flush(webSocket)
-                        Log.i(TAG, "Linked to $name")
-                        onChange()
                     } catch (error: Exception) {
                         Log.e(TAG, "Could not greet $name", error)
                         webSocket.close(1011, null)
@@ -150,7 +156,16 @@ class PhoneLink(
                 override fun onMessage(webSocket: WebSocket, text: String) {
                     try {
                         val frame = JSONObject(text)
-                        if (frame.optString("type") == "command") onCommand(this@Link, frame)
+                        when (frame.optString("type")) {
+                            "welcome" -> if (socket === webSocket && !connected) {
+                                connected = true
+                                attempt = 0
+                                flush(webSocket)
+                                Log.i(TAG, "Linked to $name")
+                                onChange()
+                            }
+                            "command" -> onCommand(this@Link, frame)
+                        }
                     } catch (error: Exception) {
                         Log.w(TAG, "Dropped a frame from $name", error)
                     }
@@ -163,6 +178,7 @@ class PhoneLink(
                 override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                     lost(webSocket, failedRoute = false, delayMs = when (code) {
                         4401 -> 60_000L // token rotated: re-pairing takes a person
+                        4403 -> 600_000L // the host does not take phones (an older bridge)
                         4409 -> 30_000L // another connection of this phone won
                         else -> null
                     })
@@ -174,8 +190,8 @@ class PhoneLink(
             })
         }
 
-        private fun lost(webSocket: WebSocket, failedRoute: Boolean, delayMs: Long?) = scheduler.execute {
-            if (socket !== webSocket) return@execute
+        private fun lost(webSocket: WebSocket, failedRoute: Boolean, delayMs: Long?) = later {
+            if (socket !== webSocket) return@later
             socket = null
             val was = connected
             connected = false

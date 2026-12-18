@@ -7,6 +7,7 @@ import android.os.Build
 import android.os.Bundle
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
+import android.util.Log
 
 /**
  * The assist gesture (side key, long-press home) opens Codiby's panel over
@@ -17,7 +18,18 @@ class CodibyVoiceSessionService : VoiceInteractionSessionService() {
 
   private class AssistSession(context: Context) : VoiceInteractionSession(context) {
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
-    private val hideLater = Runnable { hide() }
+    private val endLater = Runnable { end() }
+
+    /**
+     * Ends the session instead of hiding it. A hidden one is reused by the
+     * next press of the side key, and on One UI that second show never
+     * reached onShow: the phone vibrated and no panel opened.
+     */
+    private fun end() {
+      main.removeCallbacks(endLater)
+      Log.i(TAG, "session done")
+      finish()
+    }
 
     override fun onCreate() {
       super.onCreate()
@@ -31,6 +43,7 @@ class CodibyVoiceSessionService : VoiceInteractionSessionService() {
 
     override fun onShow(args: Bundle?, showFlags: Int) {
       super.onShow(args, showFlags)
+      Log.i(TAG, "session shown, flags=$showFlags")
       // The panel over the current app (AssistActivity), not the full app.
       val intent = Intent(context, AssistActivity::class.java).apply {
         action = Intent.ACTION_VIEW
@@ -43,11 +56,11 @@ class CodibyVoiceSessionService : VoiceInteractionSessionService() {
         context.startActivity(intent)
       }
       // The screen under the panel (text, screenshot) arrives after onShow and
-      // only while the session is shown: hide once it is in, or in 3 s.
+      // only while the session is shown: end it once it is in, or in 3 s.
       if (showFlags and (SHOW_WITH_ASSIST or SHOW_WITH_SCREENSHOT) != 0) {
-        main.postDelayed(hideLater, 3_000)
+        main.postDelayed(endLater, 3_000)
       } else {
-        hide()
+        end()
       }
     }
 
@@ -59,14 +72,17 @@ class CodibyVoiceSessionService : VoiceInteractionSessionService() {
               .getOrDefault(pkg)
         }
       }
-      main.removeCallbacks(hideLater)
-      main.postDelayed(hideLater, 600) // the screenshot usually follows right after
+      main.removeCallbacks(endLater)
+      main.postDelayed(endLater, 600) // the screenshot usually follows right after
     }
 
     override fun onHandleScreenshot(screenshot: android.graphics.Bitmap?) {
       if (screenshot != null) AssistContext.screenshot(screenshot)
-      main.removeCallbacks(hideLater)
-      hide()
+      end()
     }
+  }
+
+  private companion object {
+    const val TAG = "CodibyAssist"
   }
 }
