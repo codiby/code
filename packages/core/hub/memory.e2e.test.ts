@@ -119,7 +119,8 @@ describe('shared memory', () => {
     await api(`/memories/${decision.id}/restore`, {});
     // Any save refreshes that host's copy.
     await w9Tool('memory_save', { content: 'Second fact.' });
-    expect((await until(() => copyOf(w9).memories.some(m => m.content === 'Second fact.') && copyOf(w9))).memories.map(m => m.content).sort())
+    const fresh = await until(() => { const copy = copyOf(w9); return copy.memories.some(m => m.content === 'Second fact.') ? copy : null; });
+    expect(fresh.memories.map(m => m.content).sort())
       .toEqual(['Deploys go out by hand.', 'Prefiere respuestas en español.', 'Second fact.']);
     const spare = await api<{ memory: Memory }>('/memories', { content: 'Temporary.' }, 201);
     await api(`/memories/${spare.memory.id}/delete`, {});
