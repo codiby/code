@@ -126,6 +126,8 @@ export function ServerConfigProvider({ children }: { children: ReactNode }) {
     const timer = setInterval(refresh, HOSTS_POLL_MS);
     // A new network (wifi ↔ cellular) gets a fresh answer at once.
     const unsubscribe = onNetworkChange(transport => {
+      // New network: direct channels may now be possible (or impossible); try again at once.
+      lastTry.current.clear();
       if (transport !== 'none') {
         refresh();
       }

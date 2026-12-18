@@ -1,4 +1,4 @@
-import { directFor } from '../p2p/manager';
+import { closeDirectFor, directFor } from '../p2p/manager';
 
 /**
  * En el emulador de Android, 10.0.2.2 es el alias del loopback del host. El
@@ -60,6 +60,8 @@ export function toSocketUrl(baseUrl: string, token: string): string {
  * Over a host's direct channel when one is up (p2p/manager.ts); null when
  * there is none or it failed, so the caller goes through the hub.
  */
+const DIRECT_TIMEOUT_MS = 5_000;
+
 async function directRequest(
   baseUrl: string,
   path: string,
@@ -73,11 +75,14 @@ async function directRequest(
     return null;
   }
   try {
+    // Short: a dead channel must leave time to retry through the hub.
     return await Promise.race([
       direct.request(method, path, headers, body),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs)),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), Math.min(timeoutMs, DIRECT_TIMEOUT_MS))),
     ]);
   } catch {
+    // Stop using it at once; the hub takes over and the channel is retried later.
+    closeDirectFor(baseUrl);
     return null;
   }
 }
@@ -96,8 +101,6 @@ export async function requestJson<T>(
   } = {},
 ): Promise<T> {
   const timeoutMs = init.timeoutMs ?? REQUEST_TIMEOUT_MS;
-  const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), timeoutMs);
 
   const headers: Record<string, string> = {
     Accept: 'application/json',
@@ -113,7 +116,6 @@ export async function requestJson<T>(
   const bodyText = init.body === undefined ? undefined : JSON.stringify(init.body);
   const direct = await directRequest(baseUrl, path, init.method ?? 'GET', headers, bodyText, timeoutMs);
   if (direct !== null) {
-    clearTimeout(timeout);
     if (direct.status === 401) {
       throw new ServerError('Invalid or missing token');
     }
@@ -129,6 +131,9 @@ export async function requestJson<T>(
     return parse(parsed);
   }
 
+  // Through the hub, with the whole timeout (counted after any direct attempt).
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${baseUrl}${path}`, {
       method: init.method ?? 'GET',

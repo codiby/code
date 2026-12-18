@@ -11,7 +11,7 @@ import {
 import { toSocketUrl } from './client';
 import { onNetworkChange } from './network';
 import { useAppActive } from './useAppActive';
-import { directFor } from '../p2p/manager';
+import { closeAllDirect, directFor } from '../p2p/manager';
 import { useServers } from '../config/ServerConfigContext';
 
 export type SocketStatus = 'connecting' | 'open' | 'closed';
@@ -224,6 +224,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         return;
       }
       networkDown.current = transport === 'none';
+      // Direct channels ran over the old network: drop them before rewiring,
+      // or the sockets would reconnect onto a dead path. They are retried.
+      closeAllDirect();
       for (const [serverId, target] of latestTargets.current) {
         drop(serverId);
         openAttempts.set(serverId, 0);

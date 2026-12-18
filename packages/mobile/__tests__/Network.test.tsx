@@ -40,6 +40,12 @@ jest.mock('../src/config/ServerConfigContext', () => ({
   }),
 }));
 
+const mockCloseAllDirect = jest.fn();
+jest.mock('../src/p2p/manager', () => ({
+  ...jest.requireActual('../src/p2p/manager'),
+  closeAllDirect: () => mockCloseAllDirect(),
+}));
+
 class FakeSocket {
   static all: FakeSocket[] = [];
   static OPEN = 1;
@@ -95,6 +101,8 @@ describe('cambio de red', () => {
     });
     expect(FakeSocket.all[0]!.closed).toBe(true);
     expect(FakeSocket.all).toHaveLength(2);
+    // Direct channels rode the old network: dropped before the sockets rewire.
+    expect(mockCloseAllDirect).toHaveBeenCalled();
     // Sin red no se intenta nada hasta que vuelva.
     await act(async () => {
       mockNetworkListener?.('none');

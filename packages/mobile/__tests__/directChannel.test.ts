@@ -1,6 +1,8 @@
 import { DirectChannel } from '../src/p2p/channel';
 import { ChannelDecoder, encodeForChannel, FRAGMENT_CHARS } from '../src/p2p/codec';
 
+// Jest runs on Node; the app's tsconfig has no Node types.
+declare const Buffer: { from(v: string, enc: string): { toString(enc: string): string } };
 const b64 = (s: string) => Buffer.from(s, 'utf8').toString('base64');
 
 function pair() {
@@ -39,7 +41,7 @@ test('big frames travel in fragments both ways', async () => {
   expect(encodeForChannel(JSON.stringify({ t: 'ws.data', data: big }))).toHaveLength(3);
   const { channel, sent } = pair();
   const socket = channel.openSocket('/ws');
-  await new Promise(resolve => setTimeout(resolve, 0));
+  await new Promise<void>(resolve => setTimeout(() => resolve(), 0));
   socket.send(big);
   expect(sent.find(f => f.t === 'ws.data').data).toBe(big);
 });

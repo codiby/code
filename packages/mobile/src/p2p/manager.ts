@@ -21,6 +21,9 @@ import { rtcMessage, sdpFingerprint } from './codec';
 export type DirectState = 'connecting' | 'direct' | 'failed' | 'closed';
 
 const CONNECT_TIMEOUT_MS = 15_000;
+/** How often an open channel proves it still carries traffic, and how long it gets to answer. */
+const KEEPALIVE_MS = 10_000;
+const KEEPALIVE_TIMEOUT_MS = 4_000;
 
 function utf8(text: string): Uint8Array {
   const escaped = unescape(encodeURIComponent(text));
@@ -37,6 +40,7 @@ export class DirectConnection {
   private ws: WebSocket | null = null;
   private pc: RTCPeerConnection | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private keepalive: ReturnType<typeof setInterval> | null = null;
 
   constructor(
     readonly hostId: string,
@@ -109,12 +113,17 @@ export class DirectConnection {
           ws.send(JSON.stringify({ t: 'candidate', candidate: ev.candidate.candidate, mid: ev.candidate.sdpMid ?? '0' }));
         }
       });
-    (pc as unknown as { addEventListener: (e: string, f: () => void) => void }).addEventListener('connectionstatechange', () => {
-      const s = (pc as unknown as { connectionState: string }).connectionState;
-      if (s === 'failed' || s === 'closed') {
+    // 'disconnected' too: after a network change (wifi → cellular) the old
+    // path is gone, and waiting for 'failed' leaves the app writing into it
+    // for half a minute. The hub carries everything meanwhile.
+    const onState = () => {
+      const p = pc as unknown as { connectionState: string; iceConnectionState: string };
+      if (['failed', 'closed', 'disconnected'].includes(p.connectionState) || ['failed', 'closed', 'disconnected'].includes(p.iceConnectionState)) {
         this.close();
       }
-    });
+    };
+    (pc as unknown as { addEventListener: (e: string, f: () => void) => void }).addEventListener('connectionstatechange', onState);
+    (pc as unknown as { addEventListener: (e: string, f: () => void) => void }).addEventListener('iceconnectionstatechange', onState);
     const ch = dc as unknown as { addEventListener: (e: string, f: (ev: { data: unknown }) => void) => void };
     ch.addEventListener('open', () => {
       if (this.timer) {
@@ -122,6 +131,7 @@ export class DirectConnection {
       }
       this.channel = channel;
       this.set('direct');
+      this.startKeepalive(channel);
     });
     ch.addEventListener('message', ev => channel.receive(String(ev.data)));
     ch.addEventListener('close', () => this.close());
@@ -135,6 +145,16 @@ export class DirectConnection {
     }
     const sig = base64url(ed25519.sign(utf8(rtcMessage(this.hostId, sid, fp)), fromBase64url(hub.secretKey)));
     ws.send(JSON.stringify({ t: 'offer', sdp, sig }));
+  }
+
+  /** A channel that stops answering is closed, so requests and the socket go back to the hub. */
+  private startKeepalive(channel: DirectChannel): void {
+    this.keepalive = setInterval(() => {
+      Promise.race([
+        channel.request('GET', '/health', {}),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error('keepalive timeout')), KEEPALIVE_TIMEOUT_MS)),
+      ]).catch(() => this.close());
+    }, KEEPALIVE_MS);
   }
 
   private fail(): void {
@@ -153,6 +173,10 @@ export class DirectConnection {
   private teardown(): void {
     if (this.timer) {
       clearTimeout(this.timer);
+    }
+    if (this.keepalive) {
+      clearInterval(this.keepalive);
+      this.keepalive = null;
     }
     this.channel?.close();
     this.channel = null;
@@ -239,3 +263,11 @@ export function directFor(baseUrl: string): DirectChannel | null {
 }
 
 export { hostBaseUrl };
+
+/** Close the channel behind a host's base URL (it failed a request). */
+export function closeDirectFor(baseUrl: string): void {
+  if (!hubUrl || !baseUrl.startsWith(`${hubUrl}/hosts/`)) {
+    return;
+  }
+  closeDirect(decodeURIComponent(baseUrl.slice(hubUrl.length + '/hosts/'.length).split('/')[0] ?? ''));
+}
