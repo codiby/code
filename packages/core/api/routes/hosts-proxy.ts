@@ -33,6 +33,16 @@ function forwardedQuery(url: URL): string {
 export function createHostsProxyRouter(): Router {
   const router = createRouter();
 
+  const socket = (c: Ctx) => {
+    const hostId = c.req.param('id')!;
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/ws', query: forwardedQuery(new URL(c.req.url)) });
+  };
+  router.get('/hosts/:id/ws', socket);
+  // Clients that build `${base}/ws` from a host's API base land here.
+  router.get('/hosts/:id/api/ws', socket);
+
   const proxy = async (c: Ctx) => {
     const hostId = c.req.param('id')!;
     const blocked = unavailable(hostId);
@@ -50,13 +60,6 @@ export function createHostsProxyRouter(): Router {
   };
   router.get('/hosts/:id/api/*', proxy);
   router.post('/hosts/:id/api/*', proxy);
-
-  router.get('/hosts/:id/ws', (c) => {
-    const hostId = c.req.param('id');
-    const blocked = unavailable(hostId);
-    if (blocked) return blocked;
-    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/ws', query: forwardedQuery(new URL(c.req.url)) });
-  });
 
   return router;
 }

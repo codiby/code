@@ -84,6 +84,11 @@ describe('hub link, end to end', () => {
     await new Promise((r) => { ws.onopen = r; });
     for (let i = 0; i < 50 && !messages.some((m) => m.type === 'sessions'); i++) await Bun.sleep(50);
     expect(messages[0]?.type).toBe('welcome');
+    // The app builds `<base>/ws` from the host's API base; that works too.
+    const viaApi = new WebSocket(`${hub.base.replace('http', 'ws')}/hosts/${ids.mac}/api/ws?t=${token}`);
+    const first = await new Promise<any>((resolve) => { viaApi.onmessage = (e) => resolve(JSON.parse(String(e.data))); });
+    expect(first.type).toBe('welcome');
+    viaApi.close();
     ws.send(JSON.stringify({ type: 'get_sessions' }));
     const before = messages.filter((m) => m.type === 'sessions').length;
     for (let i = 0; i < 50 && messages.filter((m) => m.type === 'sessions').length === before; i++) await Bun.sleep(50);

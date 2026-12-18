@@ -107,6 +107,12 @@ export const hubDocs: RouteDocs = {
     description: 'Same frames as the host\'s `/ws`. Messages that change something need the host\'s `write` permission; terminals need `exec`. Closes with 4503 when the host goes offline.',
     websocket: true,
   },
+  'GET /hosts/:id/api/ws': {
+    tags: ['Hub proxy'],
+    summary: 'Same as `/hosts/{id}/ws` (WebSocket)',
+    description: 'For clients that build `<api base>/ws` from a host\'s `/hosts/{id}/api` base.',
+    websocket: true,
+  },
 };
 
 const linkStatus = z.object({
