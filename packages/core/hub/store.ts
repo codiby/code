@@ -109,6 +109,20 @@ export function setDevicePushToken(id: string, token: string | null, platform: '
   database.update(hubDevices).set({ fcmToken: token, fcmPlatform: platform }).where(eq(hubDevices.id, id)).run();
 }
 
+/** A live device's Ed25519 public key (signed exec), or null. */
+export function devicePublicKey(id: string): string | null {
+  return database.select({ k: hubDevices.publicKey }).from(hubDevices)
+    .where(and(eq(hubDevices.id, id), isNull(hubDevices.revokedAt))).get()?.k ?? null;
+}
+
+/** The keys a host may trust for signed exec: live devices that have one. */
+export function deviceKeys(): { id: string; name: string; publicKey: string }[] {
+  return database.select({ id: hubDevices.id, name: hubDevices.name, publicKey: hubDevices.publicKey, kind: hubDevices.kind }).from(hubDevices)
+    .where(isNull(hubDevices.revokedAt)).all()
+    .filter((d): d is { id: string; name: string; publicKey: string; kind: string } => !!d.publicKey && d.kind !== 'agent')
+    .map(({ id, name, publicKey }) => ({ id, name, publicKey }));
+}
+
 /** Live devices that can get a push. */
 export function pushTargets(): { id: string; token: string; platform: string }[] {
   return database.select({ id: hubDevices.id, token: hubDevices.fcmToken, platform: hubDevices.fcmPlatform }).from(hubDevices)

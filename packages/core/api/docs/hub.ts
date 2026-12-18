@@ -14,6 +14,8 @@ export const hostPermissions = z.object({
 
 const code = z.string().describe('8 characters as `ABCD-EFGH`; case and separators are ignored.');
 
+const trustedDevice = z.object({ id: z.string(), name: z.string(), publicKey: z.string().describe('Raw Ed25519, base64url.') });
+
 const issuedCode = z.object({
   code,
   expiresAt: z.number(),
@@ -46,7 +48,7 @@ const hubDevice = z.object({
 const queueItem = z.object({
   id: z.string(),
   hostId: z.string(),
-  kind: z.enum(['message', 'session.create', 'update']),
+  kind: z.enum(['message', 'session.create', 'update', 'exec']),
   summary: z.string(),
   status: z.enum(['queued', 'delivering', 'delivered', 'failed', 'expired', 'cancelled']),
   createdBy: z.string(),
@@ -98,7 +100,7 @@ export const hubDocs: RouteDocs = {
       publicKey: z.string().describe('Raw Ed25519 public key, base64url.'),
       permissions: hostPermissions.optional(),
     }),
-    response: z.object({ hostId: z.string() }),
+    response: z.object({ hostId: z.string(), devices: z.array(trustedDevice).describe('Device keys the host trusts for signed exec.') }),
   },
   'GET /hub/link': {
     tags: ['Hub'],
@@ -193,6 +195,32 @@ export const hubDocs: RouteDocs = {
     description: 'Each event is `{ type, hostId, data, at }`: `host.status`, `queue`, and what hosts report (`sessions`, `approval.requested`, `approval.resolved`, `turn.complete`). Starts with every host\'s status. `?hostId=` follows one host.',
     query: z.object({ hostId: z.string().optional() }),
   },
+  'GET /hub/device-keys': {
+    tags: ['Hub exec'],
+    summary: 'Public keys of the live devices (what hosts may trust for signed exec)',
+    response: z.object({ devices: z.array(trustedDevice) }),
+  },
+  'GET /approvals': {
+    tags: ['Hub exec'],
+    summary: 'Command requests and their state, newest first',
+    response: z.object({ approvals: z.array(z.record(z.string(), z.unknown())) }),
+  },
+  'POST /approvals': {
+    tags: ['Hub exec'],
+    summary: 'Ask to run a command on a host (it waits for a device\'s signature)',
+    description: 'Valid one hour. The response carries `approval` (the signed fields) and `message` (the exact text to sign). Devices get a push.',
+    body: z.object({ hostId: z.string(), cmd: z.string(), cwd: z.string().nullable().optional() }),
+    response: z.record(z.string(), z.unknown()),
+    status: 201,
+  },
+  'POST /approvals/:id/approve': {
+    tags: ['Hub exec'],
+    summary: 'Approve with this device\'s signature of `message`',
+    description: 'Checked against the key the device enrolled with, then queued for the host, which checks it again against the devices it trusts.',
+    body: z.object({ signature: z.string() }),
+    response: z.record(z.string(), z.unknown()),
+  },
+  'POST /approvals/:id/deny': { tags: ['Hub exec'], summary: 'Deny a command request', response: z.record(z.string(), z.unknown()) },
   'GET /hub/push': {
     tags: ['Hub push'],
     summary: 'Whether the hub can push, and to how many devices',
@@ -233,8 +261,26 @@ const linkStatus = z.object({
   lastError: z.string().nullable(),
 });
 
+const execApproval = z.object({ hostId: z.string(), cmd: z.string(), cwd: z.string(), expiresAt: z.number(), nonce: z.string() });
+
 /** Routes every host bridge serves to manage its own link. */
 export const hostLinkDocs: RouteDocs = {
+  'POST /hub/exec': {
+    tags: ['Hub link'],
+    summary: 'Run a command signed on one of the owner\'s devices',
+    description: 'Runs only if the approval names this host, has not expired or been used, and is signed (Ed25519 over `codiby-exec:v1\\n<hostId>\\n<cwd>\\n<expiresAt>\\n<nonce>\\n<cmd>`) by a device in `trustedDevices`, and `exec` is allowed in codiby --setup. Answers 403 otherwise, whoever sent it.',
+    body: z.object({ approval: execApproval, deviceId: z.string(), signature: z.string() }),
+    response: z.object({ ok: z.boolean(), exitCode: z.number().nullable(), stdout: z.string(), stderr: z.string(), timedOut: z.boolean() }),
+    scope: 'exec',
+  },
+  'GET /hub/trust': { tags: ['Hub link'], summary: 'Devices whose signature this host accepts for commands', response: z.object({ devices: z.array(trustedDevice) }) },
+  'POST /hub/trust/refresh': {
+    tags: ['Hub link'],
+    summary: 'Trust the hub\'s current device keys',
+    description: 'For the owner on this machine after enrolling another phone: a compromised hub cannot change what a host trusts on its own.',
+    response: z.object({ devices: z.array(trustedDevice) }),
+    scope: 'local',
+  },
   'GET /hub': { tags: ['Hub link'], summary: 'This bridge\'s link to a hub', response: linkStatus },
   'POST /hub/link': {
     tags: ['Hub link'],

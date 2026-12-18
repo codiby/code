@@ -94,10 +94,10 @@ describe('hub link, end to end', () => {
     for (let i = 0; i < 50 && messages.filter((m) => m.type === 'sessions').length === before; i++) await Bun.sleep(50);
     expect(messages.filter((m) => m.type === 'sessions').length).toBe(before + 1);
 
-    // Terminals are exec, which the default permissions leave off.
+    // Terminals never go through the hub (commands from it are signed exec).
     ws.send(JSON.stringify({ type: 'terminal_input', procId: 'x', data: 'ls\n' }));
     for (let i = 0; i < 50 && !messages.some((m) => m.type === 'hub_refused'); i++) await Bun.sleep(50);
-    expect(messages.find((m) => m.type === 'hub_refused')).toMatchObject({ messageType: 'terminal_input', scope: 'exec' });
+    expect(messages.find((m) => m.type === 'hub_refused')).toMatchObject({ messageType: 'terminal_input', scope: 'local' });
     ws.close();
   });
 

@@ -13,7 +13,6 @@ import { join } from 'path';
 import { CODIBY_DIR } from '../../config/config';
 import { loadNodeConfig } from '../../config/node';
 import { log, logError } from '../../lib/logger';
-import { generateKeyPair } from '../../link/keys';
 import { linkToHub } from '../../link/manager';
 
 export interface HubDevice {
@@ -86,7 +85,8 @@ export async function ensureHubAgentEnrollment(): Promise<void> {
         const code = await localCode(hubUrl, 'device');
         const res = await fetch(`${hubUrl}/hub/devices/enroll`, {
           method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify({ code, name: 'Codiby Agent', kind: 'agent', publicKey: generateKeyPair().publicKey }),
+          // No signing key: the agent must never be able to sign an exec.
+          body: JSON.stringify({ code, name: 'Codiby Agent', kind: 'agent' }),
         });
         if (!res.ok) throw new Error(`enroll answered ${res.status}`);
         const { token, deviceId } = await res.json() as { token: string; deviceId: string };

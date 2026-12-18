@@ -11,6 +11,7 @@ import { log } from '../lib/logger';
 import { onApproval } from '../agent/registry';
 import { HubLinkClient, type LinkedBridge } from './client';
 import { emitHostEvent } from './events';
+import type { TrustedDevice } from './exec';
 
 let bridge: LinkedBridge | null = null;
 let client: HubLinkClient | null = null;
@@ -88,9 +89,9 @@ export async function linkToHub(input: { hubUrl: string; code: string; name?: st
   } catch (err) {
     throw new LinkError(`Cannot reach the hub at ${hubUrl}: ${err instanceof Error ? err.message : err}`);
   }
-  const body = await res.json().catch(() => ({})) as { hostId?: string; error?: string };
+  const body = await res.json().catch(() => ({})) as { hostId?: string; error?: string; devices?: TrustedDevice[] };
   if (!res.ok || !body.hostId) throw new LinkError(body.error || `The hub answered ${res.status}`);
-  saveNodeConfig({ hub: { url: hubUrl, hostId: body.hostId }, permissions });
+  saveNodeConfig({ hub: { url: hubUrl, hostId: body.hostId }, permissions, trustedDevices: body.devices ?? [] });
   startClient();
   return hubLinkState();
 }
@@ -117,4 +118,15 @@ export async function waitForHubLink(timeoutMs = 10_000): Promise<boolean> {
     await Bun.sleep(100);
   }
   return false;
+}
+
+/** The hub's current device keys become the ones this host trusts (the owner asks, on this machine). */
+export async function refreshTrustedDevices(): Promise<TrustedDevice[]> {
+  const hub = loadNodeConfig().hub;
+  if (!hub) throw new LinkError('Not linked to a hub', 409);
+  const res = await fetch(`${hub.url}/hub/device-keys`, { signal: AbortSignal.timeout(15_000) }).catch(() => null);
+  if (!res?.ok) throw new LinkError(`Cannot read the hub's device keys`);
+  const { devices } = await res.json() as { devices: TrustedDevice[] };
+  saveNodeConfig({ trustedDevices: devices });
+  return devices;
 }

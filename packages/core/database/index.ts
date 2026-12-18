@@ -205,6 +205,11 @@ sqlite.exec(`
     delivered_at INTEGER, result TEXT, attempts INTEGER NOT NULL DEFAULT 0
   );
   CREATE INDEX IF NOT EXISTS hub_queue_host_status_idx ON hub_queue (host_id, status, created_at);
+  CREATE TABLE IF NOT EXISTS hub_approvals (
+    id TEXT PRIMARY KEY NOT NULL, host_id TEXT NOT NULL, cmd TEXT NOT NULL, cwd TEXT NOT NULL,
+    nonce TEXT NOT NULL, status TEXT NOT NULL, requested_by TEXT NOT NULL, created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, decided_at INTEGER, device_id TEXT, signature TEXT, queue_id TEXT
+  );
   CREATE TABLE IF NOT EXISTS hub_host_sessions (
     host_id TEXT PRIMARY KEY NOT NULL, sessions TEXT NOT NULL, updated_at INTEGER NOT NULL
   );

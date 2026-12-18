@@ -121,6 +121,13 @@ export function payloadFor(e: HubEvent): PushPayload | null {
       requests.delete(requestId);
       return { type: 'approval_resolved', requestId, allow: d.allow === true, via: str(d.via), sessionId: known.sessionId, sessionName: known.sessionName };
     }
+    case 'approval.exec': {
+      if (d.status !== 'pending') return null;
+      return {
+        type: 'notify', title: `Command waiting for your signature · ${hostName}`, text: `$ ${str(d.cmd)}${str(d.cwd) ? `\nin ${str(d.cwd)}` : ''}`,
+        priority: 'urgent', sessionId: '', sessionName: hostName, quiet: false,
+      };
+    }
     case 'turn.complete': {
       const preview = str(d.preview).trim();
       if (!preview) return null;

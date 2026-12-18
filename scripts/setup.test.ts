@@ -13,7 +13,8 @@ describe('codiby --setup flags', () => {
   test('refuse unknown values and options', () => {
     expect(() => parseFlags(['--role', 'server'])).toThrow(FlagError);
     expect(() => parseFlags(['--providers', 'claude,gpt'])).toThrow(FlagError);
-    expect(() => parseFlags(['--permissions', 'read,exec'])).toThrow(FlagError);
+    expect(() => parseFlags(['--permissions', 'read,root'])).toThrow(FlagError);
+    expect(parseFlags(['--permissions', 'read,exec']).permissions).toMatchObject({ read: true, exec: true });
     expect(() => parseFlags(['--hub'])).toThrow(FlagError);
     expect(() => parseFlags(['--nope'])).toThrow(FlagError);
   });

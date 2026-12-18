@@ -12,7 +12,7 @@
 import { corsHeaders } from '../../config/config';
 import { EnrollError, bootstrapBanner, enrollDeviceWithCode, enrollHostWithCode, issueCode } from '../../hub/enrollment';
 import { newLinkState } from '../../hub/links';
-import { audit, getHost, listDevices, listHosts, removeHost, renameHost, revokeDevice } from '../../hub/store';
+import { audit, deviceKeys, getHost, listDevices, listHosts, removeHost, renameHost, revokeDevice } from '../../hub/store';
 import { getLink } from '../../hub/links';
 import { forgetHostSessions } from '../../hub/events';
 import { DEFAULT_HOST_PERMISSIONS } from '../scope';
@@ -46,7 +46,8 @@ export function createHubPublicRouter(): Router {
     if (!body?.code || !body.name || !body.publicKey) return json({ error: 'code, name and publicKey are required' }, 400);
     try {
       const host = enrollHostWithCode({ code: body.code, name: body.name, publicKey: body.publicKey, permissions: body.permissions ?? DEFAULT_HOST_PERMISSIONS });
-      return json({ hostId: host.id });
+      // The keys the host will trust for signed exec, as of enrollment.
+      return json({ hostId: host.id, devices: deviceKeys() });
     } catch (err) { return enrollFailure(err); }
   });
 

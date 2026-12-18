@@ -29,6 +29,11 @@ const nodeConfigSchema = z.object({
   providers: z.array(z.enum(PROVIDER_IDS)).optional(),
   hub: z.object({ url: z.string().url(), hostId: z.string() }).optional(),
   permissions: permissionsSchema.default(DEFAULT_HOST_PERMISSIONS),
+  /**
+   * Devices whose signature this host accepts for `exec` (docs/hub.md, "Signed
+   * exec"): taken at enrollment, refreshed only by the owner on this machine.
+   */
+  trustedDevices: z.array(z.object({ id: z.string(), name: z.string(), publicKey: z.string() })).default([]),
   /** Hub only: the address devices and hosts reach it at (for the bootstrap QR). */
   publicUrl: z.string().url().optional(),
 });

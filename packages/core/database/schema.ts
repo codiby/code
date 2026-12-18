@@ -482,6 +482,27 @@ export const hubQueue = sqliteTable('hub_queue', {
   index('hub_queue_host_status_idx').on(table.hostId, table.status, table.createdAt),
 ]);
 
+/** Signed exec requests (docs/hub.md, "Signed exec"), waiting for a device's signature. */
+export const hubApprovals = sqliteTable('hub_approvals', {
+  id: text('id').primaryKey(),
+  hostId: text('host_id').notNull(),
+  cmd: text('cmd').notNull(),
+  cwd: text('cwd').notNull(),
+  nonce: text('nonce').notNull(),
+  /** 'pending' | 'approved' | 'denied' | 'expired' */
+  status: text('status').notNull(),
+  requestedBy: text('requested_by').notNull(),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+  decidedAt: integer('decided_at'),
+  deviceId: text('device_id'),
+  signature: text('signature'),
+  /** The queue order that carries it to the host, once approved. */
+  queueId: text('queue_id'),
+});
+
+export type HubApprovalRecord = typeof hubApprovals.$inferSelect;
+
 /** The last session list each host sent (event `sessions`): what `/sessions` shows for offline hosts. */
 export const hubHostSessions = sqliteTable('hub_host_sessions', {
   hostId: text('host_id').primaryKey(),

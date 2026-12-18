@@ -27,10 +27,11 @@ const SCOPES: Record<string, HostScope> = {
   set_permission_mode: 'write',
   update_ui_state: 'write',
 
-  // A terminal runs whatever is typed into it.
-  terminal_attach: 'exec',
-  terminal_input: 'exec',
-  terminal_resize: 'exec',
+  // A terminal runs whatever is typed into it, unsigned: never through the hub
+  // (commands from the hub are signed exec, POST /hub/exec).
+  terminal_attach: 'local',
+  terminal_input: 'local',
+  terminal_resize: 'local',
 
   // Capabilities of a desktop on this machine (CDP browser, `ssh -L`), never a phone through the hub.
   client_capabilities: 'local',

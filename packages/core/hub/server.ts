@@ -21,6 +21,7 @@ import { createHubPublicRouter, createHubRouter } from '../api/routes/hub';
 import { createHubQueueRouter } from '../api/routes/hub-queue';
 import { createHubAggregatesRouter } from '../api/routes/hub-aggregates';
 import { createHubPushPublicRouter, createHubPushRouter } from '../api/routes/hub-push';
+import { createDeviceKeysRouter, createHubApprovalsRouter } from '../api/routes/hub-approvals';
 import { startHubPush } from './push';
 import { createDocsApp } from '../api/swagger';
 import { withSchemas } from '../api/validate';
@@ -52,6 +53,7 @@ export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
   ));
   app.route('/', createHubPublicRouter());
   app.route('/', createHubPushPublicRouter());
+  app.route('/', createDeviceKeysRouter());
   app.route('/docs', createDocsApp(getPort, () => app));
 
   app.use('*', deviceOnly);
@@ -59,6 +61,7 @@ export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
   app.route('/', createHubQueueRouter());
   app.route('/', createHubAggregatesRouter());
   app.route('/', createHubPushRouter());
+  app.route('/', createHubApprovalsRouter());
   app.route('/', createHostsProxyRouter());
 
   app.notFound(() => Response.json({ error: 'Not found' }, { status: 404, headers: corsHeaders }));

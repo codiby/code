@@ -47,7 +47,7 @@ export interface SetupFlags {
 
 export class FlagError extends Error {}
 
-const GRANTABLE = ['read', 'write', 'control'] as const;
+const GRANTABLE = ['read', 'write', 'control', 'exec'] as const;
 
 export function parseFlags(argv: string[]): SetupFlags {
   const flags: SetupFlags = { yes: false, check: false, fromInstall: false, install: true, login: true, test: true };
@@ -86,8 +86,8 @@ export function parseFlags(argv: string[]): SetupFlags {
       case '--permissions': {
         const list = take().split(',').map((s) => s.trim()).filter(Boolean);
         const bad = list.filter((s) => !(GRANTABLE as readonly string[]).includes(s));
-        if (bad.length) throw new FlagError(`--permissions takes ${GRANTABLE.join(', ')}; exec needs signed approvals and stays off`);
-        flags.permissions = { read: list.includes('read'), write: list.includes('write'), control: list.includes('control'), exec: false };
+        if (bad.length) throw new FlagError(`--permissions takes ${GRANTABLE.join(', ')}`);
+        flags.permissions = { read: list.includes('read'), write: list.includes('write'), control: list.includes('control'), exec: list.includes('exec') };
         break;
       }
       default:
@@ -341,12 +341,12 @@ async function setUpHost(flags: SetupFlags, ui: Ui): Promise<void> {
         { value: 'read', label: 'Read', hint: 'sessions, messages, status' },
         { value: 'write', label: 'Write', hint: 'create sessions, send messages, answer permission requests' },
         { value: 'control', label: 'Control', hint: 'update and restart the bridge' },
+        { value: 'exec', label: 'Exec', hint: 'run commands, only with an approval signed on your phone' },
       ],
     });
     bail(picked);
     const set = new Set(picked as string[]);
-    permissions = { read: set.has('read'), write: set.has('write'), control: set.has('control'), exec: false };
-    p.log.info('Commands (exec) stay off: they will need an approval signed on your phone.');
+    permissions = { read: set.has('read'), write: set.has('write'), control: set.has('control'), exec: set.has('exec') };
   }
   const name = flags.name ?? hostname();
 

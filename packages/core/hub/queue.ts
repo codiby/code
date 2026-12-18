@@ -19,22 +19,25 @@ import { and, asc, desc, eq, inArray, lt } from 'drizzle-orm';
 import { database } from '../database';
 import { hubQueue, type HubQueueRecord } from '../database/schema';
 import { log } from '../lib/logger';
+import type { SignedExec } from '../link/exec';
 import { publish } from './events';
 import type { HostLink } from './links';
 import { audit } from './store';
 
-export type QueueKind = 'message' | 'session.create' | 'update';
+export type QueueKind = 'message' | 'session.create' | 'update' | 'exec';
 export type QueueStatus = 'queued' | 'delivering' | 'delivered' | 'failed' | 'expired' | 'cancelled';
 
 export const COMMAND_HEADER = 'x-codiby-command-id';
 
 const HOUR = 3600_000;
-const TTL: Record<QueueKind, number> = { message: 24 * HOUR, 'session.create': 7 * 24 * HOUR, update: 7 * 24 * HOUR };
+const TTL: Record<QueueKind, number> = { message: 24 * HOUR, 'session.create': 7 * 24 * HOUR, update: 7 * 24 * HOUR, exec: HOUR };
 
 export type QueueInput =
   | { kind: 'message'; sessionId: string; text?: string; images?: { media_type: string; data: string }[] }
   | { kind: 'session.create'; session: Record<string, unknown> }
-  | { kind: 'update' };
+  | { kind: 'update' }
+  /** Only from an approved, signed request (hub/approvals.ts); valid until the approval expires. */
+  | { kind: 'exec'; signed: SignedExec };
 
 export interface QueueItem {
   id: string;
@@ -115,12 +118,19 @@ export function enqueue(hostId: string, input: QueueInput, actor: string, now = 
         update(old.id, { status: 'cancelled', result: JSON.stringify({ reason: 'superseded' }) });
       }
       break;
+    case 'exec':
+      path = '/hub/exec';
+      body = input.signed;
+      summary = clip(`$ ${input.signed.approval.cmd}`, 120);
+      break;
     default:
       throw new QueueError('kind must be message, session.create or update');
   }
   const row: HubQueueRecord = {
     id: randomUUID(), hostId, kind: input.kind, path, body: JSON.stringify(body), summary, status: 'queued',
-    createdBy: actor, createdAt: now, expiresAt: now + TTL[input.kind], deliveredAt: null, result: null, attempts: 0,
+    createdBy: actor, createdAt: now,
+    expiresAt: input.kind === 'exec' ? input.signed.approval.expiresAt : now + TTL[input.kind],
+    deliveredAt: null, result: null, attempts: 0,
   };
   database.insert(hubQueue).values(row).run();
   audit(actor, `queue.${input.kind}`, hostId, { id: row.id });
