@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef } from 'react';
 
 import { RECONNECTED, useSockets, type Frame, type SocketStatus } from './SocketProvider';
 import type { ChatMessage, PermissionRequest } from './types';
-import { parseLiveMessage } from './messages';
+import { parseLiveMessage, parseQueue } from './messages';
 import { parseTask, parseTasks, type SubagentTask } from '../lib/subagents';
 
 export type { SocketStatus };
@@ -75,6 +75,8 @@ export interface UseSessionSocketOptions {
   readonly onTasks?: (tasks: Record<string, SubagentTask>) => void;
   /** …and every change after it (`task_update`). */
   readonly onTaskUpdate?: (task: SubagentTask) => void;
+  /** Tus mensajes que esperan a que el agente termine su paso: la cola entera. */
+  readonly onQueue?: (queue: ChatMessage[]) => void;
 }
 
 export function parsePermission(value: unknown): PermissionRequest | null {
@@ -139,6 +141,7 @@ export function useSessionSocket({
   onMeta,
   onTasks,
   onTaskUpdate,
+  onQueue,
 }: UseSessionSocketOptions): UseSessionSocketResult {
   const sockets = useSockets();
 
@@ -155,6 +158,7 @@ export function useSessionSocket({
     onMeta,
     onTasks,
     onTaskUpdate,
+    onQueue,
   });
   handlers.current = {
     onMessage,
@@ -167,6 +171,7 @@ export function useSessionSocket({
     onMeta,
     onTasks,
     onTaskUpdate,
+    onQueue,
   };
 
   /**
@@ -316,12 +321,23 @@ export function useSessionSocket({
             handlers.current.onStatus('streaming');
           }
           handlers.current.onPermission?.(parsePermission(record.permRequest));
+          const queue = parseQueue(record.queuedMessages);
+          if (queue !== null) {
+            handlers.current.onQueue?.(queue);
+          }
           if (typeof record.totalMessages === 'number') {
             handlers.current.onTotalMessages?.(record.totalMessages);
           }
           // A bridge without sub-agent support sends no `tasks`: nothing to replace.
           if (typeof record.tasks === 'object' && record.tasks !== null) {
             handlers.current.onTasks?.(parseTasks(record.tasks));
+          }
+          return;
+        }
+        case 'queue_updated': {
+          const queue = parseQueue(frame.queue);
+          if (queue !== null) {
+            handlers.current.onQueue?.(queue);
           }
           return;
         }

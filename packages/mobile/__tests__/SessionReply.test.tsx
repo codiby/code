@@ -4,6 +4,7 @@ import { SessionChatScreen } from '../src/screens/SessionChatScreen';
 import { Composer, MessageBubble } from '../src/components/Chat';
 import { fetchNewerMessages, sendMessage } from '../src/api/messages';
 import { readMessages } from '../src/api/messageStore';
+import { rememberPending } from '../src/lib/pendingMessages';
 import type { ChatMessage, SessionSummary } from '../src/api/types';
 import { readReplies, replyFromMessage } from '../src/lib/messageReply';
 
@@ -73,6 +74,8 @@ const session = {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Lo pendiente sobrevive a la pantalla: cada prueba empieza sin nada.
+  rememberPending(session.key, []);
   (readMessages as jest.Mock).mockReturnValue({
     messages: [message],
     hasMore: false,
@@ -147,6 +150,23 @@ test('el encargo del chat directo se envía una sola vez y su burbuja no se pier
   expect(sendMessage).toHaveBeenCalledTimes(1);
   expect(tree.root.findByProps({ children: 'Moved here from Direct chat' })).toBeDefined();
   await act(async () => tree.unmount());
+});
+
+test('salir del chat y volver a entrar conserva el mensaje mandado', async () => {
+  const open = async () => {
+    let tree!: ReactTestRenderer.ReactTestRenderer;
+    await act(async () => {
+      tree = ReactTestRenderer.create(<SessionChatScreen session={session} onClose={() => {}} />);
+    });
+    return tree;
+  };
+  const first = await open();
+  await act(async () => first.root.findByType(Composer).props.onSend('sigue con eso', []));
+  await act(async () => first.unmount());
+  const second = await open();
+  const shown = second.root.findAllByType(MessageBubble).map(b => b.props.message.content);
+  expect(shown).toEqual(['sigue con eso', message.content]);
+  await act(async () => second.unmount());
 });
 
 test('a message accepted by the hub for an offline host shows as queued', async () => {

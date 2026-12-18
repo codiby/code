@@ -68,7 +68,8 @@ export interface ChatMessage {
    * confirma: `sending` va de camino, `failed` no llegó y se puede reintentar.
    */
   /** `queued`: the host was offline; the hub delivers it when the host is back. */
-  readonly sendState?: 'sending' | 'failed' | 'queued';
+  /** `waiting`: in the bridge's queue until the agent reaches its next step. */
+  readonly sendState?: 'sending' | 'failed' | 'queued' | 'waiting';
 }
 
 export interface MessagePage {

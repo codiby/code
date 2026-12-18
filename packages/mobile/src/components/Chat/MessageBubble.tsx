@@ -186,6 +186,10 @@ export function MessageBubble({
           <Text className="mt-0.5 px-1 text-[10px] text-amber-600">
             queued · the hub delivers it when the host is back
           </Text>
+        ) : message.sendState === 'waiting' ? (
+          <Text className="mt-0.5 px-1 text-[10px] text-slate-400">
+            waiting · the agent reads it at its next step
+          </Text>
         ) : message.sendState === 'failed' ? (
           <Pressable
             accessibilityRole="button"

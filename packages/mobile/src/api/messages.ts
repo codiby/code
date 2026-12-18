@@ -29,6 +29,27 @@ export function parseLiveMessage(value: unknown): ChatMessage | null {
   return toChatMessage({ seq: 0, ...raw });
 }
 
+/**
+ * La cola de una sesión ocupada: mensajes tuyos que el bridge ya tiene y el
+ * agente leerá en su siguiente paso. Todavía no están en el historial.
+ * `null` si la trama no la trae (un bridge que no la manda).
+ */
+export function parseQueue(value: unknown): ChatMessage[] | null {
+  if (!Array.isArray(value)) {
+    return null;
+  }
+  return value.flatMap(item => {
+    const message = parseLiveMessage(
+      typeof item === 'object' && item !== null
+        ? { ...item, role: 'user' }
+        : null,
+    );
+    return message === null
+      ? []
+      : [{ ...message, sendState: 'waiting' as const }];
+  });
+}
+
 /** Tope de lo que se guarda en memoria. Pintar más no aporta nada. */
 const MAX_STORED_CHARS = 8_000;
 

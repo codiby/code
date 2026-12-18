@@ -36,3 +36,100 @@ export function keepPending(
   const ids = new Set(next.map(m => m.id));
   return [...next, ...pending.filter(m => !ids.has(m.id))];
 }
+
+/**
+ * Lo que este teléfono mandó y el bridge todavía no devuelve, por sesión. Vive
+ * fuera de la pantalla: salir del chat y volver no puede borrar un mensaje.
+ */
+const outbox = new Map<string, ChatMessage[]>();
+const outboxListeners = new Set<
+  (sessionKey: string, id: string, sendState: ChatMessage['sendState']) => void
+>();
+
+export function pendingOf(sessionKey: string): ChatMessage[] {
+  return outbox.get(sessionKey) ?? [];
+}
+
+/** Guarda las burbujas sin confirmar de la lista que está en pantalla. */
+export function rememberPending(sessionKey: string, shown: ChatMessage[]) {
+  const pending = shown.filter(m => m.id.startsWith(OPTIMISTIC_PREFIX));
+  if (pending.length === 0) {
+    outbox.delete(sessionKey);
+  } else {
+    outbox.set(sessionKey, pending);
+  }
+}
+
+export function withSendState(
+  messages: ChatMessage[],
+  id: string,
+  sendState: ChatMessage['sendState'],
+): ChatMessage[] {
+  return messages.map(m => (m.id === id ? { ...m, sendState } : m));
+}
+
+/**
+ * Cómo acabó un envío. Puede terminar con el chat ya cerrado, o abierto otra
+ * vez: se anota en la bandeja y se avisa a la pantalla que esté montada.
+ */
+export function settlePending(
+  sessionKey: string,
+  id: string,
+  sendState: ChatMessage['sendState'],
+) {
+  const pending = outbox.get(sessionKey);
+  if (pending !== undefined) {
+    outbox.set(sessionKey, withSendState(pending, id, sendState));
+  }
+  for (const listener of outboxListeners) {
+    listener(sessionKey, id, sendState);
+  }
+}
+
+export function onPendingSettled(
+  sessionKey: string,
+  listener: (id: string, sendState: ChatMessage['sendState']) => void,
+): () => void {
+  const entry = (
+    key: string,
+    id: string,
+    sendState: ChatMessage['sendState'],
+  ) => {
+    if (key === sessionKey) {
+      listener(id, sendState);
+    }
+  };
+  outboxListeners.add(entry);
+  return () => {
+    outboxListeners.delete(entry);
+  };
+}
+
+/** Retira las burbujas locales que el bridge ya tiene en su cola, una por una. */
+export function withoutQueued(
+  shown: ChatMessage[],
+  queue: ChatMessage[],
+): ChatMessage[] {
+  const waiting = queue.map(m => m.content);
+  const next = shown.filter(m => {
+    const at = m.id.startsWith(OPTIMISTIC_PREFIX)
+      ? waiting.indexOf(m.content)
+      : -1;
+    if (at < 0) {
+      return true;
+    }
+    waiting.splice(at, 1);
+    return false;
+  });
+  return next.length === shown.length ? shown : next;
+}
+
+/** La conversación con la cola del bridge al final, sin repetir lo ya entregado. */
+export function withQueue(
+  messages: ChatMessage[],
+  queue: ChatMessage[],
+): ChatMessage[] {
+  const ids = new Set(messages.map(m => m.id));
+  const waiting = queue.filter(m => !ids.has(m.id));
+  return waiting.length === 0 ? messages : [...messages, ...waiting];
+}

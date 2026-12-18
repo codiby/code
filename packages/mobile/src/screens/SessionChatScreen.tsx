@@ -61,7 +61,17 @@ import {
   ToolGroup,
 } from '../components/Chat';
 import { buildChatItems } from '../lib/chatItems';
-import { OPTIMISTIC_PREFIX, keepPending } from '../lib/pendingMessages';
+import {
+  OPTIMISTIC_PREFIX,
+  keepPending,
+  onPendingSettled,
+  pendingOf,
+  rememberPending,
+  settlePending,
+  withQueue,
+  withSendState,
+  withoutQueued,
+} from '../lib/pendingMessages';
 import {
   loadAnsweredSuggestions,
   pendingNewSessionSuggestion,
@@ -184,8 +194,21 @@ export function SessionChatScreen({
    */
   const cached = readMessages(session.key);
 
-  const [messages, setMessages] = useState<ChatMessage[]>(
-    () => cached?.messages ?? [],
+  const [messages, setMessages] = useState<ChatMessage[]>(() =>
+    keepPending(cached?.messages ?? [], pendingOf(session.key)),
+  );
+  /** Lo tuyo que espera en el bridge a que el agente termine su paso. */
+  const [queue, setQueue] = useState<ChatMessage[]>([]);
+  useEffect(
+    () => rememberPending(session.key, messages),
+    [session.key, messages],
+  );
+  useEffect(
+    () =>
+      onPendingSettled(session.key, (id, sendState) =>
+        setMessages(current => withSendState(current, id, sendState)),
+      ),
+    [session.key],
   );
   const [hasMore, setHasMore] = useState(cached?.hasMore ?? false);
   const [isLoading, setIsLoading] = useState(cached === null);
@@ -526,6 +549,10 @@ export function SessionChatScreen({
     onTotalMessages,
     onTasks: taskFeed.replace,
     onTaskUpdate: taskFeed.upsert,
+    onQueue: next => {
+      setQueue(next);
+      setMessages(current => withoutQueued(current, next));
+    },
   });
 
   const answerPermission = useCallback(
@@ -575,12 +602,8 @@ export function SessionChatScreen({
 
   const setSendState = useCallback(
     (id: string, sendState: ChatMessage['sendState']) =>
-      setMessages(current =>
-        current.map(message =>
-          message.id === id ? { ...message, sendState } : message,
-        ),
-      ),
-    [],
+      settlePending(session.key, id, sendState),
+    [session.key],
   );
 
   /**
@@ -741,8 +764,8 @@ export function SessionChatScreen({
   // mensajes. FlatList invertida: el índice 0 es lo más nuevo, así arranca
   // abajo sin necesidad de scrollToEnd.
   const inverted = useMemo(
-    () => buildChatItems(messages).reverse(),
-    [messages],
+    () => buildChatItems(withQueue(messages, queue)).reverse(),
+    [messages, queue],
   );
 
   // Una opción elegida dentro de la respuesta (bloque ```ui) sale como un
