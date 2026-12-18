@@ -1,4 +1,3 @@
-import { stopPairingMaintenance } from '../network/pairings';
 import { closeAllTunnels } from '../network/ssh-tunnel';
 import { log } from './logger';
 import { sessions } from '../session/sessions';
@@ -28,7 +27,6 @@ export function registerShutdownHandlers() {
     freezeTurnTracking();
     stopAutomationScheduler();
     closeAllProviderSessions();
-    stopPairingMaintenance();
     closeAllTunnels();
     stopTelegramBot();
     closeDatabase();

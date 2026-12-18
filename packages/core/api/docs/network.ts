@@ -260,74 +260,8 @@ export const networkDocs: RouteDocs = {
   },
 
   // ── Pairing ───────────────────────────────────────────────────────────────
-  'GET /pairings': {
-    scope: 'local',
-    tags: ['Pairing'],
-    summary: 'Bridges paired with this one, and the default permissions',
-    response: z.object({
-      pairings: z.array(pairing),
-      defaults: z.object({
-        returnAlias: z.string().describe('`<user>@<LAN ip or hostname>` of this host.'),
-        sshPort: z.number().int(),
-        permission: z.enum(['read', 'write']),
-      }),
-    }),
-  },
-  'POST /remotes/:id/pair': {
-    scope: 'local',
-    tags: ['Pairing'],
-    summary: 'Pair with a remote bridge (this side starts it)',
-    description: 'Loopback/SSH connections only. Needs `Content-Type: application/json` and a body of at most 16 KB. Returns the pairing once both hosts committed it (or the existing one, when already paired).',
-    body: pairOptions,
-    response: pairing,
-  },
-  'POST /peer/pair/:step{prepare|configure|commit|cancel}': {
-    scope: 'local',
-    tags: ['Pairing'],
-    summary: 'Incoming pairing from another bridge, one step at a time',
-    description: 'Loopback/SSH connections only; JSON body of at most 16 KB. Every step carries `id` and `token`. `prepare` adds `source`, `targetHostId` and `permission` and returns `{ publicKey }`; `configure` adds `options`, `hostKeys` and `bunPort` and returns `{ ok, remoteId }`; `commit` and `cancel` return `{ ok }`.',
-    body: z.object({
-      id: z.string().describe('Pairing id (UUID).'),
-      token: z.string().describe('64 hex chars, shared secret of the pairing.'),
-      source: hostIdentity.optional().describe('prepare: the initiating bridge.'),
-      targetHostId: z.string().optional().describe('prepare: this bridge\'s hostId, as the initiator expects it.'),
-      permission: z.enum(['read', 'write']).optional().describe('prepare: coordination granted.'),
-      options: pairOptions.optional().describe('configure: the return route.'),
-      hostKeys: z.array(z.string()).optional().describe('configure: SSH host keys of the initiator (1 to 4).'),
-      bunPort: z.number().int().optional().describe('configure: the initiator\'s bridge port.'),
-    }),
-    response: z.object({
-      publicKey: z.string().optional().describe('prepare: key the initiator authorizes for the return route.'),
-      ok: z.boolean().optional(),
-      remoteId: z.string().optional().describe('configure: the return remote on this bridge.'),
-    }),
-  },
-  'POST /pairings/:id{[a-f0-9-]+}/unpair': {
-    scope: 'local',
-    tags: ['Pairing'],
-    summary: 'Unpair a bridge',
-    description: 'Loopback/SSH connections only. Revokes locally even when the peer is offline.',
-    response: z.object({
-      ok: z.literal(true),
-      remoteNotified: z.boolean().describe('Whether the other bridge was told.'),
-    }),
-  },
 
   // ── Peers ─────────────────────────────────────────────────────────────────
-  'POST /peer/projects': {
-    scope: 'local',
-    tags: ['Peers'],
-    summary: 'Receive projects replicated from a paired bridge (needs a write pairing)',
-    description: 'Loopback/SSH connections only, with the pairing\'s `x-codiby-pair-id` and `Authorization: Bearer <token>` headers. Returns this bridge\'s projects that the sender lacks or holds older.',
-    body: z.object({
-      protocolVersion: z.number().int(),
-      targetHostId: z.string().describe('This bridge\'s hostId.'),
-      source: z.looseObject({ hostId: z.string() }),
-      projects: z.array(projectWire).optional(),
-      versions: z.record(z.string(), z.number()).optional().describe('Project id → `updatedAt` the sender holds.'),
-    }),
-    response: z.object({ projects: z.array(projectWire) }),
-  },
   'POST /hub/peer/projects': {
     tags: ['Peers'],
     summary: 'Project replication from a host linked to the same hub',
@@ -337,25 +271,6 @@ export const networkDocs: RouteDocs = {
     tags: ['Peers'],
     summary: 'Run a codiby-code tool for a host linked to the same hub',
     description: 'Like `/peer/tools`, for a request that came through the hub.',
-  },
-  'POST /peer/tools': {
-    scope: 'local',
-    tags: ['Peers'],
-    summary: 'Run an MCP tool for a paired bridge (cross-host `ui_*` tools)',
-    description: 'Loopback/SSH connections only, with the pairing\'s `x-codiby-pair-id` and `Authorization: Bearer <token>` headers. Body of at most 500 KB. A write tool needs a write pairing.',
-    body: z.object({
-      protocolVersion: z.number().int(),
-      targetHostId: z.string().describe('This bridge\'s hostId.'),
-      source: z.object({ hostId: z.string(), sessionId: z.string() }),
-      requestId: z.string().optional().describe('Idempotency key for write tools.'),
-      tool: z.enum(['ui_list_sessions', 'ui_read_session_messages', 'ui_send_message', 'ui_spawn_session']),
-      args: z.record(z.string(), z.unknown()).describe('Tool arguments; `host_id` is not allowed.'),
-    }),
-    response: z.object({
-      hostId: z.string(),
-      requestId: z.string().optional(),
-      result: z.unknown().describe('The MCP `CallToolResult`.'),
-    }),
   },
 
   // ── Remote tunnels ────────────────────────────────────────────────────────

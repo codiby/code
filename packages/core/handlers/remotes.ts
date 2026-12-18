@@ -1,6 +1,5 @@
 /** Bun owns the remote registry and MCP tunnels. Electron owns separate UI tunnels. */
 
-import { pairings } from '../network/pairings';
 import { peers } from '../network/peers';
 import { disconnectTunnel, probeRemoteHealth } from '../network/ssh-tunnel';
 import { corsHeaders, PORT } from '../config/config';
@@ -49,21 +48,6 @@ export async function handleUpdateRemote(id: string, req: Request): Promise<Resp
   if (!remotes.has(id)) return notFound(`Remote ${id} not found`);
   let body: Partial<AddRemoteInput> = {};
   try { body = await req.json() as Partial<AddRemoteInput>; } catch {}
-  const cur = remotes.get(id)!;
-  if (cur.pairingId) {
-    // Pairing pins the connection and permissions on both hosts; the name and
-    // colour are only this window's labels, so they stay editable.
-    const same = (a: unknown, b: unknown) => String(a ?? '') === String(b ?? '');
-    const changed = (['alias', 'bunPort', 'serverAlias', 'coordination'] as const)
-      .filter(k => k in body && !same(body[k], cur[k]));
-    if (changed.length) return badRequest('Unpair these hosts before changing their connection or permissions');
-    try {
-      const r = updateRemote(id, { name: body.name, color: body.color });
-      return Response.json(remoteToJSON(r.id), { headers: corsHeaders });
-    } catch (e: any) {
-      return badRequest(e?.message || 'Failed to update remote');
-    }
-  }
   try {
     const r = updateRemote(id, body);
     await disconnectTunnel(id);
@@ -76,10 +60,6 @@ export async function handleUpdateRemote(id: string, req: Request): Promise<Resp
 
 export async function handleRemoveRemote(id: string): Promise<Response> {
   if (!remotes.has(id)) return notFound(`Remote ${id} not found`);
-  const pairingId = remotes.get(id)?.pairingId;
-  if (pairingId) await pairings.unpair(pairingId);
-  // An automatically created return record is already removed by unpairing.
-  if (!remotes.has(id)) return Response.json({ ok: true }, { headers: corsHeaders });
   const removed = removeRemote(id);
   await disconnectTunnel(id);
   if (!removed) return notFound(`Remote ${id} not found`);

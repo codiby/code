@@ -69,7 +69,6 @@ import { registerShutdownHandlers } from './lib/shutdown';
 import { startAgent, createAgentApi } from './agent';
 import { ensureMcpConfig } from './mcp/ensure-mcp-config';
 import * as pluginHost from './plugin-host/index';
-import { startPairingMaintenance } from './network/pairings';
 import { setMcpDeps } from './mcp/mcp';
 import { getSessionState, updateSessionState, addMessage, healOrphanedToolUses, updateUIState, getStateForClient, getLastActivityAt } from './session/state';
 import type { ChatMessage } from './session/state';
@@ -92,7 +91,6 @@ import { createLspRouter } from './api/routes/lsp';
 import { createMcpRouter } from './api/routes/mcp';
 import { createMemoryRouter } from './api/routes/memory';
 import { createMobileRouter } from './api/routes/mobile';
-import { createPairingRouter } from './api/routes/pairing';
 import { createPeersRouter } from './api/routes/peers';
 import { createPluginsRouter } from './api/routes/plugins';
 import { createProvidersRouter } from './api/routes/providers';
@@ -1407,7 +1405,6 @@ for (const router of [
   createSlackRouter(),
   createVoiceRouter(),
   createRemotesRouter(routeDeps),
-  createPairingRouter(),
   createPeersRouter(),
   createTunnelsRouter(),
   createPluginsRouter(),
@@ -1729,7 +1726,6 @@ setMcpDeps({
     return true;
   },
 });
-startPairingMaintenance(server.port!, broadcastRemoteList);
 // interruptSession: a targeted run (one aimed at an existing session such as
 // the agent's) is timed out or cancelled by stopping its turn, not the session.
 configureAutomationRunner({ port: server.port!, sendMessage: sendMessageToSession, broadcastSessionList, interruptSession });

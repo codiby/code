@@ -52,7 +52,6 @@ describe('generated OpenAPI document', () => {
     expect(access('PUT /agent/config')).toBe('owner');
     expect(access('GET /mobile/pair')).toBe('local-ui');
     expect(access('POST /remote-tunnels/:rid/acquire')).toBe('loopback');
-    expect(access('POST /peer/pair/:step{prepare|configure|commit|cancel}')).toBe('loopback');
   });
 
   test('every route has a hub scope', () => {

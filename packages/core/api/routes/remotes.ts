@@ -1,7 +1,7 @@
 /**
  * Remotes: the other bridges this one knows about (SSH hosts and WSL
  * distros). List, add, edit, remove and test them, and list or install WSL
- * distros as remotes. Pairing with a remote lives in pairing.ts.
+ * distros as remotes. Coordination between hosts goes through the hub (network/hub-remotes.ts).
  */
 
 import {
