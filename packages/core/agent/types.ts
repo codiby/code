@@ -7,6 +7,7 @@
  * below, so each area can live in its own folder without touching the others.
  */
 
+import type { ZodObject, ZodType } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Session } from '../types';
 
@@ -186,6 +187,17 @@ export interface AgentRoute {
   summary: string;
   /** More detail for the API docs, when the summary is not enough. */
   description?: string;
+  /**
+   * Zod schemas for the API docs and request validation (api/validate.ts):
+   * the query string, the JSON body and the JSON response.
+   */
+  query?: ZodObject<any>;
+  body?: ZodType;
+  response?: ZodType;
+  /** Status of the success response `response` describes (default 200). */
+  status?: number;
+  /** `enforce` answers 400 when a request doesn't match; default: log and go on. */
+  validate?: 'warn' | 'enforce';
   /**
    * Public routes skip the bridge's bearer-token check and MUST authenticate
    * the caller themselves (webhook secret, OAuth state…).

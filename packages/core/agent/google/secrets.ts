@@ -7,6 +7,7 @@
  * names and timestamps: a value written here never comes back over HTTP.
  */
 
+import { z } from 'zod';
 import { HttpError, json, readBody } from '../http';
 import type { AgentRoute } from '../types';
 import { deleteSecret, hasSecret, listSecrets, setSecretJson } from '../vault';
@@ -64,6 +65,10 @@ export const SECRET_ROUTES: AgentRoute[] = [
     method: 'GET',
     path: '/agent/secrets',
     summary: 'Sites with saved credentials in the agent\'s vault (names only)',
+    query: z.object({ prefix: z.string().optional().describe('Only secrets whose name starts with this, e.g. site:.') }),
+    response: z.object({
+      secrets: z.array(z.object({ name: z.string(), updatedAt: z.number(), domain: z.string().optional() })),
+    }),
     handler: (_req, _params, url) => {
       const prefix = url.searchParams.get('prefix') ?? '';
       if (!PREFIX_RE.test(prefix)) throw new HttpError(400, 'Invalid prefix');
@@ -79,6 +84,12 @@ export const SECRET_ROUTES: AgentRoute[] = [
     method: 'PUT',
     path: '/agent/secrets/site/:domain',
     summary: 'Save credentials for a site',
+    description: 'The password is stored in the vault and never returned.',
+    body: z.object({
+      username: z.string().describe('May be empty.'),
+      password: z.string(),
+    }),
+    response: z.object({ ok: z.literal(true), name: z.string(), domain: z.string(), updatedAt: z.number() }),
     handler: async (req, params) => {
       const domain = normalizeSiteDomain(params.domain ?? '');
       const creds = readCredentials(await readBody<Record<string, unknown>>(req));
@@ -91,6 +102,7 @@ export const SECRET_ROUTES: AgentRoute[] = [
     method: 'DELETE',
     path: '/agent/secrets/site/:domain',
     summary: 'Delete a site\'s credentials',
+    response: z.object({ ok: z.literal(true), domain: z.string() }),
     handler: (_req, params) => {
       const domain = normalizeSiteDomain(params.domain ?? '');
       const name = siteSecretName(domain);

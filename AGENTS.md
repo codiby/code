@@ -24,9 +24,12 @@ Every HTTP route and WebSocket upgrade of the bridge is a Hono route in
 middleware from `api/http.ts`, never checks inside `fetch`.
 
 The OpenAPI spec at `/docs/openapi.json` (Swagger UI at `/docs`) is generated
-from those routes. A new route needs a one-line entry in
-`packages/core/api/route-docs.ts` (agent routes take a `summary` instead);
-`api/route-docs.test.ts` fails until it has one.
+from those routes. A new route needs an entry in its domain file under
+`packages/core/api/docs/` (agent routes take `summary` and schemas on the
+`AgentRoute` instead); `api/route-docs.test.ts` fails until it has one. Give it
+zod `query`/`body`/`response` schemas: they generate the spec and
+`api/validate.ts` checks requests against them (mismatches are logged; set
+`validate: 'enforce'` to answer 400 instead).
 
 ## Rebuilding the macOS app (Rust)
 

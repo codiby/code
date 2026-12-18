@@ -13,6 +13,7 @@
  */
 
 import type { Hono } from 'hono';
+import { z, type ZodObject, type ZodType } from 'zod';
 import { ACCESS, ACCESS_ORDER, type AccessTier } from './http';
 
 export interface RouteDoc {
@@ -24,6 +25,19 @@ export interface RouteDoc {
   parameters?: Record<string, unknown>[];
   requestBody?: Record<string, unknown>;
   responses?: Record<string, unknown>;
+  /**
+   * Zod schemas: they generate the spec's query parameters, request body and
+   * 200 response, and api/validate.ts checks requests against `query` and
+   * `body`. They replace `parameters` (query only), `requestBody` and the 200
+   * entry of `responses`.
+   */
+  query?: ZodObject<any>;
+  body?: ZodType;
+  response?: ZodType;
+  /** Status of the success response `response` describes (default 200). */
+  status?: number;
+  /** `enforce`: answer 400 when a request doesn't match. Default: log it and go on. */
+  validate?: 'warn' | 'enforce';
   /** The route upgrades to a WebSocket. */
   websocket?: boolean;
   deprecated?: boolean;
@@ -46,6 +60,26 @@ export interface Endpoint {
   /** The strongest gate in front of the route. */
   access: AccessTier;
   doc?: RouteDoc;
+}
+
+/** Same symbol as api/validate.ts's (kept apart to avoid an import cycle). */
+const MIDDLEWARE = Symbol.for('codiby.api.middleware');
+
+/** A zod schema as JSON Schema 2020-12, which OpenAPI 3.1 uses as is. */
+export function jsonSchema(schema: ZodType, io: 'input' | 'output'): Record<string, unknown> {
+  const { $schema: _, ...rest } = z.toJSONSchema(schema, { io, unrepresentable: 'any' }) as Record<string, unknown>;
+  return rest;
+}
+
+/** Query parameters from a zod object, one per key. */
+function queryParams(query: ZodObject<any>): Record<string, unknown>[] {
+  return Object.entries(query.shape as Record<string, ZodType>).map(([name, field]) => ({
+    name,
+    in: 'query',
+    required: !field.safeParse(undefined).success,
+    schema: jsonSchema(field, 'input'),
+    ...(field.description ? { description: field.description } : {}),
+  }));
 }
 
 const HTTP_METHODS = new Set(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
@@ -92,7 +126,7 @@ export function listEndpoints(app: Hono<any>, docs: RouteDocs = {}): Endpoint[] 
   const endpoints: Endpoint[] = [];
   routes.forEach((route, index) => {
     const handler = route.handler as any;
-    if (handler[ACCESS]) return; // a gate, not a handler
+    if (handler[ACCESS] || handler[MIDDLEWARE]) return; // a gate or a validator, not a handler
     const method = route.method;
     const key = routeKey(method, route.path);
     const doc: RouteDoc | undefined = handler[DOC] ?? docs[key];
@@ -173,7 +207,9 @@ export function generateOpenApi(app: Hono<any>, options: GenerateOptions): Gener
     const tags = doc?.tags ?? [ep.path.split('/')[1]?.replace(/^:.*/, '') || 'root'];
     tags.forEach((t) => tagNames.add(t));
 
-    const docParams = doc?.parameters ?? [];
+    const docParams = doc?.query
+      ? [...(doc.parameters ?? []).filter((p) => p.in !== 'query'), ...queryParams(doc.query)]
+      : doc?.parameters ?? [];
     const parameters = [
       ...params
         .filter((name) => !docParams.some((p) => p.name === name && p.in === 'path'))
@@ -189,16 +225,24 @@ export function generateOpenApi(app: Hono<any>, options: GenerateOptions): Gener
       summary: doc?.summary ?? `${ep.method} ${ep.path}`,
       description,
       ...(parameters.length ? { parameters } : {}),
-      ...(doc?.requestBody ? { requestBody: doc.requestBody } : {}),
-      responses: doc?.responses ?? (doc?.websocket
-        ? { 101: { description: 'Switching Protocols (WebSocket)' } }
-        : { 200: { description: 'OK' } }),
+      ...(doc?.body
+        ? { requestBody: { required: !doc.body.safeParse(undefined).success, content: { 'application/json': { schema: jsonSchema(doc.body, 'input') } } } }
+        : doc?.requestBody ? { requestBody: doc.requestBody } : {}),
+      responses: {
+        ...(doc?.responses ?? (doc?.websocket
+          ? { 101: { description: 'Switching Protocols (WebSocket)' } }
+          : { 200: { description: 'OK' } })),
+        ...(doc?.response
+          ? { [doc.status ?? 200]: { description: 'OK', content: { 'application/json': { schema: jsonSchema(doc.response, 'output') } } } }
+          : {}),
+      },
       security: SECURITY[ep.access],
       'x-codiby-access': ep.access,
       'x-codiby-route': routeKey(ep.method, ep.path),
       ...(doc?.websocket ? { 'x-websocket': true } : {}),
       ...(doc?.deprecated ? { deprecated: true } : {}),
       ...(doc ? {} : { 'x-undocumented': true }),
+      ...(doc?.query || doc?.body ? { 'x-codiby-validation': doc.validate ?? 'warn' } : {}),
     };
 
     const methods = ep.method === 'ALL' ? ['get', 'post', 'put', 'patch', 'delete'] : [ep.method.toLowerCase()];

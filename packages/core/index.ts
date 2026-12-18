@@ -208,6 +208,8 @@ import { readClaudeHooks, writeClaudeHooks, type ClaudeHooks } from './config/cl
 import { createDocsApp } from './api/swagger';
 import { Hono, type Context } from 'hono';
 import { gate, peerAddress, upgradeWebSocket, type BridgeEnv } from './api/http';
+import { routeDocs } from './api/route-docs';
+import { withSchemas } from './api/validate';
 import { transcribeAudioBuffer, listAuraVoices, deepgramSettingsView, applyDeepgramSettings } from './integrations/deepgram';
 import { openVoice, voiceMessage, closeVoice, speakTurnResult, setVoiceDeps, voiceStateOf, voiceSettingsView, applyVoiceSettings } from './integrations/voice';
 import { openDictation, dictationMessage, closeDictation, parseSampleRate } from './integrations/dictation';
@@ -1557,7 +1559,8 @@ const TLS = resolveTls();
 // state (`server`, `sessions`, broadcasters, …); `server` is assigned below
 // and only dereferenced at request time.
 // ===========================================================================
-const app = new Hono<BridgeEnv>();
+// `withSchemas` puts each route's zod validator (from its doc) before its handler.
+const app = withSchemas(new Hono<BridgeEnv>(), routeDocs);
 
 // ── 1. Request context + CORS preflight ──────────────────────────────────────
 app.use('*', async (c, next) => {

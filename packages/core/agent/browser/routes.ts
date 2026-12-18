@@ -3,6 +3,7 @@
  * All routes require the bridge's normal auth.
  */
 
+import { z } from 'zod';
 import { corsHeaders } from '../../config/config';
 import { headlessBrowser } from '../../browser';
 import { isValidPreviewName } from '../../provider/browser-cdp';
@@ -17,12 +18,31 @@ export const browserRoutes: AgentRoute[] = [
     method: 'GET',
     path: '/agent/browser/status',
     summary: 'Status of the agent\'s browser',
+    response: z.object({
+      running: z.boolean(),
+      starting: z.boolean(),
+      executable: z.string().nullable().describe('Chromium binary in use, or the one the next launch would use.'),
+      executableKind: z.string().nullable(),
+      available: z.boolean().describe('False when no Chromium was found on this host.'),
+      error: z.string().nullable(),
+      pid: z.number().nullable(),
+      sandbox: z.boolean().nullable(),
+      startedAt: z.number().nullable(),
+      lastUsedAt: z.number().nullable(),
+      idleShutdownAt: z.number().nullable(),
+      tabs: z.array(z.record(z.string(), z.unknown())),
+    }),
     handler: async () => json(await headlessBrowser().status()),
   },
   {
     method: 'GET',
     path: '/agent/browser/screenshot',
     summary: 'Screenshot of the agent\'s browser',
+    description: 'Answers a JPEG image of the tab.',
+    query: z.object({
+      sessionId: z.string().optional().describe('Session whose tab to capture (default: the agent session).'),
+      name: z.string().optional().describe("Tab name; default: the session's most recently used live tab."),
+    }),
     handler: async (_req, _params, url) => {
       const sessionId = url.searchParams.get('sessionId') || AGENT_SESSION_ID;
       if (!SESSION_ID_RE.test(sessionId)) return errorJson('Invalid sessionId');
@@ -51,6 +71,7 @@ export const browserRoutes: AgentRoute[] = [
     method: 'POST',
     path: '/agent/browser/stop',
     summary: 'Close the agent\'s browser',
+    response: z.object({ ok: z.literal(true), stopped: z.boolean().describe('False when it was not running.') }),
     handler: async () => {
       const stopped = await headlessBrowser().stop('stopped from the app');
       return json({ ok: true, stopped });

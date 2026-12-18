@@ -4,7 +4,7 @@
  *   GET /agent/reminders · DELETE /agent/reminders/:id
  */
 
-import { ZodError } from 'zod';
+import { ZodError, z } from 'zod';
 import { isAgentEnabled, loadAgentConfig } from '../config';
 import { HttpError, errorJson, json, readBody } from '../http';
 import { registerRoutes } from '../registry';
@@ -38,6 +38,24 @@ function heartbeatSnapshot() {
   };
 }
 
+const heartbeatSnapshotSchema = z.object({
+  config: z.object({
+    enabled: z.boolean(),
+    interval: z.string().describe('5-field cron in the persona time zone.'),
+    checklist: z.string(),
+    maxMessagesPerDay: z.number(),
+    morningBrief: z.object({ enabled: z.boolean(), time: z.string().describe('Local HH:MM.'), prompt: z.string() }),
+  }),
+  agentEnabled: z.boolean(),
+  timezone: z.string(),
+  quietHours: z.object({ enabled: z.boolean(), start: z.string(), end: z.string() }),
+  today: z.object({ day: z.string(), sent: z.number(), max: z.number() }).describe('Messages the heartbeat sent today against its daily cap.'),
+  queuedNotifications: z.number(),
+  heartbeat: z.record(z.string(), z.unknown()).nullable().describe('Managed automation status; null until created.'),
+  morningBrief: z.record(z.string(), z.unknown()).nullable(),
+  defaults: z.object({ interval: z.string(), checklist: z.string(), briefPrompt: z.string() }),
+});
+
 function firstIssue(err: ZodError): string {
   const issue = err.issues[0];
   if (!issue) return 'Invalid input';
@@ -49,6 +67,7 @@ registerRoutes([
     method: 'GET',
     path: '/agent/heartbeat',
     summary: 'Heartbeat settings (proactive check-ins)',
+    response: heartbeatSnapshotSchema,
     handler: () => {
       // Cheap no-op when nothing drifted; repairs rows after a config edit made elsewhere.
       if (isAgentEnabled()) syncManagedAutomations();
@@ -59,6 +78,9 @@ registerRoutes([
     method: 'PUT',
     path: '/agent/heartbeat',
     summary: 'Update heartbeat settings',
+    description: 'Partial update. Unknown keys are refused. Returns the same snapshot as GET.',
+    body: heartbeatPatchSchema,
+    response: heartbeatSnapshotSchema,
     handler: async (req) => {
       const parsed = heartbeatPatchSchema.safeParse(await readBody(req));
       if (!parsed.success) throw new HttpError(400, firstIssue(parsed.error));
@@ -71,6 +93,12 @@ registerRoutes([
     method: 'POST',
     path: '/agent/heartbeat/run',
     summary: 'Run a heartbeat now',
+    body: z.object({ kind: z.enum(['heartbeat', 'morning_brief']).optional().describe('Default heartbeat.') }),
+    response: z.object({
+      ok: z.boolean(),
+      skipped: z.boolean(),
+      run: z.record(z.string(), z.unknown()).describe('The automation run record.'),
+    }),
     handler: async (req) => {
       const body = await readBody<{ kind?: unknown }>(req);
       const kind = body.kind ?? 'heartbeat';
@@ -84,6 +112,11 @@ registerRoutes([
     method: 'GET',
     path: '/agent/reminders',
     summary: 'Scheduled reminders',
+    query: z.object({
+      all: z.string().optional().describe("'1' or 'true' also lists finished and cancelled reminders."),
+      limit: z.coerce.number().int().optional().describe('1–200 (default 100).'),
+    }),
+    response: z.object({ reminders: z.array(z.record(z.string(), z.unknown())) }),
     handler: (_req, _params, url) => {
       const all = url.searchParams.get('all');
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
@@ -94,6 +127,7 @@ registerRoutes([
     method: 'DELETE',
     path: '/agent/reminders/:id',
     summary: 'Cancel a reminder',
+    response: z.object({ ok: z.literal(true) }),
     handler: (_req, params) => {
       const id = params.id ?? '';
       if (!/^aut_[\w-]{1,80}$/.test(id)) throw new HttpError(400, 'Invalid reminder id');

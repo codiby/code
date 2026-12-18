@@ -4,6 +4,7 @@
  * and which authenticates itself with the one-time `state`.
  */
 
+import { z } from 'zod';
 import { logError } from '../../lib/logger';
 import { HttpError, json, readBody } from '../http';
 import { hasAgentDeps, agentDeps } from '../runtime';
@@ -132,17 +133,40 @@ function asHttpError(err: unknown): never {
 // Routes
 // ---------------------------------------------------------------------------
 
+const googleStatusSchema = z.object({
+  configured: z.boolean().describe('OAuth client stored and public base URL set: ready to connect.'),
+  clientConfigured: z.boolean(),
+  clientIdHint: z.string().nullable().describe('Recognisable fragment of the client id, never the secret.'),
+  connected: z.boolean(),
+  email: z.string().nullable(),
+  scopes: z.array(z.string()),
+  services: z.object({ gmail: z.enum(GMAIL_LEVELS), calendar: z.enum(CALENDAR_LEVELS) }),
+  publicBaseUrl: z.string().nullable(),
+  redirectUri: z.string().nullable(),
+  missingScopes: z.array(z.string()).describe('Scopes the current levels need that Google has not granted yet.'),
+  needsReconnect: z.boolean(),
+  lastError: z.object({ message: z.string(), at: z.number() }).nullable(),
+});
+
 export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/google/status',
     summary: 'Google connection status',
+    response: googleStatusSchema,
     handler: () => json(googleStatus()),
   },
   {
     method: 'PUT',
     path: '/agent/google/client',
     summary: 'Set the Google OAuth client',
+    description: 'Send clientId + clientSecret, or credentialsJson: the client_secret_….json file of a "Web application" OAuth client, as text.',
+    body: z.object({
+      clientId: z.string().nullable().optional(),
+      clientSecret: z.string().nullable().optional(),
+      credentialsJson: z.string().nullable().optional().describe('The JSON file Google Cloud offers for download, pasted as text. Wins over clientId/clientSecret.'),
+    }),
+    response: googleStatusSchema,
     handler: async (req) => {
       const { clientId, clientSecret } = readClient(await readBody<Record<string, unknown>>(req));
       const previous = getOAuthClient();
@@ -157,6 +181,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     method: 'DELETE',
     path: '/agent/google/client',
     summary: 'Remove the Google OAuth client',
+    response: googleStatusSchema,
     handler: async () => {
       if (loadTokens()) await disconnectGoogle();
       deleteOAuthClient();
@@ -167,6 +192,12 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     method: 'PUT',
     path: '/agent/google/settings',
     summary: 'Google settings (which services the agent may use)',
+    body: z.object({
+      gmail: z.enum(GMAIL_LEVELS).optional(),
+      calendar: z.enum(CALENDAR_LEVELS).optional(),
+      publicBaseUrl: z.string().nullable().optional().describe('https URL this bridge is reachable at, for the OAuth redirect.'),
+    }),
+    response: googleStatusSchema,
     handler: async (req) => {
       const body = await readBody<Record<string, unknown>>(req);
       const gmail = level<GmailLevel>(body, 'gmail', GMAIL_LEVELS);
@@ -189,6 +220,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     method: 'GET',
     path: '/agent/google/detect-base-url',
     summary: 'Detect the public URL for the OAuth redirect',
+    response: z.object({ url: z.string().nullable(), detail: z.string() }),
     handler: async () => {
       if (!hasAgentDeps()) return json({ url: null, detail: 'The bridge is still starting — try again in a moment.' });
       return json(await suggestPublicBaseUrl(agentDeps().port));
@@ -198,6 +230,12 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     method: 'GET',
     path: '/agent/google/auth/start',
     summary: 'Start the Google OAuth flow',
+    response: z.object({
+      url: z.string().describe("Google's consent page; open it in a browser."),
+      expiresAt: z.number(),
+      redirectUri: z.string(),
+      scopes: z.array(z.string()),
+    }),
     // A GET, but it opens a sign-in whose tokens the agent then acts with: a
     // localhost caller (the agent's own Bash or browser) must not be able to
     // connect an account — its own, say — in place of the owner's.
@@ -215,6 +253,12 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     method: 'GET',
     path: '/agent/google/callback',
     summary: 'Google OAuth callback (authenticated by the OAuth state)',
+    description: "Google's redirect lands here; answers an HTML page.",
+    query: z.object({
+      code: z.string().optional(),
+      state: z.string().optional().describe('One-time state from /agent/google/auth/start.'),
+      error: z.string().optional(),
+    }),
     public: true,
     handler: (_req, _params, url) => handleCallback(url),
   },
@@ -222,6 +266,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     method: 'POST',
     path: '/agent/google/disconnect',
     summary: 'Disconnect Google',
+    response: z.object({ ok: z.literal(true), revoked: z.boolean() }),
     handler: async () => {
       const { revoked } = await disconnectGoogle();
       return json({ ok: true, revoked });

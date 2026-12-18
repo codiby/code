@@ -12,6 +12,7 @@
  * a webhook token is only returned by an explicit reveal / rotate call.
  */
 
+import { z } from 'zod';
 import { getLanIp, PORT, resolveTls } from '../../config/config';
 import { logError } from '../../lib/logger';
 import { loadAgentConfig, patchAgentConfig } from '../config';
@@ -314,12 +315,56 @@ async function afterChange(id: string) {
   return cfg ? channelView(cfg) : null;
 }
 
+const channelViewSchema = z.object({
+  id: z.string(),
+  type: z.enum(['telegram', 'whatsapp', 'http_webhook', 'ios_shortcut']),
+  name: z.string(),
+  enabled: z.boolean(),
+  notifyOnOthers: z.boolean(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  running: z.boolean(),
+  status: z.object({ connected: z.boolean(), detail: z.string().optional(), lastError: z.string().nullable().optional() }),
+  ownerPaired: z.boolean(),
+  telegram: z.record(z.string(), z.unknown()).optional().describe('Telegram channels: hasToken, botUsername, pairedChats, pendingPairings.'),
+  whatsapp: z.record(z.string(), z.unknown()).optional().describe('WhatsApp channels: wacli settings, inboundUrl, ownerJids, hasToken.'),
+  webhook: z.record(z.string(), z.unknown()).optional().describe('Webhook and iOS Shortcut channels: reply, callbackUrl, replyTimeoutSec, inboundPath, hasToken, hasSigningSecret.'),
+});
+
+/** Settings a caller may send when adding or updating a channel (see channelPatch). */
+const channelPatchSchema = z.object({
+  name: z.string().max(80).optional(),
+  enabled: z.boolean().optional(),
+  notifyOnOthers: z.boolean().optional().describe('Tell the owner about messages from other people.'),
+  botToken: z.string().optional().describe('Telegram: the bot token from @BotFather (write-only).'),
+  binary: z.string().optional().describe('WhatsApp: wacli binary, an absolute path or a command name.'),
+  account: z.string().optional().describe('WhatsApp: wacli account name.'),
+  inboundBaseUrl: z.string().optional().describe('WhatsApp: http(s) base URL wacli posts inbound messages to.'),
+  storeDirect: z.boolean().optional(),
+  storeGroups: z.boolean().optional(),
+  downloadMedia: z.boolean().optional(),
+  markRead: z.enum(['owner', 'all', 'off']).optional(),
+  wacliConfigPath: z.string().optional().describe('WhatsApp: absolute path of the wacli config.'),
+  lidMap: z.union([z.string(), z.record(z.string(), z.unknown())]).optional().describe('WhatsApp: "lid=phone" lines, or an object.'),
+  reply: z.enum(['native', 'callback', 'none']).optional().describe('Webhook: answer in the HTTP response, POST to callbackUrl, or not at all.'),
+  callbackUrl: z.string().optional(),
+  replyTimeoutSec: z.number().optional().describe('Webhook: how long a native reply waits.'),
+});
+
 export function registerChannelRoutes(): void {
   registerRoutes([
     {
       method: 'GET',
       path: '/agent/channels',
       summary: 'Channels the agent talks through (Telegram, WhatsApp, webhook…)',
+      response: z.object({
+        agentEnabled: z.boolean(),
+        running: z.boolean(),
+        preferredChannel: z.string().nullable(),
+        alerts: z.object({ sessionFinished: z.boolean() }),
+        baseUrls: z.array(z.string()).describe('Suggested base URLs for inbound webhooks.'),
+        channels: z.array(channelViewSchema),
+      }),
       handler: () => {
         const cfg = loadAgentConfig();
         return json({
@@ -335,7 +380,11 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels',
+      status: 201,
       summary: 'Add a channel',
+      description: 'Answers 201 with the new channel. Telegram channels need botToken. Keys that do not apply to the type are ignored.',
+      body: channelPatchSchema.extend({ type: z.enum(['telegram', 'whatsapp', 'http_webhook', 'ios_shortcut']) }),
+      response: channelViewSchema,
       // Can add a webhook whose token is then the owner, or a bot that takes orders.
       sensitive: true,
       handler: async (req) => {
@@ -353,6 +402,8 @@ export function registerChannelRoutes(): void {
       method: 'PUT',
       path: '/agent/channels/alerts',
       summary: 'Which channels receive alerts',
+      body: z.object({ sessionFinished: z.boolean().optional().describe('"<session> finished" messages for coding sessions.') }),
+      response: z.object({ alerts: z.object({ sessionFinished: z.boolean() }) }),
       handler: async (req) => {
         const body = await readBody(req);
         return json({ alerts: setChannelAlerts({ ...(optBool(body, 'sessionFinished') !== undefined ? { sessionFinished: body.sessionFinished as boolean } : {}) }) });
@@ -362,6 +413,8 @@ export function registerChannelRoutes(): void {
       method: 'PATCH',
       path: '/agent/channels/:id',
       summary: 'Update a channel',
+      body: channelPatchSchema,
+      response: channelViewSchema.nullable(),
       // Swaps bot tokens and callback URLs (where replies, approvals included, are sent).
       sensitive: true,
       handler: async (req, params) => {
@@ -379,6 +432,7 @@ export function registerChannelRoutes(): void {
       method: 'DELETE',
       path: '/agent/channels/:id',
       summary: 'Remove a channel',
+      response: z.object({ ok: z.literal(true) }),
       sensitive: true,
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
@@ -393,6 +447,7 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/restart',
       summary: 'Restart a channel',
+      response: channelViewSchema.nullable(),
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
         return json(await afterChange(cfg.id));
@@ -402,6 +457,8 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/test',
       summary: 'Send a test message through a channel',
+      body: z.object({ text: z.string().max(2000).optional().describe('Default: a short greeting.') }),
+      response: z.object({ ok: z.boolean(), error: z.string().optional() }),
       handler: async (req, params) => {
         const cfg = requireChannel(params.id!);
         const body = await readBody(req);
@@ -416,6 +473,8 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/pairings/:chatId',
       summary: 'Pair a chat as the channel\'s owner',
+      body: z.object({ approve: z.boolean().describe('False rejects the pairing request.') }),
+      response: z.object({ ok: z.literal(true), channel: channelViewSchema.optional() }),
       // Approving a pairing makes a chat the owner.
       sensitive: true,
       handler: async (req, params) => {
@@ -444,6 +503,8 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/unpair',
       summary: 'Unpair the channel\'s owner',
+      body: z.object({ chatId: z.string().max(30) }),
+      response: z.object({ ok: z.boolean() }),
       sensitive: true,
       handler: async (req, params) => {
         const cfg = requireChannel(params.id!);
@@ -458,6 +519,14 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/secret',
       summary: 'Reveal or rotate the channel\'s secret',
+      body: z.object({
+        action: z.enum(['reveal', 'rotate']),
+        kind: z.enum(['token', 'signing']).optional().describe('Default token. signing is the callback signing secret (webhooks only).'),
+      }),
+      response: z.object({
+        secret: z.string(),
+        webhook: z.object({ ok: z.boolean(), error: z.string().optional() }).optional().describe('WhatsApp rotate: re-registering the wacli hook.'),
+      }),
       // Reveals or rotates the token that makes a webhook caller the owner.
       sensitive: true,
       handler: async (req, params) => {
@@ -494,6 +563,7 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/webhook/register',
       summary: 'Register the channel\'s webhook with the provider',
+      response: z.object({ ok: z.literal(true), action: z.enum(['unchanged', 'added', 'updated']), url: z.string() }),
       // Writes the inbound token into wacli's config.
       sensitive: true,
       handler: async (_req, params) => {
@@ -513,6 +583,12 @@ export function registerChannelRoutes(): void {
       method: 'GET',
       path: '/agent/channels/:id/whatsapp/status',
       summary: 'WhatsApp link status (QR code while pairing)',
+      response: z.object({
+        state: z.string().nullable(),
+        user: z.string().nullable(),
+        connected: z.boolean(),
+        error: z.string().nullable(),
+      }),
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
         if (cfg.type !== 'whatsapp') throw new HttpError(400, 'Not a WhatsApp channel');
@@ -522,7 +598,34 @@ export function registerChannelRoutes(): void {
         return json({ ...st, connected: st.state === 'open', error: adapter.status().lastError ?? null });
       },
     },
-    { method: 'POST', path: '/agent/channels/:id/inbound', summary: 'Inbound webhook: a message for the agent (authenticated by the channel secret)', public: true, handler: handleInbound },
-    { method: 'GET', path: '/agent/channels/:id/replies/:requestId', summary: 'Fetch a reply that was not ready when the webhook answered', public: true, handler: handleLateReply },
+    {
+      method: 'POST',
+      path: '/agent/channels/:id/inbound',
+      summary: 'Inbound webhook: a message for the agent (authenticated by the channel secret)',
+      description: 'Webhook and iOS Shortcut channels take { text?, images?: [{ media_type, data }], sender?, id? } with the token in X-Codiby-Token or Authorization: Bearer; WhatsApp channels take the wacli webhook payload. With reply native the answer may wait for the agent, or come back 202 with a pollUrl.',
+      public: true,
+      query: z.object({ format: z.string().optional().describe('text answers plain text instead of JSON (webhook channels).') }),
+      body: z.unknown().describe('Webhook JSON or a wacli payload; the channel validates it.'),
+      response: z.object({
+        ok: z.boolean(),
+        accepted: z.boolean().optional(),
+        test: z.boolean().optional(),
+        duplicate: z.boolean().optional(),
+        queued: z.boolean().optional(),
+        requestId: z.string().optional(),
+        pollUrl: z.string().optional(),
+        reply: z.string().optional(),
+      }),
+      handler: handleInbound,
+    },
+    {
+      method: 'GET',
+      path: '/agent/channels/:id/replies/:requestId',
+      summary: 'Fetch a reply that was not ready when the webhook answered',
+      description: 'Answers 202 with ready: false while the agent is still working.',
+      public: true,
+      response: z.object({ ok: z.literal(true), ready: z.boolean(), reply: z.string().nullable() }),
+      handler: handleLateReply,
+    },
   ]);
 }

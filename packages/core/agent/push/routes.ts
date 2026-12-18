@@ -4,6 +4,7 @@
  * through the policy area's `POST /agent/approvals/:requestId`, not here.
  */
 
+import { z } from 'zod';
 import { HttpError, errorJson, json, readBody } from '../http';
 import { registerRoutes } from '../registry';
 import { deleteDevice, getDevice, listDevices, listEnabledDevices, registerDevice, toDeviceView, updateDevice, type DevicePlatform } from './devices';
@@ -63,17 +64,47 @@ function statusBody() {
   };
 }
 
+const pushStatusSchema = z.object({
+  configured: z.boolean().describe('A Firebase service account is stored.'),
+  projectId: z.string().nullable(),
+  clientEmail: z.string().nullable(),
+  devices: z.number().describe('Enabled phones: the ones a push would reach.'),
+  totalDevices: z.number(),
+  lastError: z.string().nullable(),
+  lastErrorAt: z.number().nullable(),
+  lastSuccessAt: z.number().nullable(),
+  settings: z.object({ approvalsForAllSessions: z.boolean(), notifications: z.boolean() }),
+});
+
+const deviceViewSchema = z.object({
+  id: z.string(),
+  platform: z.enum(['android', 'ios']),
+  name: z.string().nullable(),
+  appVersion: z.string().nullable(),
+  createdAt: z.number(),
+  lastSeenAt: z.number(),
+  disabledAt: z.number().nullable(),
+  lastError: z.string().nullable(),
+  tokenHint: z.string().describe('Last characters of the FCM token.'),
+});
+
 registerRoutes([
   {
     method: 'GET',
     path: '/agent/push/status',
     summary: 'Push notification status',
+    response: pushStatusSchema,
     handler: () => json(statusBody()),
   },
   {
     method: 'PUT',
     path: '/agent/push/settings',
     summary: 'Push notification settings',
+    body: z.object({
+      approvalsForAllSessions: z.boolean().optional(),
+      notifications: z.boolean().optional(),
+    }),
+    response: pushStatusSchema,
     handler: async (req) => {
       const body = await readBody<Body>(req);
       const patch: { approvalsForAllSessions?: boolean; notifications?: boolean } = {};
@@ -90,6 +121,15 @@ registerRoutes([
     method: 'PUT',
     path: '/agent/push/firebase',
     summary: 'Set the Firebase credentials',
+    body: z.object({
+      serviceAccount: z.union([z.string(), z.record(z.string(), z.unknown())]).describe('The service account JSON key file, as an object or as text.'),
+    }),
+    response: z.object({
+      ok: z.literal(true),
+      projectId: z.string(),
+      clientEmail: z.string(),
+      privateKeyId: z.string().nullable(),
+    }),
     handler: async (req) => {
       const body = await readBody<Body>(req);
       if (body.serviceAccount === undefined || body.serviceAccount === null) {
@@ -113,6 +153,7 @@ registerRoutes([
     method: 'DELETE',
     path: '/agent/push/firebase',
     summary: 'Remove the Firebase credentials',
+    response: z.object({ ok: z.literal(true), removed: z.boolean() }),
     handler: () => {
       const removed = deleteServiceAccount();
       resetPushClient();
@@ -124,12 +165,23 @@ registerRoutes([
     method: 'GET',
     path: '/agent/push/devices',
     summary: 'Devices registered for push',
+    response: z.object({ devices: z.array(deviceViewSchema) }),
     handler: () => json({ devices: listDevices().map(toDeviceView) }),
   },
   {
     method: 'POST',
     path: '/agent/push/devices',
+    status: 201,
     summary: 'Register a device for push',
+    description: 'Answers 201 for a new device, 200 when the token (or replacesToken) was already registered.',
+    body: z.object({
+      platform: z.enum(['android', 'ios']),
+      token: z.string().describe('FCM registration token.'),
+      name: z.string().nullable().optional(),
+      appVersion: z.string().nullable().optional(),
+      replacesToken: z.string().nullable().optional().describe("The device's previous FCM token, when it rotated."),
+    }),
+    response: z.object({ ok: z.literal(true), created: z.boolean(), device: deviceViewSchema, configured: z.boolean() }),
     handler: async (req) => {
       const body = await readBody<Body>(req);
       const platform = parsePlatform(body.platform);
@@ -151,6 +203,11 @@ registerRoutes([
     method: 'PATCH',
     path: '/agent/push/devices/:id',
     summary: 'Update a device',
+    body: z.object({
+      name: z.string().nullable().optional(),
+      disabled: z.boolean().optional(),
+    }),
+    response: z.object({ ok: z.literal(true), device: deviceViewSchema }),
     handler: async (req, params) => {
       const body = await readBody<Body>(req);
       const patch: { name?: string | null; disabled?: boolean } = {};
@@ -170,6 +227,7 @@ registerRoutes([
     method: 'DELETE',
     path: '/agent/push/devices/:id',
     summary: 'Unregister a device',
+    response: z.object({ ok: z.literal(true) }),
     handler: (_req, params) => {
       if (!deleteDevice(params.id!)) return errorJson('Device not found', 404);
       return json({ ok: true });
@@ -179,6 +237,19 @@ registerRoutes([
     method: 'POST',
     path: '/agent/push/test',
     summary: 'Send a test push notification',
+    body: z.object({
+      deviceId: z.string().nullable().optional().describe('Default: every enabled device.'),
+    }),
+    response: z.object({
+      ok: z.boolean(),
+      results: z.array(z.object({
+        deviceId: z.string(),
+        name: z.string().nullable(),
+        ok: z.boolean(),
+        error: z.string().optional(),
+        disabled: z.boolean().optional().describe('The device was switched off because FCM rejected its token.'),
+      })),
+    }),
     handler: async (req) => {
       const body = await readBody<Body>(req);
       if (!loadServiceAccount()) return errorJson('Firebase is not configured — upload the service account key first', 409);

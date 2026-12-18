@@ -9,8 +9,10 @@
 
 import { and, desc, eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
+import { z } from 'zod';
 import { gate, type BridgeEnv } from '../api/http';
 import { withDoc } from '../api/openapi';
+import { validateRequest } from '../api/validate';
 import { database } from '../database';
 import { agentMessages } from '../database/schema';
 import { logError } from '../lib/logger';
@@ -93,10 +95,13 @@ export function createAgentApi(): Hono<BridgeEnv> {
         // upstream responses) for the log and the owner's own UI.
         return errorJson(c.get('authenticated') && err instanceof Error ? err.message : 'Internal error', 500);
       }
-    }, { summary: route.summary, description: route.description, tags: ['Agent'] });
-    const guard = routeGate(route);
-    if (guard) api.on(route.method, route.path, guard, handler);
-    else api.on(route.method, route.path, handler);
+    }, {
+      summary: route.summary, description: route.description, tags: ['Agent'],
+      query: route.query, body: route.body, response: route.response, status: route.status, validate: route.validate,
+    });
+    const chain = [routeGate(route), validateRequest(`${route.method} ${route.path}`, route), handler]
+      .filter((h): h is NonNullable<typeof h> => !!h);
+    api.on(route.method, route.path, ...(chain as [typeof handler]));
   }
   const fallback = (c: Context<BridgeEnv>) => {
     const match = matchRoute(c.req.method, c.req.path);
@@ -137,11 +142,81 @@ function channelSummaries() {
   }));
 }
 
+const personaSchema = z.object({
+  name: z.string(),
+  emoji: z.string(),
+  language: z.string().describe("BCP-47 tag the agent replies in, or '' to mirror the owner."),
+  timezone: z.string().describe('IANA time zone for dates, reminders and quiet hours.'),
+  style: z.string().describe('Free-form tone guidance appended to the persona prompt.'),
+});
+const ownerSchema = z.object({
+  name: z.string(),
+  telegramChatIds: z.array(z.string()).describe('Telegram chat ids allowed to give orders.'),
+  whatsappJids: z.array(z.string()).describe('WhatsApp numbers or JIDs allowed to give orders.'),
+  emails: z.array(z.string()),
+});
+const quietHoursSchema = z.object({
+  enabled: z.boolean(),
+  start: z.string().describe('Local HH:MM.'),
+  end: z.string().describe('Local HH:MM.'),
+});
+const agentConfigSchema = z.object({
+  enabled: z.boolean().describe('Run the agent and its channels on this host.'),
+  persona: personaSchema,
+  owner: ownerSchema,
+  workspaceDir: z.string().describe("The agent session's working directory."),
+  quietHours: quietHoursSchema,
+  preferredChannel: z.string().nullable().describe('Channel id for proactive messages; null = the one the owner used last.'),
+  provider: z.string(),
+  model: z.string().nullable(),
+});
+const agentMessageSchema = z.object({
+  id: z.string(),
+  direction: z.enum(['in', 'out']),
+  channelId: z.string(),
+  channelType: z.string(),
+  peer: z.string().describe('Channel-native address (chat id, JID…).'),
+  peerName: z.string().nullable(),
+  trusted: z.boolean(),
+  kind: z.string().describe('text, file, approval or voice.'),
+  text: z.string(),
+  media: z.string().describe('JSON array of { kind, mime, path?, name? }.'),
+  externalId: z.string().nullable(),
+  status: z.string().describe('in: received, delivered, consumed · out: queued, sent, failed, unconfirmed.'),
+  attempts: z.number(),
+  error: z.string().nullable(),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  handledAt: z.number().nullable(),
+});
+
 registerRoutes([
   {
     method: 'GET',
     path: '/agent/status',
     summary: 'Agent status: enabled, session, channels',
+    response: z.object({
+      enabled: z.boolean(),
+      host: z.string(),
+      persona: personaSchema,
+      session: z.object({
+        id: z.string(),
+        name: z.string(),
+        runtimeStatus: z.enum(['starting', 'running', 'stopped']),
+        permissionMode: z.string(),
+        isStreaming: z.boolean(),
+        pendingApproval: z.object({ requestId: z.string(), toolName: z.string() }).nullable(),
+        messageCount: z.number(),
+      }).nullable(),
+      channels: z.array(z.object({
+        id: z.string(),
+        type: z.string(),
+        name: z.string(),
+        capabilities: z.record(z.string(), z.unknown()),
+        status: z.object({ connected: z.boolean(), detail: z.string().optional(), lastError: z.string().nullable().optional() }),
+        ownerPaired: z.boolean(),
+      })),
+    }),
     handler: () => {
       const cfg = loadAgentConfig();
       const session = getAgentSession();
@@ -167,6 +242,7 @@ registerRoutes([
     method: 'GET',
     path: '/agent/config',
     summary: 'Agent configuration',
+    response: agentConfigSchema,
     // Who the agent obeys: the owner's Telegram chats, WhatsApp numbers and
     // emails. The app reads it as a same-origin page (Sec-Fetch-Site) or with
     // the token; the agent's own `curl localhost` does not.
@@ -177,6 +253,18 @@ registerRoutes([
     method: 'PUT',
     path: '/agent/config',
     summary: 'Update the agent configuration',
+    description: 'Partial update: only the keys sent change, and nested objects (persona, owner, quietHours) are merged. Other keys are ignored. Returns the new configuration.',
+    body: z.object({
+      enabled: z.boolean(),
+      persona: personaSchema.partial(),
+      owner: ownerSchema.partial(),
+      workspaceDir: z.string(),
+      quietHours: quietHoursSchema.partial(),
+      preferredChannel: z.string().nullable(),
+      provider: z.string().nullable().describe('A registered provider name.'),
+      model: z.string().nullable(),
+    }).partial(),
+    response: agentConfigSchema,
     // Who the agent obeys (owner ids) lives here.
     sensitive: true,
     handler: async (req) => {
@@ -200,6 +288,12 @@ registerRoutes([
     method: 'GET',
     path: '/agent/messages',
     summary: 'Messages the agent received or sent',
+    query: z.object({
+      limit: z.coerce.number().int().optional().describe('Page size, 1–500 (default 100).'),
+      direction: z.enum(['in', 'out']).optional(),
+      trusted: z.enum(['true', 'false']).optional().describe('Only messages from (or to) the owner, or only the others.'),
+    }),
+    response: z.object({ messages: z.array(agentMessageSchema) }),
     handler: (_req, _params, url) => {
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
       const direction = url.searchParams.get('direction');
@@ -219,6 +313,7 @@ registerRoutes([
     method: 'POST',
     path: '/agent/messages/:id/handled',
     summary: 'Mark a message handled',
+    response: z.object({ ok: z.literal(true) }),
     handler: (_req, params) => {
       database.update(agentMessages).set({ handledAt: Date.now(), updatedAt: Date.now() }).where(eq(agentMessages.id, params.id!)).run();
       return json({ ok: true });

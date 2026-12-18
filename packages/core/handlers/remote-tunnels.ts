@@ -26,6 +26,8 @@
 import { Hono, type Context } from 'hono';
 import { corsHeaders } from '../config/config';
 import type { BridgeEnv } from '../api/http';
+import { routeDocs } from '../api/route-docs';
+import { withSchemas } from '../api/validate';
 import {
   acquireTunnel, addPortForward, disconnectTunnel, getTunnelLocalPort, getTunnelStatus,
   listActiveForwards, onTunnelStatus, probeRemoteHealth, releaseTunnel, removePortForward,
@@ -77,7 +79,7 @@ function portNumber(value: unknown): number | null {
 }
 
 /** `/remote-tunnels/*`, mounted by index.ts behind its loopback gate. */
-export const remoteTunnelsApi = new Hono<BridgeEnv>();
+export const remoteTunnelsApi = withSchemas(new Hono<BridgeEnv>(), routeDocs);
 
 remoteTunnelsApi.get('/remote-tunnels/events', (c) => events(c.req.raw));
 remoteTunnelsApi.post('/remote-tunnels/:rid/acquire', action(async (rid) => {
