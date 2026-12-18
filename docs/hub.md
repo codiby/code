@@ -1,7 +1,8 @@
 # Codiby Hub
 
-Status: **phase 1 implemented** (hub role, enrollment, signed link, proxy,
-`codiby --setup`, Docker image, Android over the hub); phases 2–6 are design.
+Status: **phases 1 and 2 implemented** (hub role, enrollment, signed link,
+proxy, `codiby --setup`, Docker image, Android over the hub; offline queue,
+host events, aggregates, push from the hub); phases 3–6 are design.
 This is the reference plan for the hub; update it as decisions change.
 
 ## Goal
@@ -129,6 +130,22 @@ host with an old `protocolVersion` is marked "needs update" and only accepts
 The queue of each host is visible and cancellable from the app. Wake-on-LAN
 through another host on the same network is a later option.
 
+As built (phase 2): orders are `message`, `session.create` and `update`
+(no `restart` route exists on hosts yet; `exec` comes in phase 4). Each goes
+over the link as a plain request with `x-codiby-command-id`; the host keeps
+its answer in `hub-commands.json`, so a delivery cut off mid-way is retried
+without running twice. A `POST /sessions/:id/messages` through the proxy to an
+offline host is queued and answers 202 `{ queued: true }`.
+
+## Push from the hub
+
+The hub pushes every host's permission requests, their answers and finished
+turns through FCM (`hub/push.ts`), with the hosts' payload format and `host`
+set to the `hostId`. Devices register their token with
+`POST /hub/push/register`. The Firebase service account comes from
+`CODIBY_FIREBASE_SERVICE_ACCOUNT` (Dokploy env) or a file set with
+`POST /hub/push/firebase` from a shell on the hub.
+
 ## Hub API (devices)
 
 GET and POST only, like the rest of the bridge API. All behind a `device`
@@ -139,7 +156,8 @@ gate (`Authorization: Bearer <device token>`).
 | Hosts | `GET /hosts`, `GET /hosts/:id`, `POST /hosts/:id/rename`, `/remove`, `/update`, `/restart` |
 | Queue | `GET /hosts/:id/queue`, `POST /hosts/:id/queue/:qid/cancel` |
 | Proxy | `GET\|POST /hosts/:id/api/*`, `WS /hosts/:id/ws` (also `/hosts/:id/api/ws`) (503 `{offline:true}` while offline in phase 1; request bodies up to 512 KB) |
-| Aggregates | `GET /sessions` (every host, with `hostId`), `GET /inbox`, `GET /search`, `GET /events` (SSE) |
+| Aggregates | `GET /sessions` (every host, with `hostId`; offline hosts from their last report), `GET /inbox`, `GET /search`, `GET /events` (SSE) |
+| Push | `GET /hub/push`, `POST /hub/push/register`, `/test`, `/firebase` (loopback) |
 | Approvals | `GET /approvals`, `POST /approvals/:id/approve` (with signature), `/deny` |
 | Devices | `GET /devices`, `POST /hub/devices/enroll`, `POST /devices/:id/revoke` |
 | Enrollment | `POST /hub/codes`, `POST /hub/enroll` (used by hosts), `WS /hub/link`, `POST /hub/bootstrap` (loopback only) |
@@ -235,7 +253,8 @@ Hub tables (drizzle, SQLite): `hub_hosts` (id, name, publicKey, permissions,
 version, protocolVersion, status, lastSeenAt), `hub_devices` (id, name, kind,
 tokenHash, publicKey, createdAt, revokedAt), `hub_codes` (codeHash, kind,
 expiresAt, usedAt), `hub_audit` (at, actor, hostId, action, detail); the queue
-table comes in phase 2.
+queue is `hub_queue`, and `hub_host_sessions` keeps each host's last session
+list.
 
 ## Phases
 
