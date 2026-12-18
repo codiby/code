@@ -33,7 +33,7 @@ export function createHubPublicRouter(): Router {
   const router = createRouter();
 
   router.post('/hub/devices/enroll', async (c) => {
-    const body = await jsonObject<{ code?: string; name?: string; kind?: 'android' | 'ios' | 'native'; publicKey?: string }>(c);
+    const body = await jsonObject<{ code?: string; name?: string; kind?: 'android' | 'ios' | 'native' | 'agent'; publicKey?: string }>(c);
     if (!body?.code || !body.name || !body.kind) return json({ error: 'code, name and kind are required' }, 400);
     try {
       const { device, token } = enrollDeviceWithCode({ code: body.code, name: body.name, kind: body.kind, publicKey: body.publicKey });

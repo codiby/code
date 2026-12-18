@@ -83,7 +83,7 @@ export const hubDocs: RouteDocs = {
     body: z.object({
       code,
       name: z.string(),
-      kind: z.enum(['android', 'ios', 'native']),
+      kind: z.enum(['android', 'ios', 'native', 'agent']).describe('`agent`: the Codiby Agent\'s own bridge on the hub.'),
       publicKey: z.string().optional().describe('Raw Ed25519 public key, base64url.'),
     }),
     response: z.object({ deviceId: z.string(), token: z.string() }),

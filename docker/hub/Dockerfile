@@ -28,7 +28,8 @@ ENV PATH="/root/.local/bin:${PATH}"
 WORKDIR /app
 COPY --from=build /out/ /app/
 COPY scripts/codiby /usr/local/bin/codiby
-RUN chmod +x /usr/local/bin/codiby
+COPY docker/hub/start.sh /app/start.sh
+RUN chmod +x /usr/local/bin/codiby /app/start.sh
 
 ENV CODIBY_ROLE=hub \
     CODIBY_DATA_DIR=/data \
@@ -42,4 +43,4 @@ EXPOSE 3111
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD bun -e "fetch('http://127.0.0.1:3111/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"
 
-CMD ["bun", "run", "/app/server.js"]
+CMD ["/app/start.sh"]

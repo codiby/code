@@ -129,6 +129,9 @@ const AGENT_INTERNAL = new Set([
   'mockup_write', 'mockup_edit', 'mockup_read', 'set_target', 'add_requirements', 'edit_requirement',
   'attach_requirement_image', 'propose_change', 'open_file_in_editor', 'kill_terminal',
 ]);
+/** Host tools (agent/hosts): reads, and session work the owner asked the agent to do. */
+const HOST_READ = new Set(['hosts_list', 'host_status', 'host_sessions', 'host_session_read', 'host_queue', 'route_request']);
+const HOST_WORK = new Set(['host_session_spawn', 'host_session_send', 'host_session_stop', 'host_permission_respond', 'host_queue_cancel']);
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'BashOutput', 'ListMcpResourcesTool', 'ReadMcpResourceTool', 'read_terminal_output']);
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_TOOLS = new Set(['Bash', 'ui_exec', 'spawn_terminal']);
@@ -439,6 +442,14 @@ export function classifyToolCall(toolName: string, rawInput: unknown, ctx: Class
   }
 
   if (AGENT_INTERNAL.has(bare)) return { category: 'agent_internal', summary: bare, reasons: ["The agent's own tool"] };
+
+  if (HOST_READ.has(bare)) return { category: 'read', qualifier: 'host', summary: `${bare.replace(/_/g, ' ')}${str(input.host) ? `: ${str(input.host)}` : ''}`, target: str(input.host), reasons: ['Reads through the hub'] };
+  if (HOST_WORK.has(bare)) {
+    return { category: 'other', qualifier: 'delegation', summary: `${bare.replace(/^host_/, '').replace(/_/g, ' ')} on ${str(input.host) ?? 'a host'}: ${clip(str(input.text) ?? str(input.message) ?? str(input.cwd) ?? str(input.sessionId) ?? '', 160)}`, target: str(input.host), reasons: ['Works in a session on another machine'] };
+  }
+  if (bare === 'host_update') return { category: 'other', qualifier: 'control', summary: `Update the bridge on ${str(input.host) ?? 'a host'}`, target: str(input.host), reasons: ['Restarts that machine\'s bridge'] };
+  // host_exec only files a request; the owner signs (or not) on the phone.
+  if (bare === 'host_exec') return { category: 'agent_internal', qualifier: 'signed_exec', summary: `Ask to run on ${str(input.host) ?? 'a host'}: ${clip(str(input.cmd) ?? '', 200)}`, target: str(input.cmd), reasons: ['Needs the owner\'s signature on the phone to run'] };
 
   if (bare === 'send_message') {
     const to = recipientsOf(input);

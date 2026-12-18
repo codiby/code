@@ -19,6 +19,12 @@ services:
       # The address phones and hosts use; it goes into the bootstrap QR.
       # Set it in Dokploy's Environment tab.
       CODIBY_HUB_URL: ${CODIBY_HUB_URL:?set CODIBY_HUB_URL to the hub's public URL}
+      # 1 runs the Codiby Agent next to the hub (needs INSTALL_CLAUDE=1 and a
+      # Claude login: `claude` in the container terminal, or the token below).
+      CODIBY_HUB_AGENT: ${CODIBY_HUB_AGENT:-0}
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      # Push from the hub: the Firebase service account JSON.
+      CODIBY_FIREBASE_SERVICE_ACCOUNT: ${CODIBY_FIREBASE_SERVICE_ACCOUNT:-}
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude

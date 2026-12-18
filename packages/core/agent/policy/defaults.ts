@@ -53,6 +53,12 @@ export const DEFAULT_RULES: RuleDefinition[] = [
   { id: 'default:browser-read', priority: 1022, toolGlob: 'browser_open,browser_navigate,browser_snapshot,browser_take_screenshot,browser_close,browser_wait_for,browser_scroll,browser_hover,browser_console_messages,browser_network_requests',
     pattern: null, category: null, action: 'allow', note: 'Browsing: opening pages, snapshots and screenshots' },
 
+  // The owner asks the agent to work on their machines from chat; asking again
+  // for each message would defeat it. Answering another session's permission
+  // request and updating a bridge still ask.
+  { id: 'default:host-sessions', priority: 1023, toolGlob: 'host_session_spawn,host_session_send,host_session_stop,host_queue_cancel', pattern: null, category: null, action: 'allow',
+    note: 'Starting, messaging and stopping sessions on the owner\'s machines through the hub' },
+
   { id: 'default:read', priority: 1050, toolGlob: '*', pattern: null, category: 'read', action: 'allow', note: 'Reading files, email, calendar and pages' },
   { id: 'default:agent-internal', priority: 1051, toolGlob: '*', pattern: null, category: 'agent_internal', action: 'allow',
     note: "The agent's own tools: memory, people, reminders, notifying the owner, Codiby UI" },

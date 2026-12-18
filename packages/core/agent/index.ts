@@ -26,6 +26,7 @@ import './memory';
 import './google';
 import './push';
 import './browser';
+import './hosts';
 
 export { createAgentApi, handleAgentRoute } from './routes';
 export { listAgentToolsFor, isAgentTool, executeAgentTool } from './tools';
