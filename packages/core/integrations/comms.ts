@@ -67,6 +67,16 @@ const WHATSAPP_TOOLS: CommsTool[] = [
 
 const SLACK_TOOLS: CommsTool[] = [
   {
+    name: 'slack_whoami',
+    description: 'Who the Slack tools act as: the owner\'s user and workspace.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'slack_self',
+    description: "The owner's own Slack DM (notes to self), newest first.",
+    inputSchema: { type: 'object', properties: { limit: { type: 'number', description: 'Default 20, max 100.' } } },
+  },
+  {
     name: 'slack_search',
     description: "Search the owner's Slack messages (Slack search syntax: from:@name, in:#channel, after:2026-12-01…).",
     inputSchema: { type: 'object', properties: { query: { type: 'string' }, count: { type: 'number', description: 'Default 20, max 50.' } }, required: ['query'] },
@@ -107,12 +117,36 @@ const SLACK_TOOLS: CommsTool[] = [
       required: ['channel', 'text'],
     },
   },
+  {
+    name: 'slack_edit',
+    description: 'Edit a Slack message the owner sent. The owner approves it.',
+    inputSchema: {
+      type: 'object',
+      properties: { channel: { type: 'string' }, ts: { type: 'string' }, text: { type: 'string' } },
+      required: ['channel', 'ts', 'text'],
+    },
+  },
+  {
+    name: 'slack_upload',
+    description: 'Upload a file or screenshot to a Slack channel, DM or thread, with an optional comment. `path` is a file on the machine you run on. The owner approves it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        channel: { type: 'string', description: 'Channel id, #name, or @user.' },
+        path: { type: 'string', description: 'Absolute path of the file.' },
+        title: { type: 'string' },
+        comment: { type: 'string' },
+        thread_ts: { type: 'string' },
+      },
+      required: ['channel', 'path'],
+    },
+  },
 ];
 
 /** Reads skip the approval card; sending to people does not. */
 export const COMMS_READ_TOOLS: ReadonlySet<string> = new Set([
   'whatsapp_status', 'whatsapp_chats', 'whatsapp_contacts', 'whatsapp_messages',
-  'slack_search', 'slack_channels', 'slack_read', 'slack_users',
+  'slack_whoami', 'slack_self', 'slack_search', 'slack_channels', 'slack_read', 'slack_users',
 ]);
 
 export function wacliConfigured(): boolean {
@@ -212,10 +246,10 @@ async function runWhatsApp(name: string, args: Record<string, unknown>): Promise
 // Slack (Web API, the owner's user token)
 // ---------------------------------------------------------------------------
 
-async function slack(method: string, params: Record<string, unknown>): Promise<any> {
+async function slack(method: string, params: Record<string, unknown>, token = process.env.CODIBY_SLACK_TOKEN): Promise<any> {
   const res = await fetch(`https://slack.com/api/${method}`, {
     method: 'POST',
-    headers: { authorization: `Bearer ${process.env.CODIBY_SLACK_TOKEN}`, 'content-type': 'application/json; charset=utf-8' },
+    headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json; charset=utf-8' },
     body: JSON.stringify(Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== ''))),
     signal: AbortSignal.timeout(30_000),
   });
@@ -225,9 +259,9 @@ async function slack(method: string, params: Record<string, unknown>): Promise<a
 }
 
 /** Slack's form-encoded methods (users.list and conversations.list take GET params). */
-async function slackGet(method: string, params: Record<string, string>): Promise<any> {
+async function slackGet(method: string, params: Record<string, string>, token = process.env.CODIBY_SLACK_TOKEN): Promise<any> {
   const res = await fetch(`https://slack.com/api/${method}?${new URLSearchParams(params)}`, {
-    headers: { authorization: `Bearer ${process.env.CODIBY_SLACK_TOKEN}` },
+    headers: { authorization: `Bearer ${token}` },
     signal: AbortSignal.timeout(30_000),
   });
   const body = await res.json().catch(() => null) as any;
@@ -283,8 +317,53 @@ async function slackChannel(ref: string): Promise<string> {
   throw new Error(`No Slack channel named #${wanted}`);
 }
 
+let selfId: string | null = null;
+
 async function runSlack(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
   switch (name) {
+    case 'slack_whoami': {
+      const me = await slack('auth.test', {});
+      return text(`${me.user} (${me.user_id}) in ${me.team} · ${me.url}`);
+    }
+    case 'slack_self': {
+      selfId ??= (await slack('auth.test', {})).user_id as string;
+      return runSlack('slack_read', { channel: selfId, limit: args.limit ?? 20 });
+    }
+    case 'slack_edit': {
+      const channel = await slackChannel(str(args.channel));
+      await slack('chat.update', { channel, ts: str(args.ts), text: str(args.text) });
+      return text(`Edited the message ${str(args.ts)}.`);
+    }
+    case 'slack_upload': {
+      // Uploading needs files:write, which the CLI's token has (CODIBY_SLACK_FILES_TOKEN).
+      const token = process.env.CODIBY_SLACK_FILES_TOKEN || process.env.CODIBY_SLACK_TOKEN;
+      // From a host (mcp/hub-comms.ts) the bytes never pass the hub: it asks for
+      // an upload slot, sends the file straight to Slack, then completes here.
+      if (args.stage === 'slot') {
+        const slot = await slackGet('files.getUploadURLExternal', { filename: str(args.filename) || 'file', length: String(Number(args.length) || 0) }, token);
+        return text(JSON.stringify({ upload_url: slot.upload_url, file_id: slot.file_id }));
+      }
+      const channel = await slackChannel(str(args.channel));
+      let fileId = str(args.file_id);
+      const filename = str(args.filename) || str(args.path).split('/').pop() || 'file';
+      if (!fileId) {
+        const path = str(args.path);
+        const file = path ? Bun.file(path) : null;
+        if (!file || !(await file.exists())) return text(`No file at ${path || '(no path)'}`, true);
+        const bytes = Buffer.from(await file.arrayBuffer());
+        const slot = await slackGet('files.getUploadURLExternal', { filename, length: String(bytes.length) }, token);
+        const put = await fetch(slot.upload_url, { method: 'POST', body: bytes, signal: AbortSignal.timeout(120_000) });
+        if (!put.ok) return text(`Slack refused the upload (${put.status})`, true);
+        fileId = slot.file_id;
+      }
+      await slack('files.completeUploadExternal', {
+        files: [{ id: fileId, title: str(args.title) || filename }],
+        channel_id: channel,
+        initial_comment: str(args.comment) || undefined,
+        thread_ts: str(args.thread_ts) || undefined,
+      }, token);
+      return text(`Uploaded ${filename} to ${str(args.channel)}.`);
+    }
     case 'slack_search': {
       const result = await slackGet('search.messages', { query: str(args.query), count: String(num(args.count, 20, 50)), sort: 'timestamp' });
       const matches = (result.messages?.matches ?? []) as any[];

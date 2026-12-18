@@ -38,6 +38,8 @@ services:
       CODIBY_WACLI_URL: ${CODIBY_WACLI_URL:-}
       CODIBY_WACLI_TOKEN: ${WACLI_TOKEN:-}
       CODIBY_SLACK_TOKEN: ${CODIBY_SLACK_TOKEN:-}
+      # Optional second token with files:write, for slack_upload.
+      CODIBY_SLACK_FILES_TOKEN: ${CODIBY_SLACK_FILES_TOKEN:-}
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude
@@ -78,15 +80,16 @@ services:
       - --denied-peer-ip=192.168.0.0-192.168.255.255
 
   # The owner's WhatsApp backend (wacli, a separate project) next to the hub.
-  # Off unless COMPOSE_PROFILES includes wacli. Built from its source on the
-  # server (WACLI_SRC) and keeping its data there (WACLI_DATA: auth, store,
-  # recordings, nick, .wacli/config.json). The hub reaches it at
-  # CODIBY_WACLI_URL=http://wacli:3000; it has no public port.
+  # Off unless COMPOSE_PROFILES includes wacli. Its image is built on the
+  # server from wacli's source (`docker build -f Dockerfile.hub -t wacli:hub .`:
+  # Dokploy runs compose from a container that cannot see the server's files)
+  # and its data stays there (WACLI_DATA: auth, store, recordings, nick,
+  # .wacli/config.json). The hub reaches it at CODIBY_WACLI_URL=http://wacli:3000;
+  # it has no public port.
   wacli:
     profiles: ["wacli"]
-    build:
-      context: ${WACLI_SRC:-/srv/wacli}
-      dockerfile: Dockerfile.hub
+    image: ${WACLI_IMAGE:-wacli:hub}
+    pull_policy: never
     restart: unless-stopped
     environment:
       WACLI_TOKEN: ${WACLI_TOKEN:-}

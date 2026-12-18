@@ -70,6 +70,13 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return str(args.channel) ? `Reading ${str(args.channel)} on Slack` : 'Reading Slack';
     case 'slack_send':
       return str(args.channel) ? `Posting in ${str(args.channel)} on Slack` : 'Posting on Slack';
+    case 'slack_whoami':
+    case 'slack_self':
+      return 'Checking Slack';
+    case 'slack_edit':
+      return 'Editing a Slack message';
+    case 'slack_upload':
+      return str(args.channel) ? `Uploading to ${str(args.channel)} on Slack` : 'Uploading to Slack';
     default:
       return 'Working on it';
   }
@@ -105,6 +112,10 @@ export function describeApproval(name: string, input: Record<string, unknown> | 
       return { title: `Send a WhatsApp message to ${str(args.name) ?? str(args.jid) ?? 'someone'}?`, detail: text ? clip(text, 200) : null };
     case 'slack_send':
       return { title: `Post on Slack in ${str(args.channel) ?? 'a channel'}?`, detail: text ? clip(text, 200) : null };
+    case 'slack_edit':
+      return { title: 'Edit your Slack message?', detail: text ? clip(text, 200) : null };
+    case 'slack_upload':
+      return { title: `Upload ${str(args.path)?.split('/').pop() ?? 'a file'} to Slack?`, detail: str(args.comment) ?? null };
     default:
       return { title: `${describeToolUse(name, input)}?`, detail: null };
   }
