@@ -251,10 +251,10 @@ async function setUpAgents(flags: SetupFlags, ui: Ui, role: NodeRole): Promise<P
       if (!bin) { p.log.error(`${agent.label} did not install; skipped.`); continue; }
     }
 
-    if (flags.test || flags.login) {
+    if (flags.test) {
       const s = p.spinner();
       s.start(`Testing ${agent.label}`);
-      let test = flags.test ? run(agent.test, bin) : { ok: true, out: '' };
+      let test = run(agent.test, bin);
       let works = test.ok && agent.testOk(test.out);
       s.stop(works ? `${agent.label} works` : `${agent.label} is not logged in or failed its test`);
       if (!works && flags.login && ui.interactive) {
