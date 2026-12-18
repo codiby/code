@@ -67,11 +67,13 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/push/status',
+    summary: 'Push notification status',
     handler: () => json(statusBody()),
   },
   {
     method: 'PUT',
     path: '/agent/push/settings',
+    summary: 'Push notification settings',
     handler: async (req) => {
       const body = await readBody<Body>(req);
       const patch: { approvalsForAllSessions?: boolean; notifications?: boolean } = {};
@@ -87,6 +89,7 @@ registerRoutes([
   {
     method: 'PUT',
     path: '/agent/push/firebase',
+    summary: 'Set the Firebase credentials',
     handler: async (req) => {
       const body = await readBody<Body>(req);
       if (body.serviceAccount === undefined || body.serviceAccount === null) {
@@ -109,6 +112,7 @@ registerRoutes([
   {
     method: 'DELETE',
     path: '/agent/push/firebase',
+    summary: 'Remove the Firebase credentials',
     handler: () => {
       const removed = deleteServiceAccount();
       resetPushClient();
@@ -119,11 +123,13 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/push/devices',
+    summary: 'Devices registered for push',
     handler: () => json({ devices: listDevices().map(toDeviceView) }),
   },
   {
     method: 'POST',
     path: '/agent/push/devices',
+    summary: 'Register a device for push',
     handler: async (req) => {
       const body = await readBody<Body>(req);
       const platform = parsePlatform(body.platform);
@@ -144,6 +150,7 @@ registerRoutes([
   {
     method: 'PATCH',
     path: '/agent/push/devices/:id',
+    summary: 'Update a device',
     handler: async (req, params) => {
       const body = await readBody<Body>(req);
       const patch: { name?: string | null; disabled?: boolean } = {};
@@ -162,6 +169,7 @@ registerRoutes([
   {
     method: 'DELETE',
     path: '/agent/push/devices/:id',
+    summary: 'Unregister a device',
     handler: (_req, params) => {
       if (!deleteDevice(params.id!)) return errorJson('Device not found', 404);
       return json({ ok: true });
@@ -170,6 +178,7 @@ registerRoutes([
   {
     method: 'POST',
     path: '/agent/push/test',
+    summary: 'Send a test push notification',
     handler: async (req) => {
       const body = await readBody<Body>(req);
       if (!loadServiceAccount()) return errorJson('Firebase is not configured — upload the service account key first', 409);

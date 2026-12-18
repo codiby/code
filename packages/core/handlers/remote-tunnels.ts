@@ -9,7 +9,8 @@
  * loopback listeners on Windows' localhost), so traffic takes no extra hop.
  *
  * These routes start processes and open ports, so they only answer a real
- * loopback connection (checked by the caller), never a bearer token.
+ * loopback connection, never a bearer token: index.ts mounts them behind its
+ * `loopbackOnly` gate.
  *
  *   POST   /remote-tunnels/:id/acquire     → { port }
  *   POST   /remote-tunnels/:id/release
@@ -22,7 +23,9 @@
  *   GET    /remote-tunnels/events          → text/event-stream of { remoteId, status, lastError, port }
  */
 
+import { Hono, type Context } from 'hono';
 import { corsHeaders } from '../config/config';
+import type { BridgeEnv } from '../api/http';
 import {
   acquireTunnel, addPortForward, disconnectTunnel, getTunnelLocalPort, getTunnelStatus,
   listActiveForwards, onTunnelStatus, probeRemoteHealth, releaseTunnel, removePortForward,
@@ -57,53 +60,53 @@ function events(req: Request): Response {
   });
 }
 
-/** Answers `/remote-tunnels/*`, or returns null for any other path. */
-export async function handleRemoteTunnels(req: Request, url: URL): Promise<Response | null> {
-  if (!url.pathname.startsWith('/remote-tunnels/')) return null;
-  if (url.pathname === '/remote-tunnels/events' && req.method === 'GET') return events(req);
-
-  const m = url.pathname.match(/^\/remote-tunnels\/([^/]+)\/(acquire|release|status|disconnect|probe|forwards)$/);
-  if (!m) return json({ error: 'Not found' }, 404);
-  const remoteId = decodeURIComponent(m[1]!);
-  const action = m[2]!;
-
-  try {
-    switch (`${req.method} ${action}`) {
-      case 'POST acquire': {
-        const { localTunnelPort } = await acquireTunnel(remoteId);
-        return json({ port: localTunnelPort });
-      }
-      case 'POST release':
-        releaseTunnel(remoteId);
-        return json({ ok: true });
-      case 'GET status':
-        return json(getTunnelStatus(remoteId));
-      case 'POST disconnect':
-        await disconnectTunnel(remoteId);
-        return json({ ok: true });
-      case 'POST probe':
-        return json(await probeRemoteHealth(remoteId));
-      case 'GET forwards':
-        return json(listActiveForwards(remoteId));
-      case 'POST forwards': {
-        const body = await req.json().catch(() => ({})) as { remotePort?: unknown; localPort?: unknown; label?: unknown };
-        const remotePort = Number(body.remotePort);
-        if (!Number.isInteger(remotePort) || remotePort < 1 || remotePort > 65535) return json({ error: 'remotePort must be a port number' }, 400);
-        const localPort = body.localPort == null ? null : Number(body.localPort);
-        if (localPort !== null && (!Number.isInteger(localPort) || localPort < 1 || localPort > 65535)) return json({ error: 'localPort must be a port number' }, 400);
-        return json(await addPortForward(remoteId, remotePort, localPort, typeof body.label === 'string' ? body.label : undefined));
-      }
-      case 'DELETE forwards': {
-        const localPort = Number(url.searchParams.get('localPort'));
-        const remotePort = Number(url.searchParams.get('remotePort'));
-        if (!Number.isInteger(localPort) || !Number.isInteger(remotePort)) return json({ error: 'localPort and remotePort are required' }, 400);
-        await removePortForward(remoteId, localPort, remotePort);
-        return json({ ok: true });
-      }
-      default:
-        return json({ error: `${req.method} not allowed` }, 405);
+/** Runs a tunnel action and turns a thrown error into a 500 with its message. */
+function action(run: (remoteId: string, c: Context<BridgeEnv>) => Promise<Response> | Response) {
+  return async (c: Context<BridgeEnv>) => {
+    try {
+      return await run(c.req.param('rid')!, c);
+    } catch (e) {
+      return json({ error: (e as Error).message || String(e) }, 500);
     }
-  } catch (e) {
-    return json({ error: (e as Error).message || String(e) }, 500);
-  }
+  };
 }
+
+function portNumber(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : null;
+}
+
+/** `/remote-tunnels/*`, mounted by index.ts behind its loopback gate. */
+export const remoteTunnelsApi = new Hono<BridgeEnv>();
+
+remoteTunnelsApi.get('/remote-tunnels/events', (c) => events(c.req.raw));
+remoteTunnelsApi.post('/remote-tunnels/:rid/acquire', action(async (rid) => {
+  const { localTunnelPort } = await acquireTunnel(rid);
+  return json({ port: localTunnelPort });
+}));
+remoteTunnelsApi.post('/remote-tunnels/:rid/release', action((rid) => {
+  releaseTunnel(rid);
+  return json({ ok: true });
+}));
+remoteTunnelsApi.get('/remote-tunnels/:rid/status', action((rid) => json(getTunnelStatus(rid))));
+remoteTunnelsApi.post('/remote-tunnels/:rid/disconnect', action(async (rid) => {
+  await disconnectTunnel(rid);
+  return json({ ok: true });
+}));
+remoteTunnelsApi.post('/remote-tunnels/:rid/probe', action(async (rid) => json(await probeRemoteHealth(rid))));
+remoteTunnelsApi.get('/remote-tunnels/:rid/forwards', action((rid) => json(listActiveForwards(rid))));
+remoteTunnelsApi.post('/remote-tunnels/:rid/forwards', action(async (rid, c) => {
+  const body = await c.req.raw.json().catch(() => ({})) as { remotePort?: unknown; localPort?: unknown; label?: unknown };
+  const remotePort = portNumber(body.remotePort);
+  if (remotePort === null) return json({ error: 'remotePort must be a port number' }, 400);
+  const localPort = body.localPort == null ? null : portNumber(body.localPort);
+  if (body.localPort != null && localPort === null) return json({ error: 'localPort must be a port number' }, 400);
+  return json(await addPortForward(rid, remotePort, localPort, typeof body.label === 'string' ? body.label : undefined));
+}));
+remoteTunnelsApi.delete('/remote-tunnels/:rid/forwards', action(async (rid, c) => {
+  const localPort = Number(c.req.query('localPort'));
+  const remotePort = Number(c.req.query('remotePort'));
+  if (!Number.isInteger(localPort) || !Number.isInteger(remotePort)) return json({ error: 'localPort and remotePort are required' }, 400);
+  await removePortForward(rid, localPort, remotePort);
+  return json({ ok: true });
+}));

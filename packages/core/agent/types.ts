@@ -182,6 +182,10 @@ export interface AgentRoute {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
   /** Path under `/agent/…` with `:param` segments, e.g. `/agent/channels/:id/inbound`. */
   path: string;
+  /** One line for the API docs (/docs): what the route does. */
+  summary: string;
+  /** More detail for the API docs, when the summary is not enough. */
+  description?: string;
   /**
    * Public routes skip the bridge's bearer-token check and MUST authenticate
    * the caller themselves (webhook secret, OAuth state…).

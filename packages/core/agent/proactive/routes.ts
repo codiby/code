@@ -48,6 +48,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/heartbeat',
+    summary: 'Heartbeat settings (proactive check-ins)',
     handler: () => {
       // Cheap no-op when nothing drifted; repairs rows after a config edit made elsewhere.
       if (isAgentEnabled()) syncManagedAutomations();
@@ -57,6 +58,7 @@ registerRoutes([
   {
     method: 'PUT',
     path: '/agent/heartbeat',
+    summary: 'Update heartbeat settings',
     handler: async (req) => {
       const parsed = heartbeatPatchSchema.safeParse(await readBody(req));
       if (!parsed.success) throw new HttpError(400, firstIssue(parsed.error));
@@ -68,6 +70,7 @@ registerRoutes([
   {
     method: 'POST',
     path: '/agent/heartbeat/run',
+    summary: 'Run a heartbeat now',
     handler: async (req) => {
       const body = await readBody<{ kind?: unknown }>(req);
       const kind = body.kind ?? 'heartbeat';
@@ -80,6 +83,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/reminders',
+    summary: 'Scheduled reminders',
     handler: (_req, _params, url) => {
       const all = url.searchParams.get('all');
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 100));
@@ -89,6 +93,7 @@ registerRoutes([
   {
     method: 'DELETE',
     path: '/agent/reminders/:id',
+    summary: 'Cancel a reminder',
     handler: (_req, params) => {
       const id = params.id ?? '';
       if (!/^aut_[\w-]{1,80}$/.test(id)) throw new HttpError(400, 'Invalid reminder id');

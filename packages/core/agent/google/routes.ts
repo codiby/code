@@ -136,11 +136,13 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/google/status',
+    summary: 'Google connection status',
     handler: () => json(googleStatus()),
   },
   {
     method: 'PUT',
     path: '/agent/google/client',
+    summary: 'Set the Google OAuth client',
     handler: async (req) => {
       const { clientId, clientSecret } = readClient(await readBody<Record<string, unknown>>(req));
       const previous = getOAuthClient();
@@ -154,6 +156,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'DELETE',
     path: '/agent/google/client',
+    summary: 'Remove the Google OAuth client',
     handler: async () => {
       if (loadTokens()) await disconnectGoogle();
       deleteOAuthClient();
@@ -163,6 +166,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'PUT',
     path: '/agent/google/settings',
+    summary: 'Google settings (which services the agent may use)',
     handler: async (req) => {
       const body = await readBody<Record<string, unknown>>(req);
       const gmail = level<GmailLevel>(body, 'gmail', GMAIL_LEVELS);
@@ -184,6 +188,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/google/detect-base-url',
+    summary: 'Detect the public URL for the OAuth redirect',
     handler: async () => {
       if (!hasAgentDeps()) return json({ url: null, detail: 'The bridge is still starting — try again in a moment.' });
       return json(await suggestPublicBaseUrl(agentDeps().port));
@@ -192,6 +197,7 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/google/auth/start',
+    summary: 'Start the Google OAuth flow',
     // A GET, but it opens a sign-in whose tokens the agent then acts with: a
     // localhost caller (the agent's own Bash or browser) must not be able to
     // connect an account — its own, say — in place of the owner's.
@@ -208,12 +214,14 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/google/callback',
+    summary: 'Google OAuth callback (authenticated by the OAuth state)',
     public: true,
     handler: (_req, _params, url) => handleCallback(url),
   },
   {
     method: 'POST',
     path: '/agent/google/disconnect',
+    summary: 'Disconnect Google',
     handler: async () => {
       const { revoked } = await disconnectGoogle();
       return json({ ok: true, revoked });

@@ -27,7 +27,7 @@ import './google';
 import './push';
 import './browser';
 
-export { handleAgentRoute } from './routes';
+export { createAgentApi, handleAgentRoute } from './routes';
 export { listAgentToolsFor, isAgentTool, executeAgentTool } from './tools';
 export { agentSystemPrompt } from './prompt';
 export { handleAgentTurnComplete } from './dispatch';

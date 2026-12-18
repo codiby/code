@@ -45,7 +45,7 @@ function fakeChannel(id: string, opts: { failTimes?: number; maxLength?: number 
 
 describe('registry routes', () => {
   test('matches params and reports wrong methods', () => {
-    registerRoute({ method: 'POST', path: '/agent/test/:id/inbound', public: true, handler: () => new Response('ok') });
+    registerRoute({ method: 'POST', path: '/agent/test/:id/inbound', summary: 'Test route', public: true, handler: () => new Response('ok') });
     const m = matchRoute('POST', '/agent/test/abc%20d/inbound');
     expect(m && 'route' in m && m.params.id).toBe('abc d');
     const wrong = matchRoute('GET', '/agent/test/abc/inbound');
@@ -93,7 +93,7 @@ describe('registry listeners', () => {
 
 describe('agent route errors', () => {
   test("a public route's internal error is not echoed to an unauthenticated caller", async () => {
-    registerRoute({ method: 'GET', path: '/agent/test/boom', public: true, handler: () => { throw new Error('ENOENT /Users/owner/.codiby/agent/x.json'); } });
+    registerRoute({ method: 'GET', path: '/agent/test/boom', summary: 'Test route', public: true, handler: () => { throw new Error('ENOENT /Users/owner/.codiby/agent/x.json'); } });
     const url = new URL('http://host/agent/test/boom');
     const anon = await handleAgentRoute(new Request(url), url, false);
     expect(anon!.status).toBe(500);
@@ -120,10 +120,10 @@ describe('sensitive agent routes', () => {
     return handleAgentRoute(new Request(url, { method, body: body === undefined ? undefined : JSON.stringify(body) }), url, auth);
   };
 
-  registerRoute({ method: 'POST', path: '/agent/test/mutate', handler: () => new Response('mutated') });
-  registerRoute({ method: 'POST', path: '/agent/test/cli-ok', sensitive: false, handler: () => new Response('ok') });
-  registerRoute({ method: 'GET', path: '/agent/test/reveal', sensitive: true, handler: () => new Response('secret') });
-  registerRoute({ method: 'GET', path: '/agent/test/read', handler: () => new Response('read') });
+  registerRoute({ method: 'POST', path: '/agent/test/mutate', summary: 'Test route', handler: () => new Response('mutated') });
+  registerRoute({ method: 'POST', path: '/agent/test/cli-ok', summary: 'Test route', sensitive: false, handler: () => new Response('ok') });
+  registerRoute({ method: 'GET', path: '/agent/test/reveal', summary: 'Test route', sensitive: true, handler: () => new Response('secret') });
+  registerRoute({ method: 'GET', path: '/agent/test/read', summary: 'Test route', handler: () => new Response('read') });
 
   test('PUT /agent/config refuses a localhost caller that is not the UI and has no token', async () => {
     const before = loadAgentConfig();

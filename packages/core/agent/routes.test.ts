@@ -15,7 +15,7 @@ const get = (path: string, auth: Parameters<typeof handleAgentRoute>[2]) => {
 };
 
 const route = (method: AgentRoute['method'], path: string, extra: Partial<AgentRoute> = {}): AgentRoute =>
-  ({ method, path, handler: () => new Response('x'), ...extra });
+  ({ method, path, summary: 'Test route', handler: () => new Response('x'), ...extra });
 
 describe('GET routes that reveal the owner or secret names', () => {
   test('GET /agent/config (owner chat ids, numbers, emails) needs the token or the app', async () => {

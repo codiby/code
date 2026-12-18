@@ -63,6 +63,7 @@ export const SECRET_ROUTES: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/secrets',
+    summary: 'Sites with saved credentials in the agent\'s vault (names only)',
     handler: (_req, _params, url) => {
       const prefix = url.searchParams.get('prefix') ?? '';
       if (!PREFIX_RE.test(prefix)) throw new HttpError(400, 'Invalid prefix');
@@ -77,6 +78,7 @@ export const SECRET_ROUTES: AgentRoute[] = [
   {
     method: 'PUT',
     path: '/agent/secrets/site/:domain',
+    summary: 'Save credentials for a site',
     handler: async (req, params) => {
       const domain = normalizeSiteDomain(params.domain ?? '');
       const creds = readCredentials(await readBody<Record<string, unknown>>(req));
@@ -88,6 +90,7 @@ export const SECRET_ROUTES: AgentRoute[] = [
   {
     method: 'DELETE',
     path: '/agent/secrets/site/:domain',
+    summary: 'Delete a site\'s credentials',
     handler: (_req, params) => {
       const domain = normalizeSiteDomain(params.domain ?? '');
       const name = siteSecretName(domain);

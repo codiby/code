@@ -16,6 +16,18 @@ If the user asks to redeploy the launchd service, run:
 
 To remove the service entirely: `./scripts/uninstall.sh`.
 
+## Bridge HTTP API
+
+Every HTTP route and WebSocket upgrade of the bridge is a Hono route in
+`packages/core/index.ts` (plus the sub-apps in `agent/routes.ts`,
+`handlers/remote-tunnels.ts` and `api/swagger.ts`). Access rules are `gate()`
+middleware from `api/http.ts`, never checks inside `fetch`.
+
+The OpenAPI spec at `/docs/openapi.json` (Swagger UI at `/docs`) is generated
+from those routes. A new route needs a one-line entry in
+`packages/core/api/route-docs.ts` (agent routes take a `summary` instead);
+`api/route-docs.test.ts` fails until it has one.
+
 ## Rebuilding the macOS app (Rust)
 
 `main` is the Rust desktop app (`packages/native`, GPUI). It ships the Bun

@@ -28,7 +28,7 @@ import {
   handleListWslDistros,
   handleInstallWsl,
 } from './handlers/remotes';
-import { handleRemoteTunnels } from './handlers/remote-tunnels';
+import { remoteTunnelsApi } from './handlers/remote-tunnels';
 import { cleanupStaleControlSockets } from './network/ssh-tunnel';
 // Remote traffic is no longer proxied by bun — the renderer connects directly
 // to each remote's tunnelled bridge (Electron main owns the SSH tunnels), so
@@ -176,7 +176,7 @@ import { getOrCreateLsp, sendToLsp, addLspClient, removeLspClient, killSessionLs
 import { discoverTargets, connectToTarget, getConnection, disconnectTarget, addCdpClient, removeCdpClient, sendCdpMessage } from './handlers/cdp';
 import { registerShutdownHandlers } from './lib/shutdown';
 import { telegramSettingsView, applyTelegramSettings } from './integrations/telegram';
-import { startAgent, handleAgentRoute } from './agent';
+import { startAgent, createAgentApi } from './agent';
 import { ensureMcpConfig } from './mcp/ensure-mcp-config';
 import * as pluginHost from './plugin-host/index';
 import { getHostIdentity } from './network/host-identity';
@@ -206,7 +206,8 @@ import type { PRLink } from './session/storage';
 import { handleMobileHome } from './handlers/mobile-home';
 import { readClaudeHooks, writeClaudeHooks, type ClaudeHooks } from './config/claude-settings';
 import { createDocsApp } from './api/swagger';
-import { Hono } from 'hono';
+import { Hono, type Context } from 'hono';
+import { gate, peerAddress, upgradeWebSocket, type BridgeEnv } from './api/http';
 import { transcribeAudioBuffer, listAuraVoices, deepgramSettingsView, applyDeepgramSettings } from './integrations/deepgram';
 import { openVoice, voiceMessage, closeVoice, speakTurnResult, setVoiceDeps, voiceStateOf, voiceSettingsView, applyVoiceSettings } from './integrations/voice';
 import { openDictation, dictationMessage, closeDictation, parseSampleRate } from './integrations/dictation';
@@ -1537,19 +1538,119 @@ const TLS = resolveTls();
 // ===========================================================================
 // HTTP routing (Hono).
 //
-// Cross-cutting concerns — CORS preflight, mobile bearer auth, the `?remoteId`
-// remote proxy, sideloaded plugins, static UI assets, the localhost-only mobile
-// pair endpoints, request logging, and every WebSocket upgrade — stay in the
-// Bun.serve `fetch` handler below (they need the raw `server` and/or must run
-// in a specific order). Everything else is dispatched here.
+// Every HTTP route and every WebSocket upgrade is a route on this one Hono
+// app; `Bun.serve`'s fetch only hands requests to it. The order of
+// registration is the order of evaluation:
 //
-// Handlers receive the raw Request via `c.req.raw`, so the original logic
-// (`req.json()`, `url.searchParams`, `proxyHttpToRemote(req, …)`) is preserved
-// verbatim; path params that used regex capture groups now use `c.req.param()`.
-// All handlers close over module state (`server`, `sessions`, broadcasters, …);
-// `server` is assigned just below and only dereferenced at request time.
+//   1. request context (auth flags) and the CORS preflight
+//   2. public routes: /health, the UI shell and its assets, and the agent's
+//      routes (each agent route gates itself: some are public webhooks)
+//   3. `requireAuth`: localhost trust or the bearer token, for everything below
+//   4. the API, with stricter gates (`ownerOnly`, `loopbackOnly`,
+//      `localUiOnly`) where a route needs them
+//
+// The gates are tagged (api/http.ts), so the OpenAPI spec served at
+// /docs/openapi.json is generated from these registrations (api/openapi.ts,
+// api/route-docs.ts) and states who may call each route.
+//
+// Handlers receive the raw Request via `c.req.raw` and close over module
+// state (`server`, `sessions`, broadcasters, …); `server` is assigned below
+// and only dereferenced at request time.
 // ===========================================================================
-const app = new Hono();
+const app = new Hono<BridgeEnv>();
+
+// ── 1. Request context + CORS preflight ──────────────────────────────────────
+app.use('*', async (c, next) => {
+  const req = c.req.raw;
+  const url = new URL(req.url);
+  const peer = peerAddress(c);
+  c.set('authenticated', authCheck(req, url, peer));
+  c.set('ownerVerified', isOwnerVerified(req, url, peer));
+  await next();
+});
+// Always allowed; auth is checked on the actual request.
+app.options('*', () => new Response(null, { status: 204, headers: corsHeaders }));
+
+// ── 2. Public routes ─────────────────────────────────────────────────────────
+app.get('/health', () => Response.json({ status: 'ok', sessions: sessions.size }, { headers: corsHeaders }));
+
+/** The desktop and mobile shells: a 503 with a hint when the UI isn't built. */
+const UI_SHELLS = new Set(['/', '/index.html', '/m', '/m/', '/m/index.html']);
+
+/** Serves a file from dist/ for the requested path, or a 404. */
+async function serveUi(c: Context<BridgeEnv>): Promise<Response> {
+  const resp = await serveStaticFromDist(c.req.path);
+  if (resp) return resp;
+  if (UI_SHELLS.has(c.req.path) && c.req.path !== '/m/index.html') {
+    return new Response(
+      'UI not built. Run `bun run build-server` first.',
+      { status: 503, headers: { 'Content-Type': 'text/plain', ...corsHeaders } },
+    );
+  }
+  return c.notFound();
+}
+
+// The UI shells, the PWA manifest and service worker, favicons, hashed asset
+// chunks and the shared React runtime for the importmap. They load through
+// <script>/<link> tags that can't carry the bearer token; the UI does its own
+// auth before it calls the API.
+for (const path of [
+  ...UI_SHELLS, '/manifest.webmanifest', '/favicon.svg', '/favicon.ico', '/sw.js',
+  '/brand/*', '/assets/*', '/runtime/*',
+]) {
+  app.get(path, serveUi);
+}
+
+// Codiby Agent (packages/core/agent). Its webhook and OAuth routes are public
+// and authenticate themselves; every other agent route carries its own gate.
+app.route('/', createAgentApi());
+
+// ── 3. Everything below needs the bridge's auth ──────────────────────────────
+const requireAuth = gate(
+  'bridge',
+  (c) => c.get('authenticated'),
+  () => new Response('Unauthorized', { status: 401, headers: corsHeaders }),
+);
+app.use('*', requireAuth);
+
+/** Owner changes: the bearer token or the bridge's own UI, not a bare localhost CLI. */
+const ownerOnly = gate(
+  'owner',
+  (c) => c.get('ownerVerified'),
+  () => Response.json({ error: OWNER_VERIFICATION_ERROR }, { status: 403, headers: corsHeaders }),
+);
+
+/** A real loopback (or SSH-tunnelled) socket: not merely a localhost Host header or the token. */
+const loopbackOnly = (error: string) => gate(
+  'loopback',
+  (c) => isLoopback(peerAddress(c)),
+  () => Response.json({ error }, { status: 403, headers: corsHeaders }),
+);
+
+/** The desktop UI page on this machine (not a CLI): what may read or rotate the phone token. */
+const localUiOnly = gate(
+  'local-ui',
+  (c) => isLocalUiPage(c.req.raw, peerAddress(c)),
+  () => new Response('Forbidden', { status: 403, headers: corsHeaders }),
+);
+
+// Log requests (skip noisy endpoints). Clients pass the bearer token as ?t=…;
+// the log keeps the request, never the token.
+const QUIET_PATHS = new Set(['/health', '/file-index', '/git-modified', '/fonts.css']);
+app.use('*', async (c, next) => {
+  const url = new URL(c.req.url);
+  if (!QUIET_PATHS.has(url.pathname) && !url.pathname.startsWith('/fonts/')) {
+    log(`${c.req.method} ${url.pathname}${url.search.replace(/([?&])t=[^&]*/g, '$1t=••••')}`);
+  }
+  await next();
+});
+
+// ── 4. API ───────────────────────────────────────────────────────────────────
+
+// Self-hosted typefaces: `fonts.css` holds the @font-face rules and `/fonts/*`
+// the woff2 files, copied verbatim from public/ into dist/.
+app.get('/fonts.css', serveUi);
+app.get('/fonts/*', serveUi);
 
 // ── Automations ────────────────────────────────────────────────────────────
 app.get('/automations', () => handleListAutomations());
@@ -2679,7 +2780,9 @@ app.post('/worktree/remove', (c) => handleRemoveWorktree(c.req.raw));
 // ── Telegram ──────────────────────────────────────────────────────────────────
 // Mapped onto the agent's first Telegram channel; the token is write-only.
 app.get('/telegram/settings', () => Response.json(telegramSettingsView(), { headers: corsHeaders }));
-app.put('/telegram/settings', async (c) => {
+// The legacy Telegram form adds owner chats — an owner change, held to the
+// same bar as the agent's own settings (agent/routes.ts).
+app.put('/telegram/settings', ownerOnly, async (c) => {
   const body = await c.req.raw.json().catch(() => ({}));
   const res = await applyTelegramSettings(body);
   return Response.json(res, { status: res.ok ? 200 : 400, headers: corsHeaders });
@@ -2850,15 +2953,12 @@ app.post('/debug/disconnect', async (c) => {
   return Response.json({ ok: true }, { headers: corsHeaders });
 });
 
-// ── Health ──────────────────────────────────────────────────────────────────────
-app.get('/health', () => Response.json({ status: 'ok', sessions: sessions.size }, { headers: corsHeaders }));
-
 // ── API docs ──────────────────────────────────────────────────────────────────
 // Swagger UI mounted on the bridge itself, so it lives on the same port as the
 // API (default 3111) at `/docs`. The spec's server URL is pinned to the live
 // bridge port at request time. (`server` is initialized further below; the
 // closure only reads it once a request arrives, well after startup.)
-app.route('/docs', createDocsApp(() => server.port));
+app.route('/docs', createDocsApp(() => server.port, () => app));
 app.post('/ui-log', async (c) => {
   try {
     const body = await c.req.raw.json() as { msg: string };
@@ -2886,6 +2986,150 @@ app.get('/debug/:sessionId', (c) => {
   }, { headers: corsHeaders });
 });
 
+// ── Bridge-to-bridge (peers, pairing) ───────────────────────────────────────
+
+// Project replication. Same trust as /peer/tools: a real loopback/SSH
+// connection, a write pairing, and the sender's identity.
+app.post('/peer/projects', loopbackOnly('Peer operations require a local or SSH connection'), async (c) => {
+  try {
+    const body = await c.req.raw.json() as { protocolVersion?: number; targetHostId?: string; source?: { hostId?: string } };
+    pairings.authorizeWrite(c.req.raw, body.source?.hostId);
+    const local = getHostIdentity();
+    if (body.protocolVersion !== local.protocolVersion || body.targetHostId !== local.hostId) {
+      return Response.json({ error: 'Target host identity mismatch or incompatible protocol' }, { status: 409, headers: corsHeaders });
+    }
+    return Response.json(handlePeerProjects(body as Parameters<typeof handlePeerProjects>[0]), { headers: corsHeaders });
+  } catch (error: any) {
+    return Response.json({ error: error.message }, { status: 403, headers: corsHeaders });
+  }
+});
+
+app.post('/peer/tools', async (c) => {
+  const req = c.req.raw;
+  try { pairings.authorize(req, await req.clone().json()); }
+  catch (error: any) { return Response.json({ error: error.message }, { status: 403, headers: corsHeaders }); }
+  return createPeerHandler(getHostIdentity, peerReceipts, executeLocalMcpTool)(req, peerAddress(c));
+});
+
+// Enrollment mutates trust/configuration, so it requires a real loopback/SSH
+// connection, not merely a localhost Host header or a mobile bearer token.
+const pairingGate = loopbackOnly('Pairing requires a local or SSH connection');
+
+/** Pairing bodies are small JSON objects; anything else is refused before parsing. */
+async function readPairingBody(req: Request): Promise<{ body: unknown } | { error: Response }> {
+  if (!req.headers.get('content-type')?.startsWith('application/json')) return { error: new Response('JSON POST required', { status: 405 }) };
+  const raw = await req.text();
+  if (raw.length > 16_384) return { error: new Response('Pairing request too large', { status: 413 }) };
+  return { body: JSON.parse(raw) };
+}
+
+app.post('/remotes/:id/pair', pairingGate, async (c) => {
+  try {
+    const read = await readPairingBody(c.req.raw);
+    if ('error' in read) return read.error;
+    return Response.json(await pairings.pair(c.req.param('id'), read.body as any), { headers: corsHeaders });
+  } catch (error: any) { return Response.json({ error: error.message }, { status: 400, headers: corsHeaders }); }
+});
+app.post('/peer/pair/:step{prepare|configure|commit|cancel}', pairingGate, async (c) => {
+  try {
+    const read = await readPairingBody(c.req.raw);
+    if ('error' in read) return read.error;
+    return Response.json(await pairings.receive(c.req.param('step') as any, read.body as any), { headers: corsHeaders });
+  } catch (error: any) { return Response.json({ error: error.message }, { status: 400, headers: corsHeaders }); }
+});
+app.delete('/pairings/:id{[a-f0-9-]+}', pairingGate, async (c) => {
+  try { return Response.json(await pairings.unpair(c.req.param('id')), { headers: corsHeaders }); }
+  catch (error: any) { return Response.json({ error: error.message }, { status: 400, headers: corsHeaders }); }
+});
+
+// SSH tunnels to remotes: the bridge runs them on its host and the window
+// connects to the returned port directly. They spawn processes and open
+// ports, so only a real loopback connection may drive them.
+app.use('/remote-tunnels/*', loopbackOnly('Tunnels require a local connection'));
+app.route('/', remoteTunnelsApi);
+
+// ── Plugins ─────────────────────────────────────────────────────────────────
+// Sideloaded plugins (`~/.codiby/plugins/<id>/`): the manifest list for the
+// frontend loader, and the routes and static assets each plugin registers.
+app.get('/plugins', () => new Response(JSON.stringify(pluginHost.getPluginListEntries()), {
+  headers: { 'Content-Type': 'application/json', ...corsHeaders },
+}));
+app.all('/plugins/*', async (c) => {
+  const resp = await pluginHost.dispatch(c.req.raw, new URL(c.req.url));
+  return resp ?? c.notFound();
+});
+
+// ── Mobile pairing ──────────────────────────────────────────────────────────
+// The page asking must be the desktop UI itself: the token is the key to
+// everything owner-verified, and a localhost CLI (the agent's own shell among
+// them) could otherwise read it with one curl and present it.
+app.get('/mobile/pair', localUiOnly, () => handleMobilePair());
+app.post('/mobile/pair/regenerate', localUiOnly, async () => {
+  const res = await handleMobilePairRegenerate();
+  // Kick already-authenticated WebSockets so they reconnect with the new
+  // token. Localhost clients (the desktop UI) bypass auth and reconnect
+  // transparently; remote clients (mobile) will fail re-auth until they
+  // re-pair via QR.
+  for (const ws of [...frontendClients]) {
+    try { ws.close(4401, 'Token rotated'); } catch {}
+  }
+  for (const tp of trackedProcesses.values()) {
+    for (const ws of [...tp.viewers]) {
+      try { ws.close(4401, 'Token rotated'); } catch {}
+    }
+  }
+  return res;
+});
+app.post('/mobile/notify-test', (c) => handleMobileNotifyTest(c.req.raw));
+
+// ── WebSocket upgrades ──────────────────────────────────────────────────────
+
+// Single multiplexed frontend WebSocket.
+app.get('/ws', (c) => {
+  // Capture where this client actually is at upgrade time: the socket peer
+  // says whether their browser runs on this machine, and the Host header
+  // says what name they reached us under. Both are gone by the time the
+  // `websocket.open` handler runs, so they ride along in `data`. See
+  // network/client-origin.ts for what the agent does with it.
+  const origin = describeClientOrigin(peerAddress(c), c.req.header('host') ?? null, c.req.raw.headers);
+  return upgradeWebSocket(c, { type: 'frontend', origin });
+});
+
+// Phone agent — the Android app dials in so agents can read and drive the
+// phone. See integrations/phone.ts.
+app.get('/phone/ws', (c) => upgradeWebSocket(c, { type: 'phone' }));
+
+// Legacy per-session browser WebSocket. Remote sessions connect to their
+// remote bridge's own /browser/ws directly through the tunnel, so this is
+// local-only now.
+app.get('/browser/ws/:sessionId', (c) => {
+  const sessionId = c.req.param('sessionId');
+  if (!sessions.get(sessionId)) return new Response('Session not found', { status: 404 });
+  return upgradeWebSocket(c, { type: 'browser', sessionId });
+});
+
+// Voice mode: mic audio in, spoken replies out; see integrations/voice.ts.
+app.get('/voice/ws/:sessionId', (c) => {
+  const sessionId = c.req.param('sessionId');
+  if (!sessions.has(sessionId)) return new Response('Session not found', { status: 404 });
+  return upgradeWebSocket(c, { type: 'voice', sessionId });
+});
+
+// Composer dictation: PCM16 in, live transcript out; see integrations/dictation.ts.
+app.get('/dictation/ws', (c) => upgradeWebSocket(c, { type: 'dictation', sampleRate: parseSampleRate(c.req.query('sample_rate') ?? null) }));
+
+// Language server proxy.
+app.get('/lsp/ws/:sessionId/:languageId', (c) => upgradeWebSocket(c, {
+  type: 'lsp', sessionId: c.req.param('sessionId'), languageId: c.req.param('languageId'),
+}));
+
+// Chrome DevTools Protocol relay.
+app.get('/debug/ws/:connectionId{.+}', (c) => {
+  const connectionId = c.req.param('connectionId');
+  if (!getConnection(connectionId)) return new Response('Debug connection not found', { status: 404 });
+  return upgradeWebSocket(c, { type: 'cdp', connectionId });
+});
+
 app.notFound(() => new Response('Not found', { status: 404 }));
 
 const server = Bun.serve({
@@ -2900,262 +3144,8 @@ const server = Bun.serve({
   // (see `keepAlive` in mcp.ts), so this is the backstop, not the mechanism.
   idleTimeout: 255,
 
-  async fetch(req, server) {
-    const url = new URL(req.url);
-    // The socket's real peer — what localhost trust is decided on (see isLocalhostRequest).
-    const peerAddress = server.requestIP(req)?.address;
-
-    // CORS preflight (always allowed; auth header is checked on the actual request)
-    if (req.method === 'OPTIONS') {
-      return new Response(null, { status: 204, headers: corsHeaders });
-    }
-
-    // Codiby Agent (packages/core/agent). Its webhook and OAuth routes are
-    // public and authenticate themselves, so this runs before the token check.
-    if (url.pathname.startsWith('/agent/')) {
-      const agentResponse = await handleAgentRoute(req, url, {
-        authenticated: authCheck(req, url, peerAddress),
-        ownerVerified: isOwnerVerified(req, url, peerAddress),
-      });
-      if (agentResponse) return agentResponse;
-    }
-
-    // Mobile bearer-token auth (no-op for localhost / public routes)
-    if (!authCheck(req, url, peerAddress)) {
-      return new Response('Unauthorized', { status: 401, headers: corsHeaders });
-    }
-
-    // The legacy Telegram form adds owner chats — an owner change, held to
-    // the same bar as the agent's own settings (agent/routes.ts).
-    if (url.pathname === '/telegram/settings' && req.method === 'PUT' && !isOwnerVerified(req, url, peerAddress)) {
-      return Response.json({ error: OWNER_VERIFICATION_ERROR }, { status: 403, headers: corsHeaders });
-    }
-
-    // Bridge-to-bridge project replication. Same trust as /peer/tools: a real
-    // loopback/SSH connection, a write pairing, and the sender's identity.
-    if (url.pathname === '/peer/projects') {
-      if (!isLoopback(server.requestIP(req)?.address)) return Response.json({ error: 'Peer operations require a local or SSH connection' }, { status: 403, headers: corsHeaders });
-      try {
-        const body = await req.json() as { protocolVersion?: number; targetHostId?: string; source?: { hostId?: string } };
-        pairings.authorizeWrite(req, body.source?.hostId);
-        const local = getHostIdentity();
-        if (body.protocolVersion !== local.protocolVersion || body.targetHostId !== local.hostId) {
-          return Response.json({ error: 'Target host identity mismatch or incompatible protocol' }, { status: 409, headers: corsHeaders });
-        }
-        return Response.json(handlePeerProjects(body as Parameters<typeof handlePeerProjects>[0]), { headers: corsHeaders });
-      } catch (error: any) {
-        return Response.json({ error: error.message }, { status: 403, headers: corsHeaders });
-      }
-    }
-
-    if (url.pathname === '/peer/tools') {
-      try { pairings.authorize(req, await req.clone().json()); }
-      catch (error: any) { return Response.json({ error: error.message }, { status: 403, headers: corsHeaders }); }
-      return createPeerHandler(getHostIdentity, peerReceipts, executeLocalMcpTool)(req, server.requestIP(req)?.address);
-    }
-
-    // Enrollment mutates trust/configuration, so it requires a real loopback/SSH
-    // connection, not merely a localhost Host header or a mobile bearer token.
-    const pairRemote = url.pathname.match(/^\/remotes\/([^/]+)\/pair$/);
-    const unpair = url.pathname.match(/^\/pairings\/([a-f0-9-]+)$/);
-    const incomingPair = url.pathname.match(/^\/peer\/pair\/(prepare|configure|commit|cancel)$/);
-    if (pairRemote || unpair || incomingPair) {
-      if (!isLoopback(server.requestIP(req)?.address)) return Response.json({ error: 'Pairing requires a local or SSH connection' }, { status: 403, headers: corsHeaders });
-      try {
-        if (unpair && req.method === 'DELETE') return Response.json(await pairings.unpair(unpair[1]), { headers: corsHeaders });
-        if (unpair) return new Response('DELETE required', { status: 405 });
-        if (req.method !== 'POST' || !req.headers.get('content-type')?.startsWith('application/json')) return new Response('JSON POST required', { status: 405 });
-        const raw = await req.text();
-        if (raw.length > 16_384) return new Response('Pairing request too large', { status: 413 });
-        const body = JSON.parse(raw);
-        const result = pairRemote ? await pairings.pair(pairRemote[1], body) : await pairings.receive(incomingPair![1], body);
-        return Response.json(result, { headers: corsHeaders });
-      } catch (error: any) { return Response.json({ error: error.message }, { status: 400, headers: corsHeaders }); }
-    }
-
-    // SSH tunnels to remotes: the bridge runs them on its host and the window
-    // connects to the returned port directly. They spawn processes and open
-    // ports, so only a real loopback connection may drive them.
-    if (url.pathname.startsWith('/remote-tunnels/')) {
-      if (!isLoopback(server.requestIP(req)?.address)) {
-        return Response.json({ error: 'Tunnels require a local connection' }, { status: 403, headers: corsHeaders });
-      }
-      const tunnelResponse = await handleRemoteTunnels(req, url);
-      if (tunnelResponse) return tunnelResponse;
-    }
-
-    // (Remote routing removed: the renderer now talks to each remote's
-    // tunnelled bridge directly, so there is no `?remoteId=` forwarding here.)
-
-    // Sideloaded plugins (`~/.codiby/plugins/<id>/`).
-    // - GET /plugins         → manifest list for the frontend loader
-    // - /plugins/<id>/...    → plugin-registered routes & static assets
-    if (url.pathname === '/plugins' && req.method === 'GET') {
-      return new Response(JSON.stringify(pluginHost.getPluginListEntries()), {
-        headers: { 'Content-Type': 'application/json', ...corsHeaders },
-      });
-    }
-    if (url.pathname.startsWith('/plugins/')) {
-      const resp = await pluginHost.dispatch(req, url);
-      if (resp) return resp;
-    }
-
-    // Static assets for the desktop + mobile UI (built by `bun build` into dist/)
-    if (
-      url.pathname === '/' ||
-      url.pathname === '/index.html' ||
-      url.pathname === '/m' ||
-      url.pathname === '/m/' ||
-      url.pathname === '/m/index.html' ||
-      url.pathname === '/manifest.webmanifest' ||
-      url.pathname === '/favicon.svg' ||
-      url.pathname === '/favicon.ico' ||
-      url.pathname === '/sw.js' ||
-      // Self-hosted typefaces. `fonts.css` holds the @font-face rules and
-      // `/fonts/*` the woff2 files; both are copied verbatim from public/ into
-      // dist/ rather than bundled, so neither lands under /assets/.
-      url.pathname === '/fonts.css' ||
-      url.pathname.startsWith('/fonts/') ||
-      url.pathname.startsWith('/brand/') ||
-      url.pathname.startsWith('/assets/') ||
-      // Shared React runtime bundles for the importmap (host ↔ plugins).
-      url.pathname.startsWith('/runtime/')
-    ) {
-      const resp = await serveStaticFromDist(url.pathname);
-      if (resp) return resp;
-      if (
-        url.pathname === '/' ||
-        url.pathname === '/index.html' ||
-        url.pathname === '/m' ||
-        url.pathname === '/m/'
-      ) {
-        return new Response(
-          'UI not built. Run `bun run build-server` first.',
-          { status: 503, headers: { 'Content-Type': 'text/plain', ...corsHeaders } },
-        );
-      }
-      // For asset requests, fall through (they'd return 404 below anyway)
-    }
-
-    // Mobile pair endpoints — restricted to localhost so only the desktop user
-    // can read/rotate the token.
-    // The page asking must be the desktop UI itself: the token is the key to
-    // everything owner-verified, and a localhost CLI (the agent's own shell
-    // among them) could otherwise read it with one curl and present it.
-    if (url.pathname === '/mobile/pair' && req.method === 'GET') {
-      if (!isLocalUiPage(req, peerAddress)) {
-        return new Response('Forbidden', { status: 403, headers: corsHeaders });
-      }
-      return handleMobilePair();
-    }
-    if (url.pathname === '/mobile/pair/regenerate' && req.method === 'POST') {
-      if (!isLocalUiPage(req, peerAddress)) {
-        return new Response('Forbidden', { status: 403, headers: corsHeaders });
-      }
-      const res = await handleMobilePairRegenerate();
-      // Kick already-authenticated WebSockets so they reconnect with the new
-      // token. Localhost clients (the desktop UI) bypass auth and reconnect
-      // transparently; remote clients (mobile) will fail re-auth until they
-      // re-pair via QR.
-      for (const ws of [...frontendClients]) {
-        try { ws.close(4401, 'Token rotated'); } catch {}
-      }
-      for (const tp of trackedProcesses.values()) {
-        for (const ws of [...tp.viewers]) {
-          try { ws.close(4401, 'Token rotated'); } catch {}
-        }
-      }
-      return res;
-    }
-    if (url.pathname === '/mobile/notify-test' && req.method === 'POST') {
-      return handleMobileNotifyTest(req);
-    }
-
-    // Log requests (skip noisy endpoints)
-    if (
-      url.pathname !== '/health' &&
-      url.pathname !== '/file-index' &&
-      url.pathname !== '/git-modified'
-    ) {
-      // Clients pass the bearer token as ?t=…; the log keeps the request, never the token.
-      log(`${req.method} ${url.pathname}${url.search.replace(/([?&])t=[^&]*/g, '$1t=••••')}`);
-    }
-
-    // -----------------------------------------------------------------------
-    // WebSocket upgrades
-    // -----------------------------------------------------------------------
-
-    // Single multiplexed frontend WebSocket
-    if (url.pathname === '/ws') {
-      // Capture where this client actually is at upgrade time: the socket peer
-      // says whether their browser runs on this machine, and the Host header
-      // says what name they reached us under. Both are gone by the time the
-      // `websocket.open` handler runs, so they ride along in `data`. See
-      // network/client-origin.ts for what the agent does with it.
-      const origin = describeClientOrigin(server.requestIP(req)?.address, req.headers.get('host'), req.headers);
-      const upgraded = server.upgrade(req, { data: { type: 'frontend', origin } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-    // Phone agent — the Android app dials in so agents can read and drive the
-    // phone. Same token as /ws (checked above). See integrations/phone.ts.
-    if (url.pathname === '/phone/ws') {
-      const upgraded = server.upgrade(req, { data: { type: 'phone' } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-    // Legacy per-session browser WebSocket. Remote sessions connect to their
-    // remote bridge's own /browser/ws directly through the tunnel, so this is
-    // local-only now.
-    if (url.pathname.startsWith('/browser/ws/')) {
-      const sessionId = url.pathname.split('/browser/ws/')[1];
-      const session = sessions.get(sessionId!);
-      if (!session) {
-        return new Response('Session not found', { status: 404 });
-      }
-      const upgraded = server.upgrade(req, { data: { type: 'browser', sessionId } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-
-    // Voice mode — /voice/ws/{sessionId}. Mic audio in, spoken replies out;
-    // see integrations/voice.ts for the protocol.
-    const voiceWsMatch = url.pathname.match(/^\/voice\/ws\/([^/]+)$/);
-    if (voiceWsMatch) {
-      const sessionId = decodeURIComponent(voiceWsMatch[1]!);
-      if (!sessions.has(sessionId)) return new Response('Session not found', { status: 404 });
-      const upgraded = server.upgrade(req, { data: { type: 'voice', sessionId } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-    // Composer dictation — /dictation/ws?sample_rate=N. PCM16 in, live
-    // transcript out; see integrations/dictation.ts for the protocol.
-    if (url.pathname === '/dictation/ws') {
-      const sampleRate = parseSampleRate(url.searchParams.get('sample_rate'));
-      const upgraded = server.upgrade(req, { data: { type: 'dictation', sampleRate } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-    // LSP WebSocket — /lsp/ws/{sessionId}/{languageId}
-    const lspWsMatch = url.pathname.match(/^\/lsp\/ws\/([^/]+)\/([^/]+)$/);
-    if (lspWsMatch) {
-      const [, sessionId, languageId] = lspWsMatch;
-      const upgraded = server.upgrade(req, { data: { type: 'lsp', sessionId, languageId } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-    // CDP Debug WebSocket — /debug/ws/{connectionId}
-    const cdpWsMatch = url.pathname.match(/^\/debug\/ws\/(.+)$/);
-    if (cdpWsMatch) {
-      const connectionId = decodeURIComponent(cdpWsMatch[1]!);
-      const conn = getConnection(connectionId);
-      if (!conn) return new Response('Debug connection not found', { status: 404 });
-      const upgraded = server.upgrade(req, { data: { type: 'cdp', connectionId } });
-      return upgraded ? undefined : new Response('WebSocket upgrade failed', { status: 500 });
-    }
-
-    // All HTTP routes are registered on the Hono `app` (defined above).
-    return app.fetch(req);
+  fetch(req, server) {
+    return app.fetch(req, { server });
   },
 
   // -------------------------------------------------------------------------

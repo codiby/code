@@ -319,6 +319,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'GET',
       path: '/agent/channels',
+      summary: 'Channels the agent talks through (Telegram, WhatsApp, webhook…)',
       handler: () => {
         const cfg = loadAgentConfig();
         return json({
@@ -334,6 +335,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels',
+      summary: 'Add a channel',
       // Can add a webhook whose token is then the owner, or a bot that takes orders.
       sensitive: true,
       handler: async (req) => {
@@ -350,6 +352,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'PUT',
       path: '/agent/channels/alerts',
+      summary: 'Which channels receive alerts',
       handler: async (req) => {
         const body = await readBody(req);
         return json({ alerts: setChannelAlerts({ ...(optBool(body, 'sessionFinished') !== undefined ? { sessionFinished: body.sessionFinished as boolean } : {}) }) });
@@ -358,6 +361,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'PATCH',
       path: '/agent/channels/:id',
+      summary: 'Update a channel',
       // Swaps bot tokens and callback URLs (where replies, approvals included, are sent).
       sensitive: true,
       handler: async (req, params) => {
@@ -374,6 +378,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'DELETE',
       path: '/agent/channels/:id',
+      summary: 'Remove a channel',
       sensitive: true,
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
@@ -387,6 +392,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels/:id/restart',
+      summary: 'Restart a channel',
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
         return json(await afterChange(cfg.id));
@@ -395,6 +401,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels/:id/test',
+      summary: 'Send a test message through a channel',
       handler: async (req, params) => {
         const cfg = requireChannel(params.id!);
         const body = await readBody(req);
@@ -408,6 +415,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels/:id/pairings/:chatId',
+      summary: 'Pair a chat as the channel\'s owner',
       // Approving a pairing makes a chat the owner.
       sensitive: true,
       handler: async (req, params) => {
@@ -435,6 +443,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels/:id/unpair',
+      summary: 'Unpair the channel\'s owner',
       sensitive: true,
       handler: async (req, params) => {
         const cfg = requireChannel(params.id!);
@@ -448,6 +457,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels/:id/secret',
+      summary: 'Reveal or rotate the channel\'s secret',
       // Reveals or rotates the token that makes a webhook caller the owner.
       sensitive: true,
       handler: async (req, params) => {
@@ -483,6 +493,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'POST',
       path: '/agent/channels/:id/webhook/register',
+      summary: 'Register the channel\'s webhook with the provider',
       // Writes the inbound token into wacli's config.
       sensitive: true,
       handler: async (_req, params) => {
@@ -501,6 +512,7 @@ export function registerChannelRoutes(): void {
     {
       method: 'GET',
       path: '/agent/channels/:id/whatsapp/status',
+      summary: 'WhatsApp link status (QR code while pairing)',
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
         if (cfg.type !== 'whatsapp') throw new HttpError(400, 'Not a WhatsApp channel');
@@ -510,7 +522,7 @@ export function registerChannelRoutes(): void {
         return json({ ...st, connected: st.state === 'open', error: adapter.status().lastError ?? null });
       },
     },
-    { method: 'POST', path: '/agent/channels/:id/inbound', public: true, handler: handleInbound },
-    { method: 'GET', path: '/agent/channels/:id/replies/:requestId', public: true, handler: handleLateReply },
+    { method: 'POST', path: '/agent/channels/:id/inbound', summary: 'Inbound webhook: a message for the agent (authenticated by the channel secret)', public: true, handler: handleInbound },
+    { method: 'GET', path: '/agent/channels/:id/replies/:requestId', summary: 'Fetch a reply that was not ready when the webhook answered', public: true, handler: handleLateReply },
   ]);
 }

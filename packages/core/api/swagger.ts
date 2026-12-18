@@ -2,24 +2,23 @@
  * Swagger UI API docs.
  *
  * Mounted on the bridge itself as a Hono sub-app under `/docs`, so the docs are
- * served from the same port as the API (default 3111) — no second server, no
- * second port. `createDocsApp` builds the sub-app; `server/index.ts` mounts it
- * with `app.route('/docs', createDocsApp(() => server.port))`.
+ * served from the same port as the API (default 3111). index.ts mounts it with
+ * `app.route('/docs', createDocsApp(() => server.port, () => app))`.
  *
- * Routes (relative to the mount base, e.g. `/docs`):
+ * The spec is generated from the bridge's own Hono app (api/openapi.ts): its
+ * routes, their gates and their docs (api/route-docs.ts, and the agent's
+ * routes describe themselves). It is built on the first request and cached.
+ *
+ * Routes (relative to the mount base):
  *   GET  /              → Swagger UI (HTML shell, assets from swagger-ui-dist)
  *   GET  /openapi.json  → the spec, with servers[0].url pinned to the live bridge
  *   GET  /health        → { ok: true, apiPort }  (readiness probe for curl)
  *   GET  /<asset>       → swagger-ui-dist static files (offline, no CDN)
  *
  * Asset resolution (dev + packaged):
- *   1. process.env.CODIBY_SWAGGER_DIST  — set by the Electron shell to the
- *      bundled `swagger-ui-dist` under resourcesPath (packaged build).
+ *   1. process.env.CODIBY_SWAGGER_DIST  — the bundled `swagger-ui-dist` next to
+ *      the sidecar (packaged build).
  *   2. require('swagger-ui-dist').getAbsoluteFSPath()  — dev, via node_modules.
- *
- * `startSwaggerServer` remains for standalone dev use (the `scripts/swagger-docs.sh`
- * launcher and `bun run server/swagger.ts`) — it serves the same sub-app from its
- * own `Bun.serve` on `CODIBY_SWAGGER_PORT` (default 3112).
  */
 
 import { join, normalize } from 'path';
@@ -27,11 +26,11 @@ import { existsSync } from 'fs';
 import { createRequire } from 'module';
 import { Hono } from 'hono';
 import { log, logError } from '../lib/logger';
-import { openApiSpec } from './openapi-spec';
+import { generateOpenApi } from './openapi';
+import { apiComponents, apiDescription, routeDocs } from './route-docs';
+import { APP_VERSION } from '../config/version';
 
 const require = createRequire(import.meta.url);
-
-const DEFAULT_PORT = 3112;
 
 /** Locate the swagger-ui-dist asset directory, or null if unavailable. */
 function resolveDistDir(): string | null {
@@ -95,21 +94,33 @@ function safeAssetName(pathname: string): string | null {
 /**
  * Build the docs sub-app. `getApiPort` is read per request so the spec's
  * `servers[0].url` always points at the live bridge port (which may differ from
- * the configured one when PORT=0). `base` is the absolute mount path used to
- * build the HTML's asset URLs — `/docs` when mounted on the bridge, `''` when
- * served standalone from its own root.
+ * the configured one when PORT=0). `getApp` returns the bridge's Hono app,
+ * whose routes the spec describes; it is read on the first request, once
+ * every route is registered.
  *
  * Tolerant: missing swagger-ui-dist assets only disable the UI; the spec and
  * `/openapi.json` still serve.
  */
-export function createDocsApp(getApiPort: () => number, base = '/docs'): Hono {
+export function createDocsApp(getApiPort: () => number, getApp: () => Hono<any>, base = '/docs'): Hono<any> {
   const distDir = resolveDistDir();
   if (!distDir) {
     logError('[swagger] swagger-ui-dist assets not found; docs UI unavailable (spec still served)');
   }
 
-  const specFor = (apiPort: number) =>
-    JSON.stringify({ ...openApiSpec, servers: [{ url: `http://localhost:${apiPort}`, description: 'Local bridge' }] });
+  let spec: Record<string, unknown> | null = null;
+  const specFor = (apiPort: number) => {
+    if (!spec) {
+      const generated = generateOpenApi(getApp(), {
+        docs: routeDocs,
+        components: apiComponents,
+        info: { title: 'Codiby Code — Bridge API', version: APP_VERSION, description: apiDescription },
+      });
+      if (generated.undocumented.length) log(`[swagger] routes without docs: ${generated.undocumented.join(', ')}`);
+      if (generated.stale.length) log(`[swagger] docs without a route: ${generated.stale.join(', ')}`);
+      spec = generated.spec;
+    }
+    return JSON.stringify({ ...spec, servers: [{ url: `http://localhost:${apiPort}`, description: 'Local bridge' }] });
+  };
 
   const app = new Hono();
 
@@ -131,39 +142,4 @@ export function createDocsApp(getApiPort: () => number, base = '/docs'): Hono {
   });
 
   return app;
-}
-
-/**
- * Standalone docs server for quick iteration — serves the same sub-app from its
- * own `Bun.serve`. `apiPort` is the live bridge port the spec should point at.
- * Tolerant: never throws; logs and returns null on failure.
- *
- * The bridge no longer calls this — it mounts `createDocsApp` on its own Hono
- * app instead. Kept for `scripts/swagger-docs.sh` and `bun run server/swagger.ts`.
- */
-export function startSwaggerServer(apiPort: number) {
-  if (process.env.CODIBY_SWAGGER === '0') {
-    log('[swagger] disabled via CODIBY_SWAGGER=0');
-    return null;
-  }
-
-  const port = parseInt(process.env.CODIBY_SWAGGER_PORT || String(DEFAULT_PORT), 10);
-  const app = createDocsApp(() => apiPort, '');
-
-  try {
-    const server = Bun.serve({ port, hostname: '127.0.0.1', fetch: app.fetch });
-    log(`[swagger] standalone API docs at http://localhost:${server.port} (spec → :${apiPort})`);
-    return server;
-  } catch (err) {
-    logError(`[swagger] failed to start on port ${port}:`, err);
-    return null;
-  }
-}
-
-// Allow running the docs server standalone for quick iteration:
-//   bun run server/swagger.ts          → docs on 3112, spec points at :3111
-//   CODIBY_SWAGGER_PORT=4000 bun run server/swagger.ts
-if (import.meta.main) {
-  const apiPort = parseInt(process.env.CLAUDE_UI_PORT || '3111', 10);
-  startSwaggerServer(apiPort);
 }

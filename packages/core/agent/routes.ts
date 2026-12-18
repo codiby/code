@@ -1,13 +1,16 @@
 /**
- * HTTP entry point for `/agent/*`. index.ts calls `handleAgentRoute` before
- * its own bearer-token check, passing how the request is authenticated;
- * routes marked `public` authenticate themselves (webhook secrets, OAuth
- * state), every other route requires the bridge's normal auth, and
+ * HTTP entry point for `/agent/*`. index.ts mounts `createAgentApi()` before
+ * its own bearer-token check; routes marked `public` authenticate themselves
+ * (webhook secrets, OAuth state), every other route requires the bridge's
+ * normal auth, and
  * `sensitive` ones (owner changes, secrets — every mutation by default) also
  * want the bearer token or the bridge's own UI, not just any localhost caller.
  */
 
 import { and, desc, eq } from 'drizzle-orm';
+import { Hono, type Context } from 'hono';
+import { gate, type BridgeEnv } from '../api/http';
+import { withDoc } from '../api/openapi';
 import { database } from '../database';
 import { agentMessages } from '../database/schema';
 import { logError } from '../lib/logger';
@@ -16,7 +19,7 @@ import { getSessionState } from '../session/state';
 import { agentHostLabel, isAgentEnabled, loadAgentConfig, patchAgentConfig } from './config';
 import { HttpError, errorJson, json, readBody } from './http';
 import { listChannels } from './outbox';
-import { emitAgentConfigChanged, matchRoute, registerRoutes, syncAgentLifecycle } from './registry';
+import { emitAgentConfigChanged, listRoutes, matchRoute, registerRoutes, syncAgentLifecycle } from './registry';
 import { applyAgentConfigToSession, getAgentSession, ensureAgentSession, syncAgentSessionName, AGENT_SESSION_ID } from './session';
 import type { AgentRequestAuth, AgentRoute } from './types';
 
@@ -50,32 +53,77 @@ export function isSensitiveRoute(route: AgentRoute): boolean {
   return route.sensitive ?? route.method !== 'GET';
 }
 
+/** The gate in front of one agent route; public routes have none. */
+function routeGate(route: AgentRoute) {
+  if (route.public) return null;
+  const sensitive = isSensitiveRoute(route);
+  return gate(
+    sensitive ? 'owner' : 'bridge',
+    (c) => c.get('authenticated') && (!sensitive || c.get('ownerVerified')),
+    // The agent session's own Bash is a localhost caller too: `curl -X PUT
+    // localhost:3111/agent/config` must not be how a prompt injection adds an
+    // owner, reveals a webhook token or approves its own request.
+    (c) => !c.get('authenticated')
+      ? new Response('Unauthorized', { status: 401 })
+      : errorJson(route.method === 'GET' ? OWNER_READ_VERIFICATION_ERROR : OWNER_VERIFICATION_ERROR, 403),
+  );
+}
+
+let built: { count: number; api: Hono<BridgeEnv> } | null = null;
+
 /**
- * `auth` is what index.ts established. A plain boolean (in-process callers and
- * tests) means fully trusted or not at all.
+ * Every registered agent route as a Hono route, each behind its own gate,
+ * plus JSON 404/405 answers for the rest of `/agent/*`. index.ts mounts it
+ * before the bridge's token check, so the public routes stay reachable.
+ * Rebuilt when a route is registered after the last build (tests do that).
+ */
+export function createAgentApi(): Hono<BridgeEnv> {
+  const routes = listRoutes();
+  if (built && built.count === routes.length) return built.api;
+  const api = new Hono<BridgeEnv>();
+  for (const route of routes) {
+    const handler = withDoc(async (c: Context<BridgeEnv>) => {
+      const req = c.req.raw;
+      try {
+        return await route.handler(req, c.req.param() as Record<string, string>, new URL(req.url));
+      } catch (err) {
+        if (err instanceof HttpError) return errorJson(err.message, err.status);
+        logError(`[agent] ${req.method} ${c.req.path} failed: ${err instanceof Error ? err.stack || err.message : err}`);
+        // Public routes answer anyone on the internet: keep internals (paths,
+        // upstream responses) for the log and the owner's own UI.
+        return errorJson(c.get('authenticated') && err instanceof Error ? err.message : 'Internal error', 500);
+      }
+    }, { summary: route.summary, description: route.description, tags: ['Agent'] });
+    const guard = routeGate(route);
+    if (guard) api.on(route.method, route.path, guard, handler);
+    else api.on(route.method, route.path, handler);
+  }
+  const fallback = (c: Context<BridgeEnv>) => {
+    const match = matchRoute(c.req.method, c.req.path);
+    return match && 'methodNotAllowed' in match ? errorJson('Method not allowed', 405) : errorJson('Not found', 404);
+  };
+  api.all('/agent', fallback);
+  api.all('/agent/*', fallback);
+  built = { count: routes.length, api };
+  return api;
+}
+
+/**
+ * Answers one `/agent/*` request outside the bridge (tests, in-process
+ * callers). `auth` is how the caller is vouched for; a plain boolean means
+ * fully trusted or not at all.
  */
 export async function handleAgentRoute(req: Request, url: URL, auth: boolean | AgentRequestAuth): Promise<Response | null> {
   if (url.pathname !== '/agent' && !url.pathname.startsWith('/agent/')) return null;
   const { authenticated, ownerVerified } = typeof auth === 'boolean' ? { authenticated: auth, ownerVerified: auth } : auth;
-  const match = matchRoute(req.method, url.pathname);
-  if (!match) return errorJson('Not found', 404);
-  if ('methodNotAllowed' in match) return errorJson('Method not allowed', 405);
-  if (!match.route.public && !authenticated) return new Response('Unauthorized', { status: 401 });
-  // The agent session's own Bash is a localhost caller too: `curl -X PUT
-  // localhost:3111/agent/config` must not be how a prompt injection adds an
-  // owner, reveals a webhook token or approves its own request.
-  if (isSensitiveRoute(match.route) && !ownerVerified) {
-    return errorJson(req.method === 'GET' ? OWNER_READ_VERIFICATION_ERROR : OWNER_VERIFICATION_ERROR, 403);
-  }
-  try {
-    return await match.route.handler(req, match.params, url);
-  } catch (err) {
-    if (err instanceof HttpError) return errorJson(err.message, err.status);
-    logError(`[agent] ${req.method} ${url.pathname} failed: ${err instanceof Error ? err.stack || err.message : err}`);
-    // Public routes answer anyone on the internet: keep internals (paths,
-    // upstream responses) for the log and the owner's own UI.
-    return errorJson(authenticated && err instanceof Error ? err.message : 'Internal error', 500);
-  }
+  const app = new Hono<BridgeEnv>();
+  app.use('*', async (c, next) => {
+    c.set('authenticated', authenticated);
+    c.set('ownerVerified', ownerVerified);
+    await next();
+  });
+  app.route('/', createAgentApi());
+  return app.fetch(req);
 }
 
 function channelSummaries() {
@@ -93,6 +141,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/status',
+    summary: 'Agent status: enabled, session, channels',
     handler: () => {
       const cfg = loadAgentConfig();
       const session = getAgentSession();
@@ -117,6 +166,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/config',
+    summary: 'Agent configuration',
     // Who the agent obeys: the owner's Telegram chats, WhatsApp numbers and
     // emails. The app reads it as a same-origin page (Sec-Fetch-Site) or with
     // the token; the agent's own `curl localhost` does not.
@@ -126,6 +176,7 @@ registerRoutes([
   {
     method: 'PUT',
     path: '/agent/config',
+    summary: 'Update the agent configuration',
     // Who the agent obeys (owner ids) lives here.
     sensitive: true,
     handler: async (req) => {
@@ -148,6 +199,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/messages',
+    summary: 'Messages the agent received or sent',
     handler: (_req, _params, url) => {
       const limit = Math.min(500, Math.max(1, Number(url.searchParams.get('limit')) || 100));
       const direction = url.searchParams.get('direction');
@@ -166,6 +218,7 @@ registerRoutes([
   {
     method: 'POST',
     path: '/agent/messages/:id/handled',
+    summary: 'Mark a message handled',
     handler: (_req, params) => {
       database.update(agentMessages).set({ handledAt: Date.now(), updatedAt: Date.now() }).where(eq(agentMessages.id, params.id!)).run();
       return json({ ok: true });

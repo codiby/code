@@ -77,6 +77,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/rules',
+    summary: 'Permission rules for the agent\'s tools',
     handler: () => {
       seedQuietly();
       return json(rulesPayload());
@@ -85,6 +86,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'POST',
     path: '/agent/rules',
+    summary: 'Add a rule',
     handler: async (req) => {
       const body = await readBody(req);
       if (!isRecord(body)) throw new HttpError(400, 'Body must be a JSON object');
@@ -94,6 +96,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'POST',
     path: '/agent/rules/reset-defaults',
+    summary: 'Restore the default rules',
     handler: () => {
       resetDefaultRules();
       return json(rulesPayload());
@@ -102,6 +105,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'POST',
     path: '/agent/rules/test',
+    summary: 'Test which rule decides a tool call',
     handler: async (req) => {
       const body = await readBody(req);
       const toolName = isRecord(body) ? body.toolName : undefined;
@@ -124,6 +128,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'PATCH',
     path: '/agent/rules/:id',
+    summary: 'Edit a rule',
     handler: async (req, params) => {
       const body = await readBody(req);
       if (!isRecord(body)) throw new HttpError(400, 'Body must be a JSON object');
@@ -134,6 +139,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'DELETE',
     path: '/agent/rules/:id',
+    summary: 'Delete a rule',
     handler: (_req, params) => {
       deleteRule(params.id!);
       return json({ ok: true });
@@ -142,6 +148,7 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/activity',
+    summary: 'Log of the agent\'s tool calls and decisions',
     handler: (_req, _params, url) => {
       const decision = url.searchParams.get('decision') || undefined;
       if (decision && !(ACTIVITY_DECISIONS as readonly string[]).includes(decision)) throw new HttpError(400, `decision must be one of ${ACTIVITY_DECISIONS.join(', ')}`);
@@ -154,11 +161,13 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/approvals',
+    summary: 'Pending approval requests',
     handler: () => json({ approvals: listPendingApprovals().map(approvalView) }),
   },
   {
     method: 'POST',
     path: '/agent/approvals/:requestId',
+    summary: 'Approve or deny a request',
     handler: async (req, params) => {
       const body = await readBody(req);
       if (!isRecord(body) || typeof body.allow !== 'boolean') throw new HttpError(400, 'allow (true/false) is required');
@@ -186,11 +195,13 @@ export const policyRoutes: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/policy',
+    summary: 'Policy settings',
     handler: () => json(loadPolicySettings()),
   },
   {
     method: 'PUT',
     path: '/agent/policy',
+    summary: 'Update policy settings',
     handler: async (req) => {
       const body = await readBody(req);
       if (!isRecord(body)) throw new HttpError(400, 'Body must be a JSON object');

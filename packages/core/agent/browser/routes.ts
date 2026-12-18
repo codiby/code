@@ -16,11 +16,13 @@ export const browserRoutes: AgentRoute[] = [
   {
     method: 'GET',
     path: '/agent/browser/status',
+    summary: 'Status of the agent\'s browser',
     handler: async () => json(await headlessBrowser().status()),
   },
   {
     method: 'GET',
     path: '/agent/browser/screenshot',
+    summary: 'Screenshot of the agent\'s browser',
     handler: async (_req, _params, url) => {
       const sessionId = url.searchParams.get('sessionId') || AGENT_SESSION_ID;
       if (!SESSION_ID_RE.test(sessionId)) return errorJson('Invalid sessionId');
@@ -48,6 +50,7 @@ export const browserRoutes: AgentRoute[] = [
   {
     method: 'POST',
     path: '/agent/browser/stop',
+    summary: 'Close the agent\'s browser',
     handler: async () => {
       const stopped = await headlessBrowser().stop('stopped from the app');
       return json({ ok: true, stopped });

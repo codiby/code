@@ -68,11 +68,13 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/memory/settings',
+    summary: 'Memory settings',
     handler: () => json(memoryStatus()),
   },
   {
     method: 'PUT',
     path: '/agent/memory/settings',
+    summary: 'Update memory settings',
     handler: guarded(async (req) => {
       const body = await objectBody(req);
       const daily = body.dailyRotation;
@@ -96,6 +98,7 @@ registerRoutes([
   {
     method: 'POST',
     path: '/agent/memory/rotate',
+    summary: 'Rotate the memory log',
     handler: () => {
       if (!isAgentEnabled()) throw new HttpError(409, 'The agent is off on this host');
       const { started } = rotateNow();
@@ -106,6 +109,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/memory',
+    summary: 'What the agent remembers',
     handler: guarded((_req, _params, url) => {
       const query = queryParam(url);
       const kindParam = url.searchParams.get('kind');
@@ -124,6 +128,7 @@ registerRoutes([
   {
     method: 'POST',
     path: '/agent/memory',
+    summary: 'Add a memory',
     handler: guarded(async (req) => {
       const body = await objectBody(req);
       const { item, created } = addMemory({ content: body.content, kind: body.kind, tags: body.tags, pinned: body.pinned, source: 'owner' });
@@ -133,6 +138,7 @@ registerRoutes([
   {
     method: 'PATCH',
     path: '/agent/memory/:id',
+    summary: 'Edit a memory',
     handler: guarded(async (req, params) => {
       const body = await objectBody(req);
       const item = updateMemory(params.id, { content: body.content, kind: body.kind, tags: body.tags, pinned: body.pinned });
@@ -142,6 +148,7 @@ registerRoutes([
   {
     method: 'DELETE',
     path: '/agent/memory/:id',
+    summary: 'Forget a memory',
     handler: guarded((_req, params) => {
       forgetMemory(params.id);
       return json({ ok: true });
@@ -150,6 +157,7 @@ registerRoutes([
   {
     method: 'GET',
     path: '/agent/people',
+    summary: 'People the agent knows',
     handler: guarded((_req, _params, url) => {
       const query = queryParam(url);
       return json({ people: query ? findPeople(query, 50) : listPeople() });
@@ -158,6 +166,7 @@ registerRoutes([
   {
     method: 'POST',
     path: '/agent/people',
+    summary: 'Add a person',
     handler: guarded(async (req) => {
       const body = await objectBody(req);
       const person = createPerson({ name: body.name, aliases: body.aliases, relation: body.relation, handles: body.handles, notes: body.notes });
@@ -167,6 +176,7 @@ registerRoutes([
   {
     method: 'PATCH',
     path: '/agent/people/:id',
+    summary: 'Edit a person',
     handler: guarded(async (req, params) => {
       const body = await objectBody(req);
       const person = updatePerson(params.id, { name: body.name, aliases: body.aliases, relation: body.relation, handles: body.handles, notes: body.notes }, 'replace');
@@ -176,6 +186,7 @@ registerRoutes([
   {
     method: 'DELETE',
     path: '/agent/people/:id',
+    summary: 'Remove a person',
     handler: guarded((_req, params) => {
       deletePerson(params.id);
       return json({ ok: true });
