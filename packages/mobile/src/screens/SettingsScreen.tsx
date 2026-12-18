@@ -14,6 +14,7 @@ import { setupCommand } from '../config/hub';
 import type { ServerEntry } from '../config/servers';
 import { ScreenLayout } from './ScreenLayout';
 import { RenameHostSheet } from './RenameHostSheet';
+import { HostQueueSheet } from './HostQueueSheet';
 
 /** Fuera del JSX: un literal ahí dentro dispara `no-inline-styles`. */
 const MONO = { fontFamily: 'monospace' } as const;
@@ -37,6 +38,7 @@ export function SettingsScreen() {
     signOut,
   } = useServers();
   const [renaming, setRenaming] = useState<ServerEntry | null>(null);
+  const [queueOf, setQueueOf] = useState<ServerEntry | null>(null);
   const [hostCode, setHostCode] = useState<{ code: string; expiresAt: number } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [theme, setTheme] = useState<ThemePreference>('system');
@@ -76,6 +78,7 @@ export function SettingsScreen() {
 
   const hostActions = (server: ServerEntry) => {
     Alert.alert(server.name || 'Host', undefined, [
+      { text: 'Queue', onPress: () => setQueueOf(server) },
       { text: 'Rename', onPress: () => setRenaming(server) },
       {
         text: 'Remove',
@@ -220,6 +223,7 @@ export function SettingsScreen() {
           <Text className="text-xs font-semibold text-rose-600">Leave this hub</Text>
         </Pressable>
       </ScreenLayout>
+      <HostQueueSheet server={queueOf} onClose={() => setQueueOf(null)} />
       <RenameHostSheet
         server={renaming}
         onClose={() => setRenaming(null)}

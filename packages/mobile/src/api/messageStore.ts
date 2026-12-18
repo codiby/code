@@ -73,7 +73,9 @@ function forDisk(page: CachedPage): CachedPage {
     // son lo único que queda de un mensaje que no llegó.
     .filter(
       message =>
-        !message.id.startsWith('local-') || message.sendState === 'failed',
+        !message.id.startsWith('local-') ||
+        message.sendState === 'failed' ||
+        message.sendState === 'queued',
     )
     .slice(-MAX_STORED_MESSAGES)
     .map(message =>

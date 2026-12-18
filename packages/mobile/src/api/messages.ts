@@ -211,18 +211,27 @@ async function clientHeaders(): Promise<Record<string, string>> {
   };
 }
 
+/**
+ * `queued`: the host was offline and the hub kept the message for it
+ * (docs/hub.md, "Offline queue"); it reaches the session when the host is back.
+ */
 export async function sendMessage(
   baseUrl: string,
   sessionId: string,
   token: string,
   text: string,
   images: MessageImage[] = [],
-): Promise<void> {
+): Promise<{ queued: boolean }> {
   const headers = await clientHeaders();
   return requestJson(
     baseUrl,
     `/sessions/${encodeURIComponent(sessionId)}/messages`,
-    () => undefined,
+    body => ({
+      queued:
+        typeof body === 'object' &&
+        body !== null &&
+        (body as { queued?: unknown }).queued === true,
+    }),
     token,
     {
       method: 'POST',

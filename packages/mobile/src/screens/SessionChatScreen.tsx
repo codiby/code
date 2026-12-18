@@ -76,7 +76,7 @@ import {
   withReplies,
   type MessageReply,
 } from '../lib/messageReply';
-import { useRouteFor } from '../config/ServerConfigContext';
+import { useRouteFor, useServers } from '../config/ServerConfigContext';
 import { avatarColorFor, initialsOf } from '../lib/format';
 import { useInk } from '../theme';
 
@@ -153,6 +153,11 @@ export function SessionChatScreen({
   );
 
   const { baseUrl, token } = useRouteFor(session.serverId);
+  // Offline host: messages still go to the hub, which queues them for it.
+  const { servers } = useServers();
+  const offlineHost = baseUrl.length === 0 ? servers.find(s => s.id === session.serverId) : undefined;
+  const sendBaseUrl = baseUrl || offlineHost?.baseUrl || '';
+  const sendToken = token || offlineHost?.token || '';
   const insets = useSafeAreaInsets();
   const keyboard = useAnimatedKeyboard();
 
@@ -620,13 +625,21 @@ export function SessionChatScreen({
       setIsStreaming(true);
 
       sendQueueRef.current = sendQueueRef.current.then(async () => {
+        let queued = false;
         try {
-          await sendMessage(baseUrl, session.id, token, outgoing, images);
+          const result = await sendMessage(sendBaseUrl, session.id, sendToken, outgoing, images);
+          queued = result?.queued === true;
         } catch {
           // Si el envío no salió, nadie va a mandar `turn_complete` y las luces
           // se quedarían encendidas para siempre.
           setIsStreaming(false);
           setSendState(optimistic.id, 'failed');
+          return;
+        }
+        if (queued) {
+          // Waits at the hub: no turn starts until the host is back.
+          setIsStreaming(false);
+          setSendState(optimistic.id, 'queued');
           return;
         }
         // Confirmado por el bridge: ya no está «enviando», aunque el eco que
@@ -640,7 +653,7 @@ export function SessionChatScreen({
       });
       return Promise.resolve();
     },
-    [baseUrl, session.id, token, sync, socketStatus, setSendState, replies],
+    [sendBaseUrl, sendToken, session.id, sync, socketStatus, setSendState, replies],
   );
 
   // El encargo del chat directo sale una sola vez, aunque la pantalla se
@@ -984,7 +997,7 @@ export function SessionChatScreen({
               onChangeReplies={next => setReplies(next)}
               context={directChat?.context}
               placeholder={directChat ? 'What do you want to do?' : undefined}
-              disabled={isLoading || baseUrl.length === 0 || directChat?.busy}
+              disabled={isLoading || sendBaseUrl.length === 0 || directChat?.busy}
               initialText={draft}
               insertText={insert.text}
               insertNonce={insert.nonce}

@@ -129,6 +129,11 @@ export async function serverForHost(host: string): Promise<ServerEntry | null> {
     loadServers(),
     loadRegistrations(),
   ]);
+  // Pushes from the hub name the host by its hostId, which is the server id.
+  const direct = servers.find(s => s.id === host);
+  if (direct) {
+    return direct;
+  }
   const serverId = serverIdForHost(host, registrations);
   return servers.find(s => s.id === serverId) ?? null;
 }

@@ -18,6 +18,7 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 jest.mock('../src/config/ServerConfigContext', () => ({
   useRouteFor: () => ({ baseUrl: 'http://host', token: 'token' }),
+  useServers: () => ({ servers: [] }),
 }));
 jest.mock('../src/api/useSessionSocket', () => ({
   useSessionSocket: () => ({ status: 'open', isLive: true }),
@@ -145,5 +146,17 @@ test('el encargo del chat directo se envía una sola vez y su burbuja no se pier
   });
   expect(sendMessage).toHaveBeenCalledTimes(1);
   expect(tree.root.findByProps({ children: 'Moved here from Direct chat' })).toBeDefined();
+  await act(async () => tree.unmount());
+});
+
+test('a message accepted by the hub for an offline host shows as queued', async () => {
+  (sendMessage as jest.Mock).mockResolvedValueOnce({ queued: true });
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<SessionChatScreen session={session} onClose={() => {}} />);
+  });
+  await act(async () => tree.root.findByType(Composer).props.onSend('para cuando vuelva', []));
+  const queued = tree.root.findAllByType(MessageBubble).find(b => b.props.message.sendState === 'queued');
+  expect(queued?.props.message.content).toBe('para cuando vuelva');
   await act(async () => tree.unmount());
 });

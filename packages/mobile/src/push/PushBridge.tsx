@@ -7,7 +7,10 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 
+import { Platform } from 'react-native';
+
 import { useServers } from '../config/ServerConfigContext';
+import { registerHubPush } from '../config/hub';
 import {
   handleNotificationEvent,
   handleRemoteMessage,
@@ -45,7 +48,9 @@ export function PushBridge({
 }: {
   readonly onOpen: (request: PushOpenRequest) => void;
 }) {
-  const { servers, routes, isLoaded } = useServers();
+  const { servers, routes, isLoaded, hub } = useServers();
+  const serversRef = useRef(servers);
+  serversRef.current = servers;
   const { token } = usePushState();
   const [pending, setPending] = useState<{
     serverId: string;
@@ -60,7 +65,10 @@ export function PushBridge({
   const requestOpen = useCallback((target: OpenTarget) => {
     loadRegistrations()
       .then(registrations => {
-        const serverId = serverIdForHost(target.host, registrations);
+        // The hub names hosts by id; a host's own pushes by its label.
+        const serverId = serversRef.current.some(s => s.id === target.host)
+          ? target.host
+          : serverIdForHost(target.host, registrations);
         if (serverId !== null) {
           setPending({ serverId, sessionId: target.sessionId, at: Date.now() });
         }
@@ -150,6 +158,22 @@ export function PushBridge({
       offQueued();
     };
   }, [requestOpen]);
+
+  // The hub pushes for every host: tell it this phone's token once per token.
+  const hubRegistered = useRef<string | null>(null);
+  useEffect(() => {
+    if (token === null || hub === null) {
+      return;
+    }
+    const key = `${hub.url}:${hub.deviceId}:${token}`;
+    if (hubRegistered.current === key) {
+      return;
+    }
+    hubRegistered.current = key;
+    registerHubPush(hub, token, Platform.OS === 'ios' ? 'ios' : 'android').catch(() => {
+      hubRegistered.current = null;
+    });
+  }, [token, hub]);
 
   // Register with every host that has a live route. Cheap and idempotent on
   // the bridge (an upsert that also refreshes "last seen").

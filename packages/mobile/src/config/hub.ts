@@ -223,3 +223,53 @@ export function removeHost(hub: HubConfig, hostId: string): Promise<unknown> {
 export function setupCommand(hubUrl: string, code: string): string {
   return `codiby --setup --role host --hub ${hubUrl} --code ${code}`;
 }
+
+/** Where the hub sends its pushes for this phone (null clears it). */
+export function registerHubPush(hub: HubConfig, fcmToken: string | null, platform: 'android' | 'ios'): Promise<unknown> {
+  return requestJson(hub.url, '/hub/push/register', asObject, hub.token, {
+    method: 'POST',
+    body: { fcmToken, platform },
+  });
+}
+
+export interface QueueItem {
+  readonly id: string;
+  readonly kind: string;
+  readonly summary: string;
+  readonly status: 'queued' | 'delivering' | 'delivered' | 'failed' | 'expired' | 'cancelled';
+  readonly createdAt: number;
+  readonly sessionId?: string;
+}
+
+function parseQueueItem(value: unknown): QueueItem | null {
+  if (typeof value !== 'object' || value === null) {
+    return null;
+  }
+  const q = value as Record<string, unknown>;
+  if (typeof q.id !== 'string' || typeof q.status !== 'string') {
+    return null;
+  }
+  return {
+    id: q.id,
+    kind: String(q.kind ?? ''),
+    summary: String(q.summary ?? ''),
+    status: q.status as QueueItem['status'],
+    createdAt: Number(q.createdAt) || 0,
+    ...(typeof q.sessionId === 'string' ? { sessionId: q.sessionId } : {}),
+  };
+}
+
+/** What waits for a host at the hub, and the last orders settled. */
+export function fetchQueue(hub: HubConfig, hostId: string): Promise<QueueItem[]> {
+  return requestJson(hub.url, `/hosts/${encodeURIComponent(hostId)}/queue`, body => {
+    const items = asObject(body).items;
+    return Array.isArray(items) ? items.map(parseQueueItem).filter((q): q is QueueItem => q !== null) : [];
+  }, hub.token);
+}
+
+export function cancelQueued(hub: HubConfig, hostId: string, id: string): Promise<unknown> {
+  return requestJson(hub.url, `/hosts/${encodeURIComponent(hostId)}/queue/${encodeURIComponent(id)}/cancel`, asObject, hub.token, {
+    method: 'POST',
+    body: {},
+  });
+}

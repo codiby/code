@@ -67,7 +67,8 @@ export interface ChatMessage {
    * Solo en las burbujas que manda este teléfono, mientras el bridge no las
    * confirma: `sending` va de camino, `failed` no llegó y se puede reintentar.
    */
-  readonly sendState?: 'sending' | 'failed';
+  /** `queued`: the host was offline; the hub delivers it when the host is back. */
+  readonly sendState?: 'sending' | 'failed' | 'queued';
 }
 
 export interface MessagePage {
