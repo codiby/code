@@ -287,11 +287,13 @@ export function linkMessage(socket: LinkSocket, state: LinkSocketState, raw: str
     const hostId = state.hostId!;
     const needsUpdate = frame.protocolVersion < PROTOCOL_VERSION;
     recordHello(hostId, frame, needsUpdate ? 'needs_update' : 'online');
-    // A host that reconnects replaces its previous link.
+    // A host that reconnects replaces its previous link. The new one goes in
+    // first: Bun can run the old socket's close handler inside close(), and
+    // while it still found itself current it marked the host offline.
     const previous = links.get(hostId);
-    if (previous) { previous.teardown(); previous.close(4409, 'replaced'); }
     const link = new HostLink(hostId, socket);
     links.set(hostId, link);
+    if (previous) { previous.teardown(); previous.close(4409, 'replaced'); }
     state.link = link;
     state.stage = 'ready';
     link.send({ t: 'welcome', hostId, ...(needsUpdate ? { needsUpdate: true } : {}) });

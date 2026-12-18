@@ -125,6 +125,18 @@ describe('hub', () => {
     expect(((await (await get(`/hosts/${hostId}`)).json()) as any).status).toBe('offline');
   });
 
+  test('a host that reconnects stays online', async () => {
+    const first = await scriptedHost(hostId);
+    expect(first.welcome).toMatchObject({ t: 'welcome' });
+    const second = await scriptedHost(hostId);
+    expect(second.welcome).toMatchObject({ t: 'welcome' });
+    await Bun.sleep(150);
+    expect(first.closed()).toMatchObject({ code: 4409 });
+    expect(((await (await get(`/hosts/${hostId}`)).json()) as any).status).toBe('online');
+    second.ws.close();
+    await Bun.sleep(100);
+  });
+
   test('a device that leaves mid-response does not take the hub down', async () => {
     let hostSend: (f: Frame) => void = () => {};
     let requestId = '';
