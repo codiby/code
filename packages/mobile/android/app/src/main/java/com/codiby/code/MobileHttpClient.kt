@@ -69,9 +69,10 @@ object MobileHttpClient {
 
     /**
      * Closes idle pooled sockets (active in-flight requests are untouched).
-     * Safe to call from any thread.
+     * Safe to call from any thread: closing a TLS socket writes close_notify,
+     * which Android refuses on the main thread, so it runs on its own thread.
      */
     fun evictIdle() {
-        connectionPool.evictAll()
+        Thread({ runCatching { connectionPool.evictAll() } }, "codiby-evict-idle").start()
     }
 }
