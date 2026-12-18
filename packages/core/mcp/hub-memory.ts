@@ -278,7 +278,8 @@ async function run(name: string, args: Record<string, unknown>, caller: MemoryCa
       if (args.scope === 'project' && !about.project && !about.projectKey) return text('This session is in no repository: pass `project` (see memory_projects).', true);
       const { memory, existed } = await hub<{ memory: Memory; existed: boolean }>('/memories', {
         content: args.content, kind, tags, pinned, ...about,
-        source: { host: hostname(), session: caller.sessionName, provider: caller.provider },
+        // The hub agent's hostname is its container's id, which tells nobody anything.
+        source: { host: isHubAgent() ? 'Hub' : hostname(), session: caller.sessionName, provider: caller.provider },
       });
       void refreshHubMemory().catch(() => {});
       return text(`${existed ? 'Already known, refreshed' : 'Saved'} [${memory.id}] in ${placeOf(memory)}.`);
