@@ -31,6 +31,15 @@ export interface MessageBubbleProps {
 /** Recorte de seguridad: sin él, un blob base64 monta miles de nodos de texto. */
 const MAX_CHARS = 6000;
 
+/**
+ * Corta en el último salto de línea antes del límite, para no dejar un `**`
+ * o una tabla a medias. Si no hay salto cerca (un blob), corta en seco.
+ */
+export function clipAtLine(content: string, limit: number): string {
+  const cut = content.lastIndexOf('\n', limit);
+  return cut > limit * 0.5 ? content.slice(0, cut) : content.slice(0, limit);
+}
+
 export function MessageBubble({
   message,
   group = null,
@@ -43,6 +52,9 @@ export function MessageBubble({
   const isUser = message.role === 'user';
   const hasGroup = group !== null && group.length > 0;
   const [justCopied, setJustCopied] = useState(false);
+  // Cuántos caracteres se pintan. Crece por tramos al tocar «Show more» para
+  // que un blob enorme no monte de golpe miles de nodos.
+  const [shownChars, setShownChars] = useState(MAX_CHARS);
 
   // Al deseleccionar, el aviso no debe quedar colgado para la próxima vez.
   useEffect(() => {
@@ -73,8 +85,9 @@ export function MessageBubble({
     return null;
   }
 
-  const isClipped = content.length > MAX_CHARS;
-  const text = isClipped ? content.slice(0, MAX_CHARS) : content;
+  const isClipped = content.length > shownChars;
+  const text = isClipped ? clipAtLine(content, shownChars) : content;
+  const hiddenKb = Math.max(1, Math.round((content.length - shownChars) / 1024));
   const canReply =
     Boolean(onReply) && message.role !== 'system' && !message.sendState;
 
@@ -150,9 +163,17 @@ export function MessageBubble({
           )}
 
           {isClipped ? (
-            <Text className="mt-1 text-[11px] italic text-slate-400">
-              … truncated
-            </Text>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel="Show more of this message"
+              onPress={() => setShownChars(n => n + MAX_CHARS * 4)}
+              hitSlop={8}
+              className="mt-1.5 self-start rounded-full bg-slate-500/15 px-3 py-1 active:opacity-60"
+            >
+              <Text className="text-[12px] font-semibold text-slate-400">
+                Show more · {hiddenKb} KB left
+              </Text>
+            </Pressable>
           ) : null}
           {hasGroup ? <ToolGroup entries={group} variant="footer" /> : null}
         </Pressable>
