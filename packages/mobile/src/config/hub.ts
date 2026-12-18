@@ -94,6 +94,27 @@ export function base64url(bytes: Uint8Array): string {
   }
   return out;
 }
+
+/** Inverse of base64url. */
+export function fromBase64url(text: string): Uint8Array {
+  const clean = text.replace(/=+$/, '');
+  const out: number[] = [];
+  let buffer = 0;
+  let bits = 0;
+  for (const ch of clean) {
+    const v = B64URL.indexOf(ch === '+' ? '-' : ch === '/' ? '_' : ch);
+    if (v < 0) {
+      throw new Error('not base64url');
+    }
+    buffer = (buffer << 6) | v;
+    bits += 6;
+    if (bits >= 8) {
+      bits -= 8;
+      out.push((buffer >> bits) & 255);
+    }
+  }
+  return Uint8Array.from(out);
+}
 /* eslint-enable no-bitwise */
 
 /** A fresh Ed25519 key pair, made on the phone; only the public half is sent. */
@@ -269,6 +290,92 @@ export function fetchQueue(hub: HubConfig, hostId: string): Promise<QueueItem[]>
 
 export function cancelQueued(hub: HubConfig, hostId: string, id: string): Promise<unknown> {
   return requestJson(hub.url, `/hosts/${encodeURIComponent(hostId)}/queue/${encodeURIComponent(id)}/cancel`, asObject, hub.token, {
+    method: 'POST',
+    body: {},
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Signed exec (docs/hub.md, "Signed exec")
+// ---------------------------------------------------------------------------
+
+export interface ExecApproval {
+  readonly id: string;
+  readonly hostId: string;
+  readonly hostName: string | null;
+  readonly cmd: string;
+  readonly cwd: string;
+  readonly status: 'pending' | 'approved' | 'denied' | 'expired';
+  readonly createdAt: number;
+  readonly expiresAt: number;
+  readonly nonce: string;
+}
+
+function parseApproval(value: unknown): ExecApproval | null {
+  if (typeof value !== 'object' || value === null) {
+    return null;
+  }
+  const a = value as Record<string, unknown>;
+  const signed = (a.approval ?? {}) as Record<string, unknown>;
+  if (typeof a.id !== 'string' || typeof signed.nonce !== 'string' || typeof signed.cmd !== 'string') {
+    return null;
+  }
+  return {
+    id: a.id,
+    hostId: String(signed.hostId ?? ''),
+    hostName: typeof a.hostName === 'string' ? a.hostName : null,
+    cmd: signed.cmd,
+    cwd: String(signed.cwd ?? ''),
+    status: a.status as ExecApproval['status'],
+    createdAt: Number(a.createdAt) || 0,
+    expiresAt: Number(signed.expiresAt) || 0,
+    nonce: signed.nonce,
+  };
+}
+
+/**
+ * The text a device signs, built here from the fields the owner sees — never
+ * taken from the hub, so what is shown is what is signed. Same text as
+ * packages/core/link/exec.ts.
+ */
+export function execMessage(a: Pick<ExecApproval, 'hostId' | 'cwd' | 'expiresAt' | 'nonce' | 'cmd'>): string {
+  return `codiby-exec:v1\n${a.hostId}\n${a.cwd}\n${a.expiresAt}\n${a.nonce}\n${a.cmd}`;
+}
+
+/** UTF-8 bytes of `text` (no TextEncoder typing in the app's TS lib). */
+function utf8(text: string): Uint8Array {
+  const escaped = unescape(encodeURIComponent(text));
+  const out = new Uint8Array(escaped.length);
+  for (let i = 0; i < escaped.length; i++) {
+    out[i] = escaped.charCodeAt(i);
+  }
+  return out;
+}
+
+export function signExec(secretKey: string, approval: ExecApproval): string {
+  const message = utf8(execMessage(approval));
+  return base64url(ed25519.sign(message, fromBase64url(secretKey)));
+}
+
+export function fetchApprovals(hub: HubConfig): Promise<ExecApproval[]> {
+  return requestJson(hub.url, '/approvals', body => {
+    const list = asObject(body).approvals;
+    return Array.isArray(list) ? list.map(parseApproval).filter((a): a is ExecApproval => a !== null) : [];
+  }, hub.token);
+}
+
+export function approveExec(hub: HubConfig, approval: ExecApproval): Promise<unknown> {
+  if (!hub.secretKey) {
+    throw new ServerError('This phone has no signing key: leave the hub and enroll again');
+  }
+  return requestJson(hub.url, `/approvals/${encodeURIComponent(approval.id)}/approve`, asObject, hub.token, {
+    method: 'POST',
+    body: { signature: signExec(hub.secretKey, approval) },
+  });
+}
+
+export function denyExec(hub: HubConfig, approval: ExecApproval): Promise<unknown> {
+  return requestJson(hub.url, `/approvals/${encodeURIComponent(approval.id)}/deny`, asObject, hub.token, {
     method: 'POST',
     body: {},
   });

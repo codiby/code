@@ -2,6 +2,7 @@ import Clipboard from '@react-native-clipboard/clipboard';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, Text, View } from 'react-native';
 
+import { ExecApprovals } from '../components/ExecApprovals';
 import { HostCard } from '../components/HostCard';
 import { PhoneAccessSection } from '../components/PhoneAccessSection';
 import {
@@ -126,6 +127,7 @@ export function SettingsScreen() {
           {hub ? ` (${hub.url.replace(/^https?:\/\//, '')})` : ''}. Hosts link
           themselves with codiby --setup.
         </Text>
+        <ExecApprovals />
         <View className="mb-2 flex-row items-center justify-between">
           <Text className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">
             Hosts

@@ -92,3 +92,25 @@ describe('enrolamiento', () => {
     );
   });
 });
+
+describe('exec firmado', () => {
+  const { execMessage, signExec, fromBase64url: decode } = jest.requireActual('../src/config/hub') as typeof import('../src/config/hub');
+  const approval = { id: 'a1', hostId: 'h1', hostName: 'Mac', cmd: 'echo «hola» && ls\nwc', cwd: '/srv', status: 'pending' as const, createdAt: 1, expiresAt: 1_800_000_000_000, nonce: 'n-1' };
+
+  test('el mensaje es el mismo texto que firma y verifica el bridge', () => {
+    expect(execMessage(approval)).toBe('codiby-exec:v1\nh1\n/srv\n1800000000000\nn-1\necho «hola» && ls\nwc');
+  });
+
+  test('la firma con la llave del teléfono se verifica con su llave pública', () => {
+    const key = generateDeviceKey();
+    const sig = signExec(key.secretKey, approval);
+    const msg = Uint8Array.from(Buffer.from(execMessage(approval), 'utf8'));
+    expect(ed25519.verify(decode(sig), msg, decode(key.publicKey))).toBe(true);
+    expect(ed25519.verify(decode(sig), Uint8Array.from(Buffer.from(execMessage({ ...approval, cmd: 'rm -rf /' }), 'utf8')), decode(key.publicKey))).toBe(false);
+  });
+
+  test('fromBase64url deshace base64url', () => {
+    const bytes = Uint8Array.from({ length: 33 }, (_, i) => (i * 13) & 255);
+    expect(Array.from(decode(base64url(bytes)))).toEqual(Array.from(bytes));
+  });
+});
