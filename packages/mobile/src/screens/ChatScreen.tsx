@@ -353,6 +353,56 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
     }
   };
 
+  /**
+   * Opens the temporary session on the hub's agent. The hub agent finds
+   * sessions and hosts with its own tools; only its folder is needed.
+   */
+  const openAgentChat = async (): Promise<StartedChat> => {
+    if (!selected) {
+      throw new Error('The hub agent is offline. Try again in a moment.');
+    }
+    const targets = [selected].map(s => ({
+      id: s.id,
+      name: s.name,
+      baseUrl: routes[s.id]!.baseUrl,
+      token: routes[s.id]!.token,
+    }));
+    const context = await loadDirectContext(targets, '');
+    const host = context.hosts.find(h => h.id === selected.id);
+    if (!host?.home) {
+      throw new Error("Could not read the host's folder. Try again.");
+    }
+    const session = await createSession(host.baseUrl, host.token, host.id, {
+      cwd: host.home,
+      name: 'Direct chat',
+      provider,
+      model,
+      disposableTtlMs: DIRECT_TTL_MS,
+    });
+    return { session, context };
+  };
+
+  // Opened ahead, while the user writes: starting the agent's process takes
+  // most of a second, and the first message no longer waits for it.
+  const warm = useRef<{ key: string; chat: Promise<StartedChat | null> } | null>(null);
+  const warmKey = selected ? `${selected.id}|${provider}|${model ?? ''}` : '';
+  const openAgentChatRef = useRef(openAgentChat);
+  openAgentChatRef.current = openAgentChat;
+  useEffect(() => {
+    if (!warmKey || chat || started.current || warm.current?.key === warmKey) {
+      return;
+    }
+    const previous = warm.current;
+    warm.current = { key: warmKey, chat: openAgentChatRef.current().catch(() => null) };
+    // A choice changed before anything was sent: drop the one opened for it.
+    previous?.chat.then(old => {
+      const route = old ? routes[old.session.serverId] : undefined;
+      if (old && route?.baseUrl) {
+        deleteSession(route.baseUrl, route.token, old.session.id).catch(() => undefined);
+      }
+    });
+  }, [warmKey, chat, routes]);
+
   const start = async (text: string, images: MessageImage[]) => {
     if (busyRef.current) {
       throw new Error('Wait for the current send to finish');
@@ -369,31 +419,10 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
     try {
       let pending = started.current;
       if (!pending) {
-        // The hub's agent finds sessions and hosts with its own tools; only
-        // its own folder is needed to open the session.
         setStage('Opening your agent…');
-        const targets = [selected].map(s => ({
-          id: s.id,
-          name: s.name,
-          baseUrl: routes[s.id]!.baseUrl,
-          token: routes[s.id]!.token,
-        }));
-        const context = await loadDirectContext(targets, text);
-        const host = context.hosts.find(h => h.id === selected.id);
-        if (!host?.home) {
-          throw new Error(
-            "Could not read the host's folder. Try again.",
-          );
-        }
-        setStage('Opening your temporary agent…');
-        const session = await createSession(host.baseUrl, host.token, host.id, {
-          cwd: host.home,
-          name: 'Direct chat',
-          provider,
-          model,
-          disposableTtlMs: DIRECT_TTL_MS,
-        });
-        pending = { session, context };
+        const ready = warm.current?.key === warmKey ? await warm.current.chat : null;
+        warm.current = null;
+        pending = ready ?? (await openAgentChat());
         started.current = pending;
         invalidateHome();
       }

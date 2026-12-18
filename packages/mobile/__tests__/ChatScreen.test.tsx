@@ -329,8 +329,11 @@ test('una ruta «here» conserva el chat temporal como sesión normal, sin crear
     card = ReactTestRenderer.create(config.renderDestination([user, done]));
   });
   expect(keepSession).toHaveBeenCalledWith('http://a', 'a', 'temp', 'Rediseño');
-  // Solo existe la sesión temporal: nada nuevo, nada reenviado, nada archivado.
-  expect(createSession).toHaveBeenCalledTimes(1);
+  // Solo sesiones temporales (la de este chat y la que queda lista para el
+  // siguiente): nada nuevo, nada reenviado, nada archivado.
+  for (const call of (createSession as jest.Mock).mock.calls) {
+    expect(call[3]).toMatchObject({ name: 'Direct chat', disposableTtlMs: 3600000 });
+  }
   expect(sendMessage).toHaveBeenCalledTimes(1);
   expect(setSessionStatus).not.toHaveBeenCalled();
   expect(onOpen).toHaveBeenCalledWith(

@@ -116,35 +116,66 @@ export function AssistPanel() {
     return () => sub.remove();
   }, []);
 
+  /**
+   * The session on the hub's agent, opened once per panel. It starts as soon
+   * as the agent is reachable, while the user is still talking, so the agent's
+   * process is up by the time there is something to send.
+   */
+  const opening = useRef<Promise<Chat> | null>(null);
+  const openChat = useCallback((): Promise<Chat> => {
+    if (opening.current) {
+      return opening.current;
+    }
+    const target = routeRef.current;
+    if (!agent || !target?.baseUrl) {
+      return Promise.reject(new Error('The hub agent is offline. Try again in a moment.'));
+    }
+    const promise = (async () => {
+      const [home, choice] = await Promise.all([
+        fetchUserHome(target.baseUrl, target.token),
+        savedDirectChoice(),
+      ]);
+      const session = await createSession(target.baseUrl, target.token, agent.id, {
+        cwd: home,
+        name: 'Voice',
+        provider: choice.provider,
+        model: choice.model,
+        disposableTtlMs: DIRECT_TTL_MS,
+      });
+      const current = { serverId: agent.id, sessionId: session.id };
+      chatRef.current = current;
+      setChat(current);
+      return current;
+    })();
+    opening.current = promise;
+    // A failed open is retried on send.
+    promise.catch(() => {
+      if (opening.current === promise) {
+        opening.current = null;
+      }
+    });
+    return promise;
+  }, [agent]);
+
+  useEffect(() => {
+    if (agent && route?.baseUrl) {
+      openChat().catch(() => undefined);
+    }
+  }, [agent, route?.baseUrl, openChat]);
+
   const ask = useCallback(
     async (text: string) => {
       const target = routeRef.current;
-      if (!agent || !target?.baseUrl) {
+      if (!target?.baseUrl) {
         throw new Error('The hub agent is offline. Try again in a moment.');
       }
       setPhase('sending');
-      let current = chatRef.current;
-      if (!current) {
-        const [home, choice] = await Promise.all([
-          fetchUserHome(target.baseUrl, target.token),
-          savedDirectChoice(),
-        ]);
-        const session = await createSession(target.baseUrl, target.token, agent.id, {
-          cwd: home,
-          name: 'Voice',
-          provider: choice.provider,
-          model: choice.model,
-          disposableTtlMs: DIRECT_TTL_MS,
-        });
-        current = { serverId: agent.id, sessionId: session.id };
-        chatRef.current = current;
-        setChat(current);
-      }
+      const current = await openChat();
       setReply('');
       await sendMessage(target.baseUrl, current.sessionId, target.token, text, []);
       setPhase('answering');
     },
-    [agent],
+    [openChat],
   );
 
   const startListening = useCallback(async () => {
