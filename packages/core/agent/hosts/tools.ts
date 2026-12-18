@@ -1,6 +1,8 @@
 /**
  * The Codiby Agent's tools for the owner's machines (docs/hub.md, "Agent MCP
- * tools"), on the `codiby-code` MCP server, agent session only. They work
+ * tools"), on the `codiby-code` MCP server. Only the hub's agent bridge has
+ * them (it alone has a hub device), and there every session gets them: the
+ * agent's own and the apps' direct chats. They work
  * through the hub as an enrolled device (client.ts): reads and session work
  * go through the proxy, orders for an offline host wait in its queue, and
  * `host_exec` never runs anything itself — it asks the owner's phone for a
@@ -26,20 +28,20 @@ interface Host {
 const HOST = { type: 'string', description: 'Host name (as in hosts_list, case-insensitive) or id.' };
 
 export const HOST_TOOLS: AgentTool[] = [
-  { name: 'hosts_list', scope: 'agent', description: 'The owner\'s machines linked to the hub: name, id, online/offline, version, enabled agents and what each lets you do (read, write, control, exec).', inputSchema: { type: 'object', properties: {} } },
-  { name: 'host_status', scope: 'agent', description: 'One machine in detail, with what waits in its offline queue.', inputSchema: { type: 'object', properties: { host: HOST }, required: ['host'] } },
+  { name: 'hosts_list', scope: 'all', description: 'The owner\'s machines linked to the hub: name, id, online/offline, version, enabled agents and what each lets you do (read, write, control, exec).', inputSchema: { type: 'object', properties: {} } },
+  { name: 'host_status', scope: 'all', description: 'One machine in detail, with what waits in its offline queue.', inputSchema: { type: 'object', properties: { host: HOST }, required: ['host'] } },
   {
-    name: 'host_sessions', scope: 'agent',
+    name: 'host_sessions', scope: 'all',
     description: 'Open sessions on a machine (or on every machine when host is omitted): id, name, folder, agent, status. Works for offline machines too, from their last report.',
     inputSchema: { type: 'object', properties: { host: HOST, query: { type: 'string', description: 'Only sessions whose name or folder contains this.' } } },
   },
   {
-    name: 'host_session_read', scope: 'agent',
+    name: 'host_session_read', scope: 'all',
     description: 'The latest messages of a session on a machine (online only).',
     inputSchema: { type: 'object', properties: { host: HOST, sessionId: { type: 'string' }, limit: { type: 'number', description: 'Default 20, max 100.' } }, required: ['host', 'sessionId'] },
   },
   {
-    name: 'host_session_spawn', scope: 'agent',
+    name: 'host_session_spawn', scope: 'all',
     description: 'Start a session on a machine in a folder, optionally with a first message. Use route_request first if the owner did not say which machine or folder. Queued when the machine is offline.',
     inputSchema: {
       type: 'object',
@@ -54,26 +56,26 @@ export const HOST_TOOLS: AgentTool[] = [
     },
   },
   {
-    name: 'host_session_send', scope: 'agent',
+    name: 'host_session_send', scope: 'all',
     description: 'Send a message to a session on a machine. Queued (and delivered when it is back, within 24 h) if the machine is offline.',
     inputSchema: { type: 'object', properties: { host: HOST, sessionId: { type: 'string' }, text: { type: 'string' } }, required: ['host', 'sessionId', 'text'] },
   },
-  { name: 'host_session_stop', scope: 'agent', description: 'Stop the running turn of a session on a machine.', inputSchema: { type: 'object', properties: { host: HOST, sessionId: { type: 'string' } }, required: ['host', 'sessionId'] } },
+  { name: 'host_session_stop', scope: 'all', description: 'Stop the running turn of a session on a machine.', inputSchema: { type: 'object', properties: { host: HOST, sessionId: { type: 'string' } }, required: ['host', 'sessionId'] } },
   {
-    name: 'host_permission_respond', scope: 'agent',
+    name: 'host_permission_respond', scope: 'all',
     description: 'Answer a permission request of an agent session on a machine (its requestId comes with the request).',
     inputSchema: { type: 'object', properties: { host: HOST, requestId: { type: 'string' }, allow: { type: 'boolean' } }, required: ['host', 'requestId', 'allow'] },
   },
-  { name: 'host_update', scope: 'agent', description: 'Update a machine\'s Codiby bridge to the latest release and restart it. Queued if offline (the latest update wins).', inputSchema: { type: 'object', properties: { host: HOST }, required: ['host'] } },
+  { name: 'host_update', scope: 'all', description: 'Update a machine\'s Codiby bridge to the latest release and restart it. Queued if offline (the latest update wins).', inputSchema: { type: 'object', properties: { host: HOST }, required: ['host'] } },
   {
-    name: 'host_exec', scope: 'agent',
+    name: 'host_exec', scope: 'all',
     description: 'Ask to run a shell command on a machine. Never runs directly: the owner sees the exact command, machine and folder on their phone and signs it; the machine checks that signature. Returns the approval to wait for.',
     inputSchema: { type: 'object', properties: { host: HOST, cmd: { type: 'string' }, cwd: { type: 'string', description: 'Absolute folder; the host\'s home when omitted.' } }, required: ['host', 'cmd'] },
   },
-  { name: 'host_queue', scope: 'agent', description: 'What waits for an offline machine, and the last orders delivered.', inputSchema: { type: 'object', properties: { host: HOST }, required: ['host'] } },
-  { name: 'host_queue_cancel', scope: 'agent', description: 'Cancel an order still waiting in a machine\'s queue.', inputSchema: { type: 'object', properties: { host: HOST, id: { type: 'string' } }, required: ['host', 'id'] } },
+  { name: 'host_queue', scope: 'all', description: 'What waits for an offline machine, and the last orders delivered.', inputSchema: { type: 'object', properties: { host: HOST }, required: ['host'] } },
+  { name: 'host_queue_cancel', scope: 'all', description: 'Cancel an order still waiting in a machine\'s queue.', inputSchema: { type: 'object', properties: { host: HOST, id: { type: 'string' } }, required: ['host', 'id'] } },
   {
-    name: 'route_request', scope: 'agent',
+    name: 'route_request', scope: 'all',
     description: 'Pick the machine and folder for a request ("fix the login bug in the web app"): ranks the folders of open sessions on every machine by how well they match, preferring online machines. Returns the best candidates with a reason; ask the owner when it is a close call.',
     inputSchema: { type: 'object', properties: { request: { type: 'string' } }, required: ['request'] },
   },

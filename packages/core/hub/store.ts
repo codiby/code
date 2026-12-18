@@ -171,11 +171,14 @@ export interface PublicHost {
   createdAt: number;
   /** Raw Ed25519 public key: devices check the host's signature on direct channels with it. */
   publicKey: string;
+  /** The hub's own agent bridge: where the apps' direct chat runs. */
+  agent: boolean;
 }
 
 function publicHost(h: HubHostRecord): PublicHost {
   return {
     publicKey: h.publicKey,
+    agent: !!h.isAgent,
     id: h.id, name: h.name, status: h.status as HostStatus, version: h.version, protocolVersion: h.protocolVersion,
     permissions: JSON.parse(h.permissions), providers: JSON.parse(h.providers), lastSeenAt: h.lastSeenAt, createdAt: h.createdAt,
   };
@@ -184,7 +187,7 @@ function publicHost(h: HubHostRecord): PublicHost {
 export function enrollHost(input: { name: string; publicKey: string; permissions: HostPermissions }, now = Date.now()): PublicHost {
   const row: HubHostRecord = {
     id: randomUUID(), name: input.name, publicKey: input.publicKey, permissions: JSON.stringify(input.permissions),
-    version: null, protocolVersion: null, providers: '[]', status: 'offline', lastSeenAt: null, createdAt: now,
+    version: null, protocolVersion: null, providers: '[]', status: 'offline', isAgent: false, lastSeenAt: null, createdAt: now,
   };
   database.insert(hubHosts).values(row).run();
   return publicHost(row);
@@ -215,8 +218,9 @@ export function removeHost(id: string): boolean {
 }
 
 /** What a host said in its `hello`, and that it is now connected. */
-export function recordHello(id: string, hello: { version: string; protocolVersion: number; name?: string; permissions: HostPermissions; providers: string[] }, status: HostStatus, now = Date.now()): void {
+export function recordHello(id: string, hello: { version: string; protocolVersion: number; name?: string; agent?: boolean; permissions: HostPermissions; providers: string[] }, status: HostStatus, now = Date.now()): void {
   database.update(hubHosts).set({
+    isAgent: hello.agent === true,
     version: hello.version, protocolVersion: hello.protocolVersion, permissions: JSON.stringify(hello.permissions),
     providers: JSON.stringify(hello.providers), status, lastSeenAt: now,
   }).where(eq(hubHosts.id, id)).run();

@@ -409,6 +409,8 @@ export const hubHosts = sqliteTable('hub_hosts', {
   providers: text('providers').notNull().default('[]'),
   /** 'online' | 'offline' | 'needs_update' */
   status: text('status').notNull().default('offline'),
+  /** The hub's own agent bridge: the apps' direct chat runs there. */
+  isAgent: integer('is_agent', { mode: 'boolean' }).notNull().default(false),
   lastSeenAt: integer('last_seen_at'),
   createdAt: integer('created_at').notNull(),
 });

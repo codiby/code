@@ -25,6 +25,7 @@ const issuedCode = z.object({
 const hubHost = z.object({
   id: z.string(),
   publicKey: z.string().describe('Raw Ed25519, base64url: the host signs its end of a direct channel with it.'),
+  agent: z.boolean().describe('The hub\'s own agent bridge: where the apps\' direct chat runs.'),
   name: z.string(),
   status: z.enum(['online', 'offline', 'needs_update']),
   version: z.string().nullable(),

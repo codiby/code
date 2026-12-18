@@ -27,7 +27,7 @@ export interface LinkedBridge {
   fetch(req: Request, env: { viaHub: true }): Response | Promise<Response>;
   websocket: WebSocketHandler<any>;
   scopeOf: ScopeLookup;
-  hello(): { version: string; name: string; providers: string[]; sessionsSummary?: { total: number; running: number } };
+  hello(): { version: string; name: string; providers: string[]; agent?: boolean; sessionsSummary?: { total: number; running: number } };
 }
 
 /** `ServerWebSocket` look-alike handed to the bridge's handlers for one channel. */

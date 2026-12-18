@@ -1653,6 +1653,7 @@ startHubLink({
     version: APP_VERSION,
     name: hostname(),
     providers: enabledProviders(listProviders()),
+    ...(process.env.CODIBY_HUB_AGENT === '1' ? { agent: true } : {}),
     sessionsSummary: { total: sessions.size, running: [...sessions.values()].filter((s) => s.ready).length },
   }),
 });

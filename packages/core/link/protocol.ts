@@ -65,6 +65,8 @@ export const frameSchema = z.discriminatedUnion('t', [
     version: z.string(),
     protocolVersion: z.number().int(),
     name: z.string().optional(),
+    /** The Codiby Agent's own bridge on the hub (CODIBY_HUB_AGENT=1): where the apps' direct chat runs. */
+    agent: z.boolean().optional(),
     permissions,
     providers: z.array(z.string()),
     sessionsSummary: z.object({ total: z.number().int(), running: z.number().int() }).optional(),
