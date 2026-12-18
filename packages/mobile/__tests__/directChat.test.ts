@@ -188,7 +188,7 @@ test('consulta ambos hosts y conserva resultados cuando uno no responde', async 
           { id: 'same-id', name: 'App', cwd: '/a/app', status: 'open' },
           { id: 'temp', name: 'Chat directo', disposable_ttl_ms: 3600000 },
         ]
-      : url.endsWith('/user-home')
+      : url.endsWith('/folders/home')
       ? { home: '/a' }
       : { messages: [], hasMore: false };
     return { ok: true, status: 200, json: async () => json } as Response;

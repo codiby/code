@@ -153,7 +153,7 @@ export function parseProjects(raw: unknown): ProjectDef[] | null {
 }
 
 /**
- * `PUT /preferences` mezcla por clave (`Object.assign` en el bridge), así que
+ * `POST /preferences/update` mezcla por clave (`Object.assign` en el bridge), así que
  * mandar solo los anclados no toca los grupos ni el resto de la configuración.
  * El servidor difunde el cambio por WebSocket, así que el escritorio se entera.
  */
@@ -164,7 +164,7 @@ export function savePinned(
 ): Promise<void> {
   return requestJson(
     baseUrl,
-    '/preferences',
+    '/preferences/update',
     body => {
       if (asRecord(body).ok !== true) {
         throw new ServerError('The server rejected the change');
@@ -172,7 +172,7 @@ export function savePinned(
       return undefined;
     },
     token,
-    { method: 'PUT', body: { pinnedSessionIds: pinnedIds } },
+    { method: 'POST', body: { pinnedSessionIds: pinnedIds } },
   );
 }
 
@@ -187,7 +187,7 @@ export function savePinnedGroups(
 ): Promise<void> {
   return requestJson(
     baseUrl,
-    '/preferences',
+    '/preferences/update',
     body => {
       if (asRecord(body).ok !== true) {
         throw new ServerError('The server rejected the change');
@@ -195,7 +195,7 @@ export function savePinnedGroups(
       return undefined;
     },
     token,
-    { method: 'PUT', body: { pinnedGroupIds } },
+    { method: 'POST', body: { pinnedGroupIds } },
   );
 }
 
@@ -298,7 +298,7 @@ export async function applyGrouping(
 
   await requestJson(
     baseUrl,
-    '/preferences',
+    '/preferences/update',
     body => {
       if (asRecord(body).ok !== true) {
         throw new ServerError('The server rejected the change');
@@ -309,7 +309,7 @@ export async function applyGrouping(
     // `tabGroups` va entero y con los objetos originales intactos, por lo mismo
     // que en `moveSessionsToGroup`: cada grupo guarda además `cwd`, `portless`
     // y `envVars`, y reconstruirlo desde lo que la app parsea los borraría.
-    { method: 'PUT', body: { tabGroupMap: map, tabGroups: rawGroups } },
+    { method: 'POST', body: { tabGroupMap: map, tabGroups: rawGroups } },
   );
 }
 
@@ -368,7 +368,7 @@ export async function moveSessionsToGroup(
 
   await requestJson(
     baseUrl,
-    '/preferences',
+    '/preferences/update',
     body => {
       if (asRecord(body).ok !== true) {
         throw new ServerError('The server rejected the change');
@@ -377,7 +377,7 @@ export async function moveSessionsToGroup(
     },
     token,
     {
-      method: 'PUT',
+      method: 'POST',
       body:
         created === null
           ? { tabGroupMap: map }

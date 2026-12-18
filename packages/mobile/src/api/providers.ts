@@ -73,7 +73,7 @@ export function listDirs(
   const prefix = path.endsWith('/') ? path : `${path}/`;
   return requestJson(
     baseUrl,
-    `/ls?prefix=${encodeURIComponent(prefix)}`,
+    `/files/complete?prefix=${encodeURIComponent(prefix)}`,
     body =>
       Array.isArray(body)
         ? body.filter((item): item is string => typeof item === 'string')
@@ -89,7 +89,7 @@ export function fetchUserHome(
 ): Promise<string> {
   return requestJson(
     baseUrl,
-    '/user-home',
+    '/folders/home',
     body => {
       const raw = asRecord(body);
       return typeof raw?.home === 'string' ? raw.home : '/';

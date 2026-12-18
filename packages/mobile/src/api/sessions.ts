@@ -131,10 +131,10 @@ export function renameSession(
 ): Promise<void> {
   return requestJson(
     baseUrl,
-    `/sessions/${encodeURIComponent(sessionId)}`,
+    `/sessions/${encodeURIComponent(sessionId)}/update`,
     () => undefined,
     token,
-    { method: 'PATCH', body: { name } },
+    { method: 'POST', body: { name } },
   );
 }
 
@@ -150,10 +150,10 @@ export function keepSession(
 ): Promise<void> {
   return requestJson(
     baseUrl,
-    `/sessions/${encodeURIComponent(sessionId)}`,
+    `/sessions/${encodeURIComponent(sessionId)}/update`,
     () => undefined,
     token,
-    { method: 'PATCH', body: { disposable: false, name } },
+    { method: 'POST', body: { disposable: false, name } },
   );
 }
 
@@ -169,10 +169,10 @@ export function setSessionStatus(
 ): Promise<void> {
   return requestJson(
     baseUrl,
-    `/sessions/${encodeURIComponent(sessionId)}`,
+    `/sessions/${encodeURIComponent(sessionId)}/update`,
     () => undefined,
     token,
-    { method: 'PATCH', body: { status } },
+    { method: 'POST', body: { status } },
   );
 }
 
@@ -187,10 +187,10 @@ export function deleteSession(
 ): Promise<void> {
   return requestJson(
     baseUrl,
-    `/sessions/${encodeURIComponent(sessionId)}`,
+    `/sessions/${encodeURIComponent(sessionId)}/delete`,
     () => undefined,
     token,
-    { method: 'DELETE' },
+    { method: 'POST' },
   );
 }
 

@@ -60,7 +60,7 @@ export async function requestJson<T>(
   parse: (body: unknown) => T,
   token: string = '',
   init: {
-    method?: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+    method?: 'GET' | 'POST';
     body?: unknown;
     /** Por defecto 8 s; un envío con imágenes por una red lenta necesita más. */
     timeoutMs?: number;
