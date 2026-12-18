@@ -349,7 +349,9 @@ export function MobileChat({
         body: blob,
       });
       if (!res.ok) {
-        const msg = await res.text().catch(() => `HTTP ${res.status}`);
+        const raw = await res.text().catch(() => '');
+        let msg = raw;
+        try { msg = (JSON.parse(raw) as { error?: string }).error ?? raw; } catch {}
         throw new Error(msg || `HTTP ${res.status}`);
       }
       const { transcript } = (await res.json()) as { transcript?: string };

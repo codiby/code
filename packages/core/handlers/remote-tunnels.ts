@@ -17,7 +17,7 @@
  *   GET    /remote-tunnels/:id/status      → { status, lastError }
  *   POST   /remote-tunnels/:id/disconnect
  *   POST   /remote-tunnels/:id/probe       → probeRemoteHealth
- *   GET    /remote-tunnels/:id/forwards    → [{ localPort, remotePort }]
+ *   GET    /remote-tunnels/:id/forwards    → [{ localPort, remotePort, label? }]
  *   POST   /remote-tunnels/:id/forwards    { remotePort, localPort?, label? } → { localPort }
  *   DELETE /remote-tunnels/:id/forwards?localPort=&remotePort=
  *   GET    /remote-tunnels/events          → text/event-stream of { remoteId, status, lastError, port }

@@ -1,4 +1,4 @@
-import { exec } from 'child_process';
+import { exec, execFile } from 'child_process';
 import { promisify } from 'util';
 import { existsSync, realpathSync, rmSync } from 'fs';
 import { basename, dirname, isAbsolute, join, relative, resolve } from 'path';
@@ -6,6 +6,7 @@ import { corsHeaders } from '../config/config';
 import { detectPackageManager } from './files';
 
 const pExec = promisify(exec);
+const pExecFile = promisify(execFile);
 
 /** Run a git/shell command *off* the event loop. Mirrors the old `execSync`
  *  calls (shell semantics, cwd, timeout, throws on non-zero exit) but never
@@ -23,6 +24,24 @@ export async function runShell(cmd: string, cwd?: string, timeout = 5000): Promi
   return stdout as string;
 }
 
+/** Run a program with an argv array, never through a shell: for any command
+ *  that carries a path, ref or other value a caller sent. Same contract as
+ *  `runShell` (stdout, throws on non-zero exit). */
+export async function runCommand(file: string, args: string[], cwd?: string, timeout = 5000): Promise<string> {
+  const { stdout } = await pExecFile(file, args, {
+    cwd,
+    encoding: 'utf-8',
+    timeout,
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return stdout as string;
+}
+
+/** `git <args>` in `cwd`, without a shell. */
+export function git(args: string[], cwd: string, timeout = 5000): Promise<string> {
+  return runCommand('git', args, cwd, timeout);
+}
+
 /** Where the current branch was created, read from its reflog entry
  *  ("branch: Created from <ref>"). `sha` is the commit the branch started at;
  *  `parent` is the ref it was cut from when that ref still exists and isn't
@@ -34,7 +53,7 @@ export async function branchOrigin(root: string): Promise<{ sha: string; parent:
   if (!branch) return null;
   let entry = '';
   try {
-    const out = await runShell(`git reflog show --format="%H %gs" ${JSON.stringify('refs/heads/' + branch)}`, root);
+    const out = await git(['reflog', 'show', '--format=%H %gs', `refs/heads/${branch}`], root);
     entry = out.trim().split('\n').pop() || '';
   } catch {}
   const m = entry.match(/^([0-9a-f]{40}) branch: Created from (.+)$/i);
@@ -44,7 +63,7 @@ export async function branchOrigin(root: string): Promise<{ sha: string; parent:
   if (parent === 'HEAD' || parent === branch || /^[0-9a-f]{7,40}$/i.test(parent)) parent = null;
   if (parent) {
     try {
-      await runShell(`git rev-parse --verify --quiet ${JSON.stringify(parent + '^{commit}')}`, root);
+      await git(['rev-parse', '--verify', '--quiet', `${parent}^{commit}`], root);
     } catch { parent = null; }
   }
   return { sha, parent };
@@ -69,12 +88,12 @@ export async function baseDiffRef(root: string, base: string): Promise<string | 
   for (const ref of new Set(candidates)) {
     let mb = '';
     try {
-      mb = (await runShell(`git merge-base ${JSON.stringify(ref)} HEAD`, root)).trim();
+      mb = (await git(['merge-base', '--end-of-options', ref, 'HEAD'], root)).trim();
     } catch {}
     if (!mb || mb === best) continue;
     if (!best) { best = mb; continue; }
     try {
-      await runShell(`git merge-base --is-ancestor ${JSON.stringify(best)} ${JSON.stringify(mb)}`, root);
+      await git(['merge-base', '--is-ancestor', best, mb], root);
       best = mb;
     } catch {}
   }
@@ -83,10 +102,10 @@ export async function baseDiffRef(root: string, base: string): Promise<string | 
 
 /** Per-file added/deleted line counts from `git diff --numstat <args>`, keyed by
  *  repo-root-relative path. Binary files report `-` and map to 0/0. */
-async function numstatMap(root: string, args: string): Promise<Map<string, { additions: number; deletions: number }>> {
+async function numstatMap(root: string, args: string[]): Promise<Map<string, { additions: number; deletions: number }>> {
   const m = new Map<string, { additions: number; deletions: number }>();
   try {
-    const out = await runShell(`git diff --numstat ${args}`.trim(), root);
+    const out = await git(['diff', '--numstat', ...args], root);
     for (const line of out.split('\n')) {
       if (!line) continue;
       const parts = line.split('\t');
@@ -114,9 +133,9 @@ export async function handleGitModified(root: string, base?: string | null): Pro
       const ref = (await baseDiffRef(root, base)) || base;
       let changed: string[] = [];
       try {
-        changed = (await runShell(`git diff --name-only ${JSON.stringify(ref)}`, root)).split('\n').filter(Boolean);
+        changed = (await git(['diff', '--name-only', ref], root)).split('\n').filter(Boolean);
       } catch {}
-      const stats = await numstatMap(root, JSON.stringify(ref));
+      const stats = await numstatMap(root, [ref]);
       const untracked = (await runShell('git ls-files --others --exclude-standard', root)).split('\n').filter(Boolean);
       const untrackedSet = new Set(untracked.map(f => resolve(gitTop, f)));
       const result: ModifiedFile[] = [];
@@ -135,8 +154,8 @@ export async function handleGitModified(root: string, base?: string | null): Pro
     const staged = (await runShell('git diff --name-only --cached', root)).split('\n').filter(Boolean);
     const untracked = (await runShell('git ls-files --others --exclude-standard', root)).split('\n').filter(Boolean);
 
-    const stagedStats = await numstatMap(root, '--cached');
-    const unstagedStats = await numstatMap(root, '');
+    const stagedStats = await numstatMap(root, ['--cached']);
+    const unstagedStats = await numstatMap(root, []);
 
     const result: ModifiedFile[] = [];
     const stagedSet = new Set<string>();
@@ -166,14 +185,31 @@ export async function handleGitModified(root: string, base?: string | null): Pro
 }
 
 /** Single-quote a path for the shell, the way `/git-stage` does. */
-function shellQuote(p: string): string {
-  return `'${p.replace(/'/g, "'\\''")}'`;
-}
 
 /** Throw away working-tree changes for `files` (absolute paths): tracked files
  *  are restored from the index (`git checkout --`), untracked ones are deleted
  *  from disk. Paths outside the repo are ignored rather than trusted. This is
  *  destructive and unrecoverable for untracked files, so the UI confirms first. */
+/** `git add` (or `git reset HEAD` to unstage) the given repo-relative files.
+ *  A path that resolves outside the repo is dropped, as in discard; it is
+ *  checked lexically, since a deleted file (staging its removal) has nothing
+ *  on disk to resolve. */
+export async function handleGitStage(root: string, files: string[], unstage = false): Promise<Response> {
+  try {
+    const gitTop = (await runShell('git rev-parse --show-toplevel', root)).trim();
+    if (!gitTop) return Response.json({ error: 'not a git repo' }, { status: 400, headers: corsHeaders });
+    const inside = files.filter((f) => {
+      const rel = relative(gitTop, resolve(gitTop, f));
+      return !!rel && !rel.startsWith('..') && !isAbsolute(rel);
+    });
+    if (!inside.length) return Response.json({ error: 'no files inside the repository' }, { status: 400, headers: corsHeaders });
+    await git(unstage ? ['reset', 'HEAD', '--', ...inside] : ['add', '--', ...inside], gitTop);
+    return Response.json({ ok: true }, { headers: corsHeaders });
+  } catch (e: any) {
+    return Response.json({ error: e.message || String(e) }, { status: 500, headers: corsHeaders });
+  }
+}
+
 export async function handleGitDiscard(root: string, files: string[]): Promise<Response> {
   try {
     const gitTop = (await runShell('git rev-parse --show-toplevel', root)).trim();
@@ -202,7 +238,7 @@ export async function handleGitDiscard(root: string, files: string[]): Promise<R
     const remove = rels.filter(f => untracked.has(f));
 
     if (restore.length) {
-      await runShell(`git checkout -- ${restore.map(shellQuote).join(' ')}`, gitTop);
+      await git(['checkout', '--', ...restore], gitTop);
     }
     for (const f of remove) rmSync(join(topReal, f), { force: true, recursive: true });
 

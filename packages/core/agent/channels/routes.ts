@@ -309,10 +309,12 @@ function handleLateReply(req: Request, params: Record<string, string>): Response
 // Routes
 // ---------------------------------------------------------------------------
 
+/** Restarts the channel and returns its view; 404 if it was removed meanwhile. */
 async function afterChange(id: string) {
   await restartChannel(id);
   const cfg = getChannelConfig(id);
-  return cfg ? channelView(cfg) : null;
+  if (!cfg) throw new HttpError(404, 'Channel was removed');
+  return channelView(cfg);
 }
 
 const channelViewSchema = z.object({
@@ -414,7 +416,7 @@ export function registerChannelRoutes(): void {
       path: '/agent/channels/:id',
       summary: 'Update a channel',
       body: channelPatchSchema,
-      response: channelViewSchema.nullable(),
+      response: channelViewSchema,
       // Swaps bot tokens and callback URLs (where replies, approvals included, are sent).
       sensitive: true,
       handler: async (req, params) => {
@@ -447,7 +449,7 @@ export function registerChannelRoutes(): void {
       method: 'POST',
       path: '/agent/channels/:id/restart',
       summary: 'Restart a channel',
-      response: channelViewSchema.nullable(),
+      response: channelViewSchema,
       handler: async (_req, params) => {
         const cfg = requireChannel(params.id!);
         return json(await afterChange(cfg.id));
@@ -474,7 +476,7 @@ export function registerChannelRoutes(): void {
       path: '/agent/channels/:id/pairings/:chatId',
       summary: 'Pair a chat as the channel\'s owner',
       body: z.object({ approve: z.boolean().describe('False rejects the pairing request.') }),
-      response: z.object({ ok: z.literal(true), channel: channelViewSchema.optional() }),
+      response: z.object({ ok: z.literal(true), channel: channelViewSchema }),
       // Approving a pairing makes a chat the owner.
       sensitive: true,
       handler: async (req, params) => {
@@ -487,7 +489,8 @@ export function registerChannelRoutes(): void {
         if (!/^-?\d{1,20}$/.test(chatId)) throw new HttpError(400, 'Invalid chat id');
         if (!approve) {
           rejectPairing(cfg.id, chatId);
-          return json({ ok: true });
+          // Same shape as an approval: the channel as it now stands.
+          return json({ ok: true, channel: channelView(getChannelConfig(cfg.id) ?? cfg) });
         }
         try {
           approvePairing(cfg.id, chatId);

@@ -507,7 +507,7 @@ export async function removePortForward(
   log(`[ssh-tunnel:${remoteId}] forward -L ${localPort}:localhost:${remotePort}`);
 }
 
-export function listActiveForwards(remoteId: string): Array<{ localPort: number; remotePort: number }> {
+export function listActiveForwards(remoteId: string): Array<{ localPort: number; remotePort: number; label?: string }> {
   const state = tunnels.get(remoteId);
   if (!state) return [];
   return [...state.activeForwards.values()];

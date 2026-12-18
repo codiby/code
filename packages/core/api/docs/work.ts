@@ -508,13 +508,13 @@ export const workDocs: RouteDocs = {
   'POST /sessions/:id/proposals/:pid/approve': {
     tags: ['Requirements'],
     summary: 'Approve a proposal and apply it',
-    description: '409 when the proposal was already resolved.',
+    description: '404 when the session or proposal does not exist; 409 when the proposal was already resolved.',
     response: z.object({ ...snapshotShape, proposal }),
   },
   'POST /sessions/:id/proposals/:pid/reject': {
     tags: ['Requirements'],
     summary: 'Reject a proposal',
-    description: '409 when the proposal was already resolved.',
+    description: '404 when the session or proposal does not exist; 409 when the proposal was already resolved.',
     response: z.object({ ...snapshotShape, proposal }),
   },
 

@@ -5,15 +5,10 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, readFileSync, rmSync } from 'fs';
-import { tmpdir } from 'os';
-import { join } from 'path';
 import { routeDocs } from './route-docs';
+import { startTestBridge, type TestBridge } from './test-bridge';
 
-const ENTRY = join(import.meta.dir, '..', 'index.ts');
-const home = mkdtempSync(join(tmpdir(), 'codiby-api-'));
-const portFile = join(home, 'server.port');
-let proc: ReturnType<typeof Bun.spawn> | null = null;
+let bridge: TestBridge;
 let base = '';
 let spec: any;
 
@@ -27,28 +22,12 @@ function operations(): Record<string, any> {
 }
 
 beforeAll(async () => {
-  const env: Record<string, string> = {
-    ...process.env as Record<string, string>,
-    HOME: home,
-    CODIBY_DATA_DIR: join(home, 'data'),
-    CODIBY_DATABASE_FILE: join(home, 'data', 'database.sqlite'),
-    CLAUDE_UI_PORT: '0',
-    CLAUDE_UI_HOST: '127.0.0.1',
-    CODIBY_CODE_PORT_FILE: portFile,
-  };
-  delete env.NODE_ENV;
-  proc = Bun.spawn(['bun', ENTRY, '--spawned-by=service'], { env, stdout: 'ignore', stderr: 'ignore' });
-  for (let i = 0; i < 150 && !base; i++) {
-    try { base = `http://127.0.0.1:${readFileSync(portFile, 'utf8').trim()}`; } catch { await Bun.sleep(100); }
-  }
-  if (!base) throw new Error('bridge did not start');
+  bridge = await startTestBridge();
+  base = bridge.base;
   spec = await (await fetch(`${base}/docs/openapi.json`)).json();
 }, 30_000);
 
-afterAll(() => {
-  proc?.kill();
-  rmSync(home, { recursive: true, force: true });
-});
+afterAll(() => bridge?.stop());
 
 describe('generated OpenAPI document', () => {
   test('every route has docs', () => {

@@ -215,7 +215,7 @@ export const filesDocs: RouteDocs = {
     description: 'Creates an empty file, or one directory (parents must exist). 409 when the path exists.',
     body: z.object({
       path: z.string().describe('Absolute path.'),
-      kind: z.enum(['file', 'dir']).describe('Any value other than "dir" creates a file.'),
+      kind: z.enum(['file', 'dir']).optional().describe('Default "file"; any other value is a 400.'),
     }),
     response: ok,
   },

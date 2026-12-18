@@ -98,19 +98,21 @@ type VoiceSettingsBody = Partial<Omit<VoiceSettings, 'elevenlabs'>> & {
 export function applyVoiceSettings(body: VoiceSettingsBody): void {
   const current = loadVoiceSettings();
   const speed = Number(body.ttsSpeed);
-  const el = body.elevenlabs ?? {};
+  const el = (body.elevenlabs && typeof body.elevenlabs === 'object' ? body.elevenlabs : {}) as NonNullable<VoiceSettingsBody['elevenlabs']>;
+  // Strings from the form; anything else counts as not sent.
+  const text = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
   saveVoiceSettings({
     ttsProvider: body.ttsProvider === 'elevenlabs' ? 'elevenlabs' : body.ttsProvider === 'deepgram' ? 'deepgram' : current.ttsProvider,
     ttsSpeed: Number.isFinite(speed) && speed > 0 ? speed : current.ttsSpeed,
-    deepgramVoice: (body.deepgramVoice ?? '').trim() || current.deepgramVoice,
+    deepgramVoice: text(body.deepgramVoice) || current.deepgramVoice,
     sendAfterMs: Number.isFinite(Number(body.sendAfterMs)) && Number(body.sendAfterMs) >= 0
       ? Math.round(Number(body.sendAfterMs))
       : current.sendAfterMs,
     fastAgent: typeof body.fastAgent === 'boolean' ? body.fastAgent : current.fastAgent,
     elevenlabs: {
       apiKey: nextSecretValue(current.elevenlabs.apiKey, el.apiKey, el.clearApiKey),
-      voiceId: (el.voiceId ?? current.elevenlabs.voiceId).trim(),
-      modelId: (el.modelId ?? '').trim() || current.elevenlabs.modelId,
+      voiceId: typeof el.voiceId === 'string' ? el.voiceId.trim() : current.elevenlabs.voiceId,
+      modelId: text(el.modelId) || current.elevenlabs.modelId,
     },
   });
 }

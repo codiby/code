@@ -7,9 +7,9 @@
  *
  * The agent drives these through the `ui_forward_port` MCP tools; this is the
  * same thing for the popover, so a user can publish a port the agent forgot to
- * or take one down without asking. Distinct from ./port-forwards.ts, which
- * tunnels a *remote* machine's port back here over SSH — this one pushes a
- * local port out to a browser somewhere else. See network/port-forward.ts.
+ * or take one down without asking. Distinct from the remote tunnels' forwards
+ * (handlers/remote-tunnels.ts), which bring a *remote* machine's port back here
+ * over SSH — this one pushes a local port out to a browser somewhere else. See network/port-forward.ts.
  */
 
 import { corsHeaders } from '../config/config';

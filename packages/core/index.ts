@@ -83,7 +83,7 @@ import {
   handleUpdateBoard,
   handleUpdateStatus,
 } from './handlers/boards';
-import { linkInboxSession, listOpenInbox, markInboxDone, markInboxRead, pruneInbox, setInboxBroadcaster } from './inbox/store';
+import { linkInboxSession, listOpenInbox, getInboxItem, markInboxDone, markInboxRead, pruneInbox, setInboxBroadcaster } from './inbox/store';
 import { configureSlack, disconnectSlack, moveSlackConnection, setSlackBroadcaster, slackOpenDm, slackReact, slackReply, slackStatuses, slackThread, SLACK_MANIFEST, startSlack } from './inbox/slack';
 import { searchEmoji } from './inbox/emoji';
 import { declineReview, pollPullRequests, startPullRequestPolling } from './inbox/github';
@@ -160,7 +160,7 @@ import {
   getTerminalOutput,
   removeTerminal,
 } from './handlers/terminals';
-import { handleGitModified, handleGitInfo, handleGhPrs, handleGitBranches, handleGitDiscard, baseDiffRef, runShell } from './handlers/git';
+import { handleGitModified, handleGitInfo, handleGhPrs, handleGitBranches, handleGitDiscard, handleGitStage, baseDiffRef, git, runShell } from './handlers/git';
 import { handleGitCheckout, type CheckoutRequest } from './handlers/git-checkout';
 import { APP_VERSION } from './config/version';
 import { BOOT_COMMIT, handleSelfUpdate, selfUpdateSupport } from './handlers/self-update';
@@ -1637,6 +1637,21 @@ const localUiOnly = gate(
   () => new Response('Forbidden', { status: 403, headers: corsHeaders }),
 );
 
+/**
+ * The request's JSON body when it is an object, else null: for handlers that
+ * read fields off the body, so a missing, malformed, `null` or array body
+ * answers 400 (`badBody()`) instead of throwing.
+ */
+async function jsonObject<T extends object = Record<string, unknown>>(c: Context<BridgeEnv>): Promise<T | null> {
+  try {
+    const body = await c.req.raw.json();
+    return body && typeof body === 'object' && !Array.isArray(body) ? body as T : null;
+  } catch {
+    return null;
+  }
+}
+const badBody = () => Response.json({ error: 'A JSON object body is required' }, { status: 400, headers: corsHeaders });
+
 // Log requests (skip noisy endpoints). Clients pass the bearer token as ?t=…;
 // the log keeps the request, never the token.
 const QUIET_PATHS = new Set(['/health', '/file-index', '/git-modified', '/fonts.css']);
@@ -1670,11 +1685,16 @@ app.post('/automations/:id/runs/:runId/cancel', (c) => handleCancelAutomationRun
 
 // ── Inbox ──────────────────────────────────────────────────────────────────
 app.get('/inbox', () => Response.json(listOpenInbox(), { headers: corsHeaders }));
-app.post('/inbox/:id/done', (c) => Response.json({ ok: markInboxDone(c.req.param('id')) }, { headers: corsHeaders }));
-app.post('/inbox/:id/read', (c) => Response.json({ ok: markInboxRead(c.req.param('id')) }, { headers: corsHeaders }));
+// An unknown item is a 404. `ok: false` on a known one means it already was
+// done / read (the calls are idempotent).
+const inboxItemMissing = (id: string) => !getInboxItem(id) && Response.json({ error: 'Inbox item not found' }, { status: 404, headers: corsHeaders });
+app.post('/inbox/:id/done', (c) => inboxItemMissing(c.req.param('id')) || Response.json({ ok: markInboxDone(c.req.param('id')) }, { headers: corsHeaders }));
+app.post('/inbox/:id/read', (c) => inboxItemMissing(c.req.param('id')) || Response.json({ ok: markInboxRead(c.req.param('id')) }, { headers: corsHeaders }));
 app.post('/inbox/:id/session', async (c) => {
+  const missing = inboxItemMissing(c.req.param('id'));
+  if (missing) return missing;
   const body = await c.req.json().catch(() => ({})) as { sessionId?: string };
-  if (!body.sessionId) return Response.json({ error: 'sessionId required' }, { status: 400, headers: corsHeaders });
+  if (!body?.sessionId) return Response.json({ error: 'sessionId required' }, { status: 400, headers: corsHeaders });
   return Response.json({ ok: linkInboxSession(c.req.param('id'), body.sessionId) }, { headers: corsHeaders });
 });
 app.post('/inbox/refresh', async () => { await pollPullRequests(); return Response.json({ ok: true }, { headers: corsHeaders }); });
@@ -1702,6 +1722,9 @@ app.post('/integrations/slack/:id/move', async (c) => {
 });
 app.get('/integrations/slack/:id/thread', async (c) => {
   const u = new URL(c.req.url);
+  if (!u.searchParams.get('channel') || !u.searchParams.get('ts')) {
+    return Response.json({ error: 'channel and ts are required' }, { status: 400, headers: corsHeaders });
+  }
   try {
     const limit = Number(u.searchParams.get('limit')) || undefined;
     const msgs = await slackThread(c.req.param('id'), u.searchParams.get('channel') ?? '', u.searchParams.get('ts') ?? '', u.searchParams.get('threadTs') || null, limit);
@@ -1744,6 +1767,8 @@ app.get('/integrations/slack-emoji', (c) => Response.json(searchEmoji(new URL(c.
 // Decline a review request: take yourself off the PR's reviewers on GitHub,
 // then close the item.
 app.post('/inbox/:id/decline-review', async (c) => {
+  const missing = inboxItemMissing(c.req.param('id'));
+  if (missing) return missing;
   try {
     await declineReview(c.req.param('id'));
     return Response.json({ ok: true }, { headers: corsHeaders });
@@ -2066,6 +2091,7 @@ app.post('/sessions/:id/provider', async (c) => {
 app.post('/sessions/:id/clear', async (c) => {
   const sid = c.req.param('id');
   const resp = await handleClearSession(sid);
+  if (!resp.ok) return resp;
   // Tell every connected UI to drop its in-memory chat for this session
   // before pushing the updated session list.
   const clearedMsg = JSON.stringify({ type: 'session_cleared', sessionId: sid });
@@ -2078,7 +2104,7 @@ app.patch('/sessions/:id', async (c) => {
   const req = c.req.raw;
   const sid = c.req.param('id');
   const wasDisposable = !!sessions.get(sid)?.disposableTtlMs;
-  const resp = await handleRenameSession(sid, req);
+  const resp = await handleRenameSession(sid, req, server.port!);
   // A kept disposable leaves the Disposables folder and sits loose, like any
   // session started outside a project.
   if (wasDisposable && !sessions.get(sid)?.disposableTtlMs) {
@@ -2235,6 +2261,7 @@ app.post('/sessions/:id/terminals', async (c) => {
     cols: body.cols,
     rows: body.rows,
     command: body.command,
+    label: body.label,
     terminalName: body.terminalName,
   });
   if (!result.ok) {
@@ -2273,7 +2300,10 @@ app.post('/sessions/:id/messages', async (c) => {
   // The phone and remote renderers post here: a person typing, so barge in.
   const origin = messageOriginFromRequest(req, server.requestIP(req)?.address);
   const result = await sendMessageToSession(sid, body.text ?? '', body.images, { bargeIn: true, origin });
-  return Response.json(result, { headers: corsHeaders });
+  // A failed send is an error status, not a 200 with `ok: false`: clients that
+  // only check the status (the phone) would otherwise report it as sent.
+  const status = result.ok ? 200 : result.error === 'Session not found' ? 404 : 503;
+  return Response.json(result, { status, headers: corsHeaders });
 });
 
 // Sessions the previous run left mid-turn (see session/interrupted.ts). The
@@ -2300,8 +2330,9 @@ app.post('/interrupted-sessions/resume', async (c) => {
 });
 
 app.post('/interrupted-sessions/dismiss', async (c) => {
-  const body = await c.req.json().catch(() => ({})) as { ids?: string[] };
-  clearInterruptedTurns(Array.isArray(body.ids) ? body.ids : undefined);
+  const body = await c.req.json().catch(() => ({})) as { ids?: unknown };
+  // No `ids`: dismiss them all. Otherwise only the string ids in the list.
+  clearInterruptedTurns(Array.isArray(body?.ids) ? body.ids.filter((id): id is string => typeof id === 'string') : undefined);
   return Response.json({ ok: true }, { headers: corsHeaders });
 });
 
@@ -2313,7 +2344,9 @@ app.delete('/sessions/:id', async (c) => {
   // ?worktree=1 → also remove the git worktree (when cwd looks like one).
   const purge = url.searchParams.get('purge') === '1';
   const removeWorktree = url.searchParams.get('worktree') === '1';
-  const resp = handleDeleteSession(sid, purge, removeWorktree);
+  const resp = await handleDeleteSession(sid, purge, removeWorktree);
+  // A refused delete (unknown session, the main session) keeps everything.
+  if (!resp.ok) return resp;
   // Drop the session's resource folder (photos/mockups/…) along with it.
   purgeSessionResources(sid);
   broadcastSessionList();
@@ -2321,11 +2354,14 @@ app.delete('/sessions/:id', async (c) => {
 });
 
 app.post('/save-commands', async (c) => {
-  const body = await c.req.raw.json() as { sessionId: string; commands: string[] };
-  if (!body.sessionId) return Response.json({ error: 'sessionId required' }, { status: 400, headers: corsHeaders });
+  const body = await jsonObject<{ sessionId?: string; commands?: unknown }>(c);
+  if (!body?.sessionId) return Response.json({ error: 'sessionId required' }, { status: 400, headers: corsHeaders });
+  if (body.commands !== undefined && !(Array.isArray(body.commands) && body.commands.every((x) => typeof x === 'string'))) {
+    return Response.json({ error: 'commands must be a list of strings' }, { status: 400, headers: corsHeaders });
+  }
   const session = sessions.get(body.sessionId);
   if (!session) return Response.json({ error: 'not found' }, { status: 404, headers: corsHeaders });
-  session.savedCommands = body.commands || [];
+  session.savedCommands = (body.commands as string[] | undefined) ?? [];
   saveSessions();
   return Response.json({ ok: true }, { headers: corsHeaders });
 });
@@ -2587,9 +2623,12 @@ app.post('/file-rename', async (c) => {
 });
 app.post('/file-new', async (c) => {
   try {
-    const body = await c.req.raw.json() as { path: string; kind: 'file' | 'dir' };
-    if (!body.path || !body.kind) return Response.json({ error: 'path and kind required' }, { status: 400, headers: corsHeaders });
-    return body.kind === 'dir' ? handleCreateDir(body.path) : handleCreateFile(body.path);
+    const body = await jsonObject<{ path?: string; kind?: string }>(c);
+    if (!body?.path) return Response.json({ error: 'path required' }, { status: 400, headers: corsHeaders });
+    // Older clients (the native app's "new file") send only the path: a file.
+    const kind = body.kind ?? 'file';
+    if (kind !== 'file' && kind !== 'dir') return Response.json({ error: 'kind must be "file" or "dir"' }, { status: 400, headers: corsHeaders });
+    return kind === 'dir' ? handleCreateDir(body.path) : handleCreateFile(body.path);
   } catch (e: any) {
     return Response.json({ error: e.message }, { status: 500, headers: corsHeaders });
   }
@@ -2614,11 +2653,12 @@ app.get('/file-original', async (c) => {
   const base = url.searchParams.get('base');
   try {
     const cwd = dirname(filePath);
-    const relPath = (await runShell(`git ls-files --full-name "${filePath}"`, cwd)).trim();
+    // argv, not a shell: `path` and `base` come from the caller.
+    const relPath = (await git(['ls-files', '--full-name', '--', filePath], cwd)).trim();
     if (!relPath) return Response.json({ path: filePath, content: '' }, { headers: corsHeaders });
     let ref = 'HEAD';
     if (base) ref = (await baseDiffRef(cwd, base)) || 'HEAD';
-    const content = await runShell(`git show ${JSON.stringify(ref)}:"${relPath}"`, cwd);
+    const content = await git(['show', `${ref}:${relPath}`], cwd, 15000);
     return Response.json({ path: filePath, content }, { headers: corsHeaders });
   } catch {
     return Response.json({ path: filePath, content: '' }, { headers: corsHeaders });
@@ -2630,25 +2670,21 @@ app.get('/git-modified', async (c) => {
   if (!root) return Response.json({ error: 'root required' }, { status: 400, headers: corsHeaders });
   return await handleGitModified(root, url.searchParams.get('base'));
 });
+/** `files` as a non-empty list of strings, or null. */
+const fileList = (files: unknown): string[] | null =>
+  Array.isArray(files) && files.length && files.every((f) => typeof f === 'string') ? files : null;
+
 app.post('/git-stage', async (c) => {
-  const body = await c.req.raw.json() as { root: string; files: string[]; unstage?: boolean };
-  if (!body.root || !body.files?.length) return Response.json({ error: 'root and files required' }, { status: 400, headers: corsHeaders });
-  try {
-    const gitTop = (await runShell('git rev-parse --show-toplevel', body.root)).trim();
-    const cmd = body.unstage ? 'git reset HEAD --' : 'git add --';
-    await runShell(
-      `${cmd} ${body.files.map(f => `'${f.replace(/'/g, "'\\''")}'`).join(' ')}`,
-      gitTop,
-    );
-    return Response.json({ ok: true }, { headers: corsHeaders });
-  } catch (e: any) {
-    return Response.json({ error: e.message }, { status: 500, headers: corsHeaders });
-  }
+  const body = await jsonObject<{ root?: unknown; files?: unknown; unstage?: unknown }>(c);
+  const files = fileList(body?.files);
+  if (!body || typeof body.root !== 'string' || !body.root || !files) return Response.json({ error: 'root and files required' }, { status: 400, headers: corsHeaders });
+  return await handleGitStage(body.root, files, body.unstage === true);
 });
 app.post('/git-discard', async (c) => {
-  const body = await c.req.raw.json() as { root: string; files: string[] };
-  if (!body.root || !body.files?.length) return Response.json({ error: 'root and files required' }, { status: 400, headers: corsHeaders });
-  return await handleGitDiscard(body.root, body.files);
+  const body = await jsonObject<{ root?: unknown; files?: unknown }>(c);
+  const files = fileList(body?.files);
+  if (!body || typeof body.root !== 'string' || !body.root || !files) return Response.json({ error: 'root and files required' }, { status: 400, headers: corsHeaders });
+  return await handleGitDiscard(body.root, files);
 });
 app.get('/git-info', async (c) => {
   const dirPath = new URL(c.req.url).searchParams.get('path');
@@ -2661,7 +2697,9 @@ app.get('/git-branches', async (c) => {
   return await handleGitBranches(cwd);
 });
 app.post('/git-checkout', async (c) => {
-  const { cwd, ...req } = await c.req.raw.json() as CheckoutRequest & { cwd: string };
+  const body = await jsonObject<CheckoutRequest & { cwd: string }>(c);
+  if (!body) return badBody();
+  const { cwd, ...req } = body;
   if (!cwd || !req.branch) return Response.json({ error: 'cwd and branch required' }, { status: 400, headers: corsHeaders });
   return await handleGitCheckout(cwd, req);
 });
@@ -2687,8 +2725,14 @@ app.get('/pr-review-threads', (c) => {
   const url = new URL(c.req.url);
   return handlePrReviewThreads(url.searchParams.get('number'), url.searchParams.get('cwd') || CWD);
 });
-app.post('/pr-comment', async (c) => handlePrComment(await c.req.raw.json()));
-app.post('/pr-merge', async (c) => handlePrMerge(await c.req.raw.json()));
+app.post('/pr-comment', async (c) => {
+  const body = await jsonObject(c);
+  return body ? handlePrComment(body as Parameters<typeof handlePrComment>[0]) : badBody();
+});
+app.post('/pr-merge', async (c) => {
+  const body = await jsonObject(c);
+  return body ? handlePrMerge(body as Parameters<typeof handlePrMerge>[0]) : badBody();
+});
 
 // ── PR Links ─────────────────────────────────────────────────────────────────
 // A session holds a *list* of PRs, not one: work that spans two repos produces
@@ -2701,7 +2745,13 @@ app.get('/pr-link/:sessionId', (c) => {
 });
 app.put('/pr-link/:sessionId', async (c) => {
   const sessionId = c.req.param('sessionId');
-  const body = await c.req.raw.json() as PRLink | { links: PRLink[] };
+  const body = await jsonObject<PRLink | { links: PRLink[] }>(c);
+  if (!body) return badBody();
+  const isLink = (l: unknown) => !!l && typeof l === 'object' && Number.isInteger((l as PRLink).prNumber) && (l as PRLink).prNumber > 0;
+  const list = (body as { links?: unknown }).links;
+  if (Array.isArray(list) ? !list.every(isLink) : !isLink(body)) {
+    return Response.json({ error: 'Each link needs a positive integer prNumber' }, { status: 400, headers: corsHeaders });
+  }
   // `{ links: [...] }` replaces the list wholesale; a bare link is an upsert.
   const links = Array.isArray((body as { links?: PRLink[] }).links)
     ? setPRLinks(sessionId, (body as { links: PRLink[] }).links)
@@ -2735,6 +2785,7 @@ app.post('/session-checklist/:sessionId', async (c) => {
   return Response.json({ ok: true, checklist: checklistToJSON(res.checklist) }, { headers: corsHeaders });
 });
 app.get('/session-checklist/:sessionId', (c) => {
+  if (!sessions.has(c.req.param('sessionId'))) return Response.json({ error: 'Session not found' }, { status: 404, headers: corsHeaders });
   return Response.json({ checklist: checklistToJSON(getChecklist(c.req.param('sessionId'))) }, { headers: corsHeaders });
 });
 app.delete('/pr-link/:sessionId', (c) => {
@@ -2753,7 +2804,10 @@ app.post('/mcp-servers', (c) => handleAddMcpServer(c.req.raw));
 app.delete('/mcp-servers/:name', (c) => {
   const url = new URL(c.req.url);
   const name = c.req.param('name'); // Hono already URL-decodes path params.
-  const scope = url.searchParams.get('scope') === 'project' ? 'project' : 'user';
+  // A mistyped scope must not fall through to deleting from the user config.
+  const scopeParam = url.searchParams.get('scope') ?? 'user';
+  if (scopeParam !== 'user' && scopeParam !== 'project') return Response.json({ error: 'scope must be "user" or "project"' }, { status: 400, headers: corsHeaders });
+  const scope = scopeParam;
   return handleRemoveMcpServer(name, scope, url.searchParams.get('cwd'));
 });
 // The bridge's own MCP server (Streamable HTTP transport) — all methods.
@@ -2826,13 +2880,13 @@ app.post('/deepgram/transcribe', async (c) => {
   try {
     const buf = new Uint8Array(await c.req.raw.arrayBuffer());
     if (buf.byteLength === 0) {
-      return new Response('empty audio body', { status: 400, headers: corsHeaders });
+      return Response.json({ error: 'empty audio body' }, { status: 400, headers: corsHeaders });
     }
     const { transcript, detectedLanguage, durationSec } = await transcribeAudioBuffer(buf);
     return Response.json({ transcript, detectedLanguage, durationSec }, { headers: corsHeaders });
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
-    return new Response(msg, { status: 500, headers: corsHeaders });
+    return Response.json({ error: msg }, { status: 500, headers: corsHeaders });
   }
 });
 
@@ -2852,7 +2906,8 @@ app.get('/tailscale/settings', () => {
   }, { headers: corsHeaders });
 });
 app.put('/tailscale/settings', async (c) => {
-  const body = await c.req.raw.json() as { funnelEnabled?: boolean };
+  const body = await jsonObject<{ funnelEnabled?: boolean }>(c);
+  if (!body) return badBody();
   const enabled = !!body.funnelEnabled;
   let error: string | null = null;
   if (enabled) {
@@ -2882,7 +2937,8 @@ app.put('/tailscale/settings', async (c) => {
 // ── Preferences ───────────────────────────────────────────────────────────────
 app.get('/preferences', () => Response.json(loadPreferences(), { headers: corsHeaders }));
 app.put('/preferences', async (c) => {
-  const body = await c.req.raw.json() as Record<string, unknown>;
+  const body = await jsonObject(c);
+  if (!body) return badBody();
   const before = 'defaultModels' in body ? getDefaultModels() : null;
   updatePreferences(body);
   if (before) void applyDefaultModels(before);
@@ -2901,7 +2957,10 @@ app.put('/keybindings', async (c) => {
   // PUT replaces the whole overrides map (not a merge) so removing a key on the
   // client genuinely deletes the override. The body is the full overrides
   // object: command id → chord, or null to force-unbind.
-  const body = await c.req.raw.json() as Record<string, string | null>;
+  const body = await jsonObject<Record<string, string | null>>(c);
+  if (!body || !Object.values(body).every((v) => v === null || typeof v === 'string')) {
+    return Response.json({ error: 'Body must map command ids to a chord string or null' }, { status: 400, headers: corsHeaders });
+  }
   saveKeybindings(body);
   broadcastKeybindings(body);
   return Response.json({ ok: true }, { headers: corsHeaders });
@@ -2920,7 +2979,8 @@ app.get('/claude-hooks', (c) => {
   }
 });
 app.put('/claude-hooks', async (c) => {
-  const body = await c.req.raw.json() as { scope?: 'global' | 'project'; cwd?: string; hooks?: ClaudeHooks };
+  const body = await jsonObject<{ scope?: 'global' | 'project'; cwd?: string; hooks?: ClaudeHooks }>(c);
+  if (!body) return badBody();
   try {
     const result = writeClaudeHooks(body.scope || 'global', body.cwd, body.hooks || {});
     return Response.json({ ok: true, ...result }, { headers: corsHeaders });
@@ -2941,7 +3001,8 @@ app.get('/debug/targets', async (c) => {
   return Response.json(targets, { headers: corsHeaders });
 });
 app.post('/debug/connect', async (c) => {
-  const body = await c.req.raw.json() as Record<string, unknown>;
+  // An empty body connects to the default target (127.0.0.1:9229).
+  const body = await jsonObject(c) ?? {};
   const host = (body.host as string) || '127.0.0.1';
   const port = (body.port as number) || 9229;
   const targetId = body.targetId as string | undefined;
@@ -2950,7 +3011,8 @@ app.post('/debug/connect', async (c) => {
   return Response.json({ connectionId: conn.id, host: conn.host, port: conn.port, targetId: conn.targetId }, { headers: corsHeaders });
 });
 app.post('/debug/disconnect', async (c) => {
-  const body = await c.req.raw.json() as Record<string, unknown>;
+  const body = await jsonObject(c);
+  if (!body) return badBody();
   const connectionId = body.connectionId as string;
   if (connectionId) disconnectTarget(connectionId);
   return Response.json({ ok: true }, { headers: corsHeaders });
@@ -3135,6 +3197,14 @@ app.get('/debug/ws/:connectionId{.+}', (c) => {
 
 app.notFound(() => new Response('Not found', { status: 404 }));
 
+// A handler that throws answers JSON, like the handlers' own errors: 400 when
+// the body wasn't JSON, 500 otherwise.
+app.onError((err, c) => {
+  if (err instanceof SyntaxError) return Response.json({ error: 'Request body must be JSON' }, { status: 400, headers: corsHeaders });
+  logError(`[http] ${c.req.method} ${c.req.path} failed: ${err instanceof Error ? err.stack || err.message : err}`);
+  return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500, headers: corsHeaders });
+});
+
 const server = Bun.serve({
   port: PORT,
   hostname: HOST,
@@ -3238,8 +3308,6 @@ const server = Bun.serve({
 
     message(ws, message) {
       const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
-
-      if (type === 'terminal') return;
 
       if (type === 'voice') {
         voiceMessage(ws, message as string | Uint8Array);

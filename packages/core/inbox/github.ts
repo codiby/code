@@ -5,7 +5,7 @@
  * PRs — and closes items the search stops returning (reviewed, fixed).
  */
 
-import { runShell } from '../handlers/git';
+import { runCommand } from '../handlers/git';
 import { addInboxItem, closeMissing, getInboxItem, markInboxDone, refreshInboxContext, type InboxInput } from './store';
 
 interface GhPr {
@@ -43,9 +43,9 @@ export function prToItem(pr: GhPr, kind: 'review_requested' | 'checks_failing'):
   };
 }
 
-async function search(args: string): Promise<GhPr[] | null> {
+async function search(...args: string[]): Promise<GhPr[] | null> {
   try {
-    return JSON.parse(await runShell(`gh search prs ${args} --state=open --json ${FIELDS} --limit 50`, undefined, 20_000)) as GhPr[];
+    return JSON.parse(await runCommand('gh', ['search', 'prs', ...args, '--state=open', '--json', FIELDS, '--limit', '50'], undefined, 20_000)) as GhPr[];
   } catch {
     return null;   // gh missing, not logged in, offline: leave what's there
   }
@@ -54,7 +54,7 @@ async function search(args: string): Promise<GhPr[] | null> {
 export async function pollPullRequests(): Promise<void> {
   const [review, failing] = await Promise.all([
     search('--review-requested=@me'),
-    search('--author=@me --checks=failure'),
+    search('--author=@me', '--checks=failure'),
   ]);
   if (!review || !failing) return;
   const items = [...review.map(p => prToItem(p, 'review_requested')), ...failing.map(p => prToItem(p, 'checks_failing'))];
@@ -73,6 +73,6 @@ export function startPullRequestPolling(): void {
 export async function declineReview(itemId: string): Promise<void> {
   const item = getInboxItem(itemId);
   if (!item || item.source !== 'pr' || item.kind !== 'review_requested' || !item.url) throw new Error('Not a review request');
-  await runShell(`gh pr edit ${JSON.stringify(item.url)} --remove-reviewer @me`, undefined, 20_000);
+  await runCommand('gh', ['pr', 'edit', item.url, '--remove-reviewer', '@me'], undefined, 20_000);
   markInboxDone(itemId);
 }

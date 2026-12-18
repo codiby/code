@@ -190,6 +190,18 @@ const agentMessageSchema = z.object({
   handledAt: z.number().nullable(),
 });
 
+/** The keys PUT /agent/config may change; each one optional. */
+const agentConfigPatchSchema = z.object({
+  enabled: z.boolean(),
+  persona: personaSchema.partial(),
+  owner: ownerSchema.partial(),
+  workspaceDir: z.string(),
+  quietHours: quietHoursSchema.partial(),
+  preferredChannel: z.string().nullable(),
+  provider: z.string().nullable().describe('A registered provider name.'),
+  model: z.string().nullable(),
+}).partial();
+
 registerRoutes([
   {
     method: 'GET',
@@ -254,22 +266,19 @@ registerRoutes([
     path: '/agent/config',
     summary: 'Update the agent configuration',
     description: 'Partial update: only the keys sent change, and nested objects (persona, owner, quietHours) are merged. Other keys are ignored. Returns the new configuration.',
-    body: z.object({
-      enabled: z.boolean(),
-      persona: personaSchema.partial(),
-      owner: ownerSchema.partial(),
-      workspaceDir: z.string(),
-      quietHours: quietHoursSchema.partial(),
-      preferredChannel: z.string().nullable(),
-      provider: z.string().nullable().describe('A registered provider name.'),
-      model: z.string().nullable(),
-    }).partial(),
+    body: agentConfigPatchSchema,
     response: agentConfigSchema,
     // Who the agent obeys (owner ids) lives here.
     sensitive: true,
     handler: async (req) => {
       const body = await readBody<Record<string, unknown>>(req);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new HttpError(400, 'Body must be a JSON object');
+      // Every key is type-checked here, not only by the store's normalizer.
+      const checked = agentConfigPatchSchema.safeParse(body);
+      if (!checked.success) {
+        const issue = checked.error.issues[0]!;
+        throw new HttpError(400, `${issue.path.join('.') || 'body'}: ${issue.message}`);
+      }
       const before = loadAgentConfig();
       const allowed = ['enabled', 'persona', 'owner', 'workspaceDir', 'quietHours', 'preferredChannel', 'provider', 'model'];
       const patch: Record<string, unknown> = {};

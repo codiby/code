@@ -98,6 +98,9 @@ export async function handleSearch(
         '--threads', '0',
         caseFlagRg(caseMode),
       ];
+      // The same folders the grep fallback skips, so both backends agree on
+      // what a search covers (rg would otherwise only drop what .gitignore lists).
+      for (const d of EXCLUDE_DIRS) args.push('-g', `!**/${d}/**`);
       for (const g of ignoreGlobs) {
         if (g) args.push('-g', `!${g}`);
       }

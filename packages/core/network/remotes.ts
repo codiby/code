@@ -159,14 +159,17 @@ export function updateRemote(id: string, patch: Partial<AddRemoteInput>): Remote
   };
   const err = validateRemoteInput(merged, id);
   if (err) throw new Error(err.message);
+  // Compared as numbers: a client may send the port as a string ("3111"), and
+  // that must not count as a change that unpins the remote's identity.
+  const bunPort = Number(merged.bunPort ?? cur.bunPort);
   const next: Remote = {
     ...cur,
     name: merged.name.trim(),
     alias: merged.alias.trim(),
-    bunPort: Number(merged.bunPort ?? cur.bunPort),
+    bunPort,
     serverAlias: merged.serverAlias || undefined,
     coordination: merged.coordination ?? 'off',
-    hostId: merged.alias !== cur.alias || merged.bunPort !== cur.bunPort || (merged.serverAlias || undefined) !== cur.serverAlias ? undefined : cur.hostId,
+    hostId: merged.alias !== cur.alias || bunPort !== Number(cur.bunPort) || (merged.serverAlias || undefined) !== cur.serverAlias ? undefined : cur.hostId,
     color: !merged.color || merged.color === 'auto' ? cur.color : merged.color,
   };
   remotes.set(id, next);

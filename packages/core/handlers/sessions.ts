@@ -226,7 +226,8 @@ export function handleResumeSession(sessionId: string, port: number): Response {
   return Response.json(sessionToJSON(session, port), { headers: corsHeaders });
 }
 
-export async function handleRenameSession(sessionId: string, req: Request): Promise<Response> {
+/** `port` is the live bridge port, which `ws_url` points at (it can differ from the configured PORT). */
+export async function handleRenameSession(sessionId: string, req: Request, port: number = PORT): Promise<Response> {
   const session = sessions.get(sessionId);
   if (!session) {
     return Response.json({ error: 'Session not found' }, { status: 404, headers: corsHeaders });
@@ -255,7 +256,7 @@ export async function handleRenameSession(sessionId: string, req: Request): Prom
     if (touched) session.updatedAt = Date.now();
     saveSessions();
   } catch {}
-  return Response.json(sessionToJSON(session, PORT), { headers: corsHeaders });
+  return Response.json(sessionToJSON(session, port), { headers: corsHeaders });
 }
 
 export async function handleRestartSession(sessionId: string, port: number): Promise<Response> {
