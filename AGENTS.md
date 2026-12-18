@@ -12,7 +12,7 @@ If the user asks to redeploy the launchd service, run:
 ./scripts/install.sh
 ```
 
-`install.sh` rebuilds both frontends (desktop + mobile), bundles `server.js`, copies everything into `~/.codiby/`, and restarts the LaunchAgent.
+`install.sh` rebuilds both frontends (desktop + mobile), bundles `server.js`, copies everything into `~/.codiby/`, and restarts the service. On macOS that is the LaunchAgent; on Linux and WSL it is the systemd user unit `codiby-code.service` (WSL needs `systemd=true` in `/etc/wsl.conf`). There is no Docker image: the bridge must run on the host, as the user, to reach their CLIs, credentials and files.
 
 To remove the service entirely: `./scripts/uninstall.sh`.
 

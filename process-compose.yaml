@@ -1,12 +1,11 @@
 # Native process orchestration for the Codiby Code server.
 #
-# Same shape as `docker-compose.yml`, except every process runs directly on the
-# host — no container, no volume mounts, no port mapping. That matters here
-# because the bridge server spawns Claude Code, reads `~/.claude`, and drives
-# git worktrees anywhere under `$HOME`; those are the exact things a container
-# makes awkward.
+# Every process runs directly on the host, with no container: the bridge
+# server spawns Claude Code, reads `~/.claude`, and drives git worktrees
+# anywhere under `$HOME`, which a container makes awkward.
 #
-# This is the production entrypoint: install, build once, serve. For local
+# Install, build once, serve. For a long-running per-user service use
+# `scripts/install.sh` (launchd on macOS, systemd on Linux/WSL). For local
 # development with hot rebuilds use `bun run dev` (run.sh) instead.
 #
 #   process-compose up              start (TUI)

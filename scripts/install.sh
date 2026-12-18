@@ -1,13 +1,21 @@
 #!/bin/bash
-# Install or update the Codiby Code bridge server as a macOS launchd service.
-# All runtime data lives under $HOME/.codiby/ — bundled server.js, pinned bun
-# binary, built frontend, logs, and the port-discovery file consumed by the
-# desktop app. Interactive PTYs use Bun.Terminal (Bun >= 1.3.5) directly —
-# no Node helper, no node-pty.
+# Install or update the Codiby Code bridge server as a per-user system service.
 #
-# Safe to re-run: if the service is already bootstrapped under the same label,
-# this script overwrites files in place and reloads the LaunchAgent so the new
-# plist takes effect.
+#   macOS          launchd LaunchAgent   (~/Library/LaunchAgents/com.codiby.code.server.plist)
+#   Linux / WSL    systemd user unit     (~/.config/systemd/user/codiby-code.service)
+#
+# All runtime data lives under $HOME/.codiby/: bundled server.js, pinned bun
+# binary, built frontend, Codex runtime, logs, and the port-discovery file
+# consumed by the desktop app. Interactive PTYs use Bun.Terminal (Bun >= 1.3.5)
+# directly — no Node helper, no node-pty.
+#
+# The service runs as the current user, on the host, so agents see the same
+# home, CLIs (claude, codex, git, gh, ssh) and credentials as your shell.
+#
+# Safe to re-run: an existing install is updated in place and restarted.
+#
+# Environment:
+#   CLAUDE_UI_PORT   port to listen on (default 3111)
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -16,14 +24,18 @@ PROJECT_DIR="$(dirname "$SCRIPT_DIR")"
 SERVICE_DIR="$HOME/.codiby"
 LOG_DIR="$SERVICE_DIR/logs"
 PORT_FILE="$SERVICE_DIR/server.port"
-
 PORT="${CLAUDE_UI_PORT:-3111}"
-PLIST_LABEL="com.codiby.code.server"
-PLIST_PATH="$HOME/Library/LaunchAgents/$PLIST_LABEL.plist"
 
-UID_NUM="$(id -u)"
-DOMAIN="gui/$UID_NUM"
-SERVICE_TARGET="$DOMAIN/$PLIST_LABEL"
+case "$(uname -s)" in
+    Darwin) PLATFORM=macos ;;
+    Linux)  PLATFORM=linux ;;
+    *)
+        echo "Error: unsupported platform $(uname -s). Supported: macOS, Linux, WSL." >&2
+        exit 1
+        ;;
+esac
+
+is_wsl() { grep -qi microsoft /proc/version 2>/dev/null; }
 
 BUN_PATH="$(command -v bun || echo "$HOME/.bun/bin/bun")"
 if [ ! -x "$BUN_PATH" ]; then
@@ -32,15 +44,33 @@ if [ ! -x "$BUN_PATH" ]; then
     exit 1
 fi
 
-INSTALLED=0
-if launchctl print "$SERVICE_TARGET" >/dev/null 2>&1; then
-    INSTALLED=1
-    echo "=== Updating Codiby Code service (already installed) ==="
-else
-    echo "=== Installing Codiby Code service ==="
+# Check the service manager before spending time on the build.
+if [ "$PLATFORM" = linux ]; then
+    if ! command -v systemctl >/dev/null 2>&1 || ! systemctl --user show-environment >/dev/null 2>&1; then
+        echo "Error: the systemd user manager is not available (systemctl --user)." >&2
+        if is_wsl; then
+            echo "  On WSL, enable systemd: add to /etc/wsl.conf" >&2
+            echo "    [boot]" >&2
+            echo "    systemd=true" >&2
+            echo "  then run 'wsl --shutdown' from Windows and reopen the distro." >&2
+        fi
+        exit 1
+    fi
 fi
 
+# Directory of the node binary in use, if any: some agent CLIs are node scripts.
+NODE_BIN_DIR=""
+if command -v node >/dev/null 2>&1; then
+    NODE_BIN_DIR="$(dirname "$(command -v node)")"
+fi
+
+# ---------------------------------------------------------------------------
+# Build + copy (same on every platform)
+# ---------------------------------------------------------------------------
+
 mkdir -p "$SERVICE_DIR" "$LOG_DIR"
+
+echo "=== Building Codiby Code ($PLATFORM) ==="
 
 echo "-- Building frontend"
 ( cd "$PROJECT_DIR" && "$BUN_PATH" run scripts/build.ts ) >/dev/null
@@ -53,8 +83,11 @@ echo "-- Bundling server.js"
 "$BUN_PATH" run "$PROJECT_DIR/scripts/bundle-codex.ts" "$SERVICE_DIR"
 
 echo "-- Pinning bun binary"
-cp "$BUN_PATH" "$SERVICE_DIR/bun"
-chmod +x "$SERVICE_DIR/bun"
+# Copy through a temp file: overwriting the binary of a running service in
+# place fails with "Text file busy" on Linux.
+cp "$BUN_PATH" "$SERVICE_DIR/bun.tmp"
+chmod +x "$SERVICE_DIR/bun.tmp"
+mv -f "$SERVICE_DIR/bun.tmp" "$SERVICE_DIR/bun"
 
 echo "-- Cleaning legacy PTY helper"
 rm -f "$SERVICE_DIR/pty-helper.mjs"
@@ -64,15 +97,34 @@ echo "-- Copying dist/"
 rm -rf "$SERVICE_DIR/dist"
 cp -R "$PROJECT_DIR/dist" "$SERVICE_DIR/dist"
 
-echo "-- Writing LaunchAgent plist"
-NODE_VER="$(node -v 2>/dev/null || echo v22.0.0)"
-cat > "$PLIST_PATH" <<EOF
+# A stale port file (left by a crash) would make the wait below report the
+# old port; the server writes a fresh one when it starts listening.
+rm -f "$PORT_FILE"
+
+# ---------------------------------------------------------------------------
+# macOS: launchd LaunchAgent
+# ---------------------------------------------------------------------------
+
+install_launchd() {
+    local label="com.codiby.code.server"
+    local plist="$HOME/Library/LaunchAgents/$label.plist"
+    local domain="gui/$(id -u)"
+    local target="$domain/$label"
+    local path="/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin:$HOME/.local/bin:$HOME/.bun/bin"
+    [ -n "$NODE_BIN_DIR" ] && path="$path:$NODE_BIN_DIR"
+
+    local installed=0
+    launchctl print "$target" >/dev/null 2>&1 && installed=1
+
+    echo "-- Writing LaunchAgent plist"
+    mkdir -p "$(dirname "$plist")"
+    cat > "$plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
     <key>Label</key>
-    <string>$PLIST_LABEL</string>
+    <string>$label</string>
     <key>ProgramArguments</key>
     <array>
         <string>$SERVICE_DIR/bun</string>
@@ -93,7 +145,7 @@ cat > "$PLIST_PATH" <<EOF
         <key>HOME</key>
         <string>$HOME</string>
         <key>PATH</key>
-        <string>/usr/local/bin:/usr/bin:/bin:/opt/homebrew/bin:$HOME/.bun/bin:$HOME/.nvm/versions/node/$NODE_VER/bin</string>
+        <string>$path</string>
     </dict>
     <key>StandardOutPath</key>
     <string>$LOG_DIR/stdout.log</string>
@@ -105,30 +157,97 @@ cat > "$PLIST_PATH" <<EOF
 </plist>
 EOF
 
-# Reload so the updated plist is re-read. `kickstart -k` alone doesn't re-read
-# the plist — it only restarts the process — so an update needs bootout first.
-if [ "$INSTALLED" -eq 1 ]; then
-    echo "-- Reloading service"
-    launchctl bootout "$SERVICE_TARGET" 2>/dev/null || true
-fi
-echo "-- Bootstrapping service"
-# bootout is async w.r.t. the domain; bootstrap can race with it and return
-# error 5 "Input/output error". Retry briefly before giving up.
-for attempt in 1 2 3 4 5; do
-    if launchctl bootstrap "$DOMAIN" "$PLIST_PATH" 2>/dev/null; then
-        break
+    # `kickstart -k` alone doesn't re-read the plist — it only restarts the
+    # process — so an update needs bootout first.
+    if [ "$installed" -eq 1 ]; then
+        echo "-- Reloading service"
+        launchctl bootout "$target" 2>/dev/null || true
     fi
-    if [ "$attempt" -eq 5 ]; then
-        echo "Error: launchctl bootstrap failed after $attempt attempts" >&2
-        launchctl bootstrap "$DOMAIN" "$PLIST_PATH"   # run once more to surface the error
-        exit 1
-    fi
-    sleep 0.5
-done
+    echo "-- Bootstrapping service"
+    # bootout is async w.r.t. the domain; bootstrap can race with it and
+    # return error 5 "Input/output error". Retry briefly before giving up.
+    for attempt in 1 2 3 4 5; do
+        if launchctl bootstrap "$domain" "$plist" 2>/dev/null; then
+            break
+        fi
+        if [ "$attempt" -eq 5 ]; then
+            echo "Error: launchctl bootstrap failed after $attempt attempts" >&2
+            launchctl bootstrap "$domain" "$plist"   # run once more to surface the error
+            exit 1
+        fi
+        sleep 0.5
+    done
 
-# Wait for port-file so we can report the real port (it may differ from $PORT
-# if something else was holding it when Bun.serve fell back).
-for _ in $(seq 1 30); do
+    SERVICE_NAME="$label"
+    SERVICE_HINT="launchctl print $target"
+}
+
+# ---------------------------------------------------------------------------
+# Linux / WSL: systemd user unit
+# ---------------------------------------------------------------------------
+
+install_systemd() {
+    local unit_name="codiby-code.service"
+    local unit_dir="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
+    local unit="$unit_dir/$unit_name"
+    # Common user bin dirs first, then the PATH this script runs with, so the
+    # service finds the same CLIs as the shell that installed it.
+    local path="$HOME/.local/bin:$HOME/.bun/bin"
+    [ -n "$NODE_BIN_DIR" ] && path="$path:$NODE_BIN_DIR"
+    path="$path:$PATH:/usr/local/bin:/usr/bin:/bin"
+
+    echo "-- Writing systemd unit $unit"
+    mkdir -p "$unit_dir"
+    cat > "$unit" <<EOF
+[Unit]
+Description=Codiby Code bridge server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=$HOME
+ExecStart=$SERVICE_DIR/bun run $SERVICE_DIR/server.js --spawned-by=service
+Restart=always
+RestartSec=2
+Environment="CLAUDE_UI_PORT=$PORT"
+Environment="CODIBY_CODE_PORT_FILE=$PORT_FILE"
+Environment="HOME=$HOME"
+Environment="SHELL=${SHELL:-/bin/bash}"
+Environment="PATH=$path"
+StandardOutput=append:$LOG_DIR/stdout.log
+StandardError=append:$LOG_DIR/stderr.log
+
+[Install]
+WantedBy=default.target
+EOF
+
+    echo "-- Enabling service"
+    systemctl --user daemon-reload
+    systemctl --user enable "$unit_name" >/dev/null 2>&1
+    systemctl --user restart "$unit_name"
+
+    # Without lingering, the user manager (and the bridge) stops when the
+    # last login session ends, and doesn't start at boot.
+    if [ "$(loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null || echo no)" != "yes" ]; then
+        echo "-- Enabling lingering (start at boot, survive logout)"
+        if ! loginctl enable-linger "$(id -un)" 2>/dev/null; then
+            echo "   Could not enable lingering. Run once: sudo loginctl enable-linger $(id -un)"
+        fi
+    fi
+
+    SERVICE_NAME="$unit_name"
+    SERVICE_HINT="systemctl --user status $unit_name"
+}
+
+case "$PLATFORM" in
+    macos) install_launchd ;;
+    linux) install_systemd ;;
+esac
+
+# Wait for the port file so we can report the real port (it may differ from
+# $PORT if something else was holding it when Bun.serve fell back).
+for _ in $(seq 1 50); do
     [ -f "$PORT_FILE" ] && break
     sleep 0.2
 done
@@ -137,9 +256,14 @@ RUN_PORT="$(cat "$PORT_FILE" 2>/dev/null || echo "$PORT")"
 
 echo
 echo "=== done ==="
-echo "  Service:    $PLIST_LABEL"
+echo "  Service:    $SERVICE_NAME"
+echo "  Status:     $SERVICE_HINT"
 echo "  Data dir:   $SERVICE_DIR"
 echo "  Port file:  $PORT_FILE"
 echo "  Logs:       $LOG_DIR"
 echo "  Listening:  http://localhost:$RUN_PORT"
 echo "  Health:     curl -fsS http://localhost:$RUN_PORT/health && echo"
+if [ ! -f "$PORT_FILE" ]; then
+    echo
+    echo "  Warning: the server has not written $PORT_FILE yet. Check $LOG_DIR/stderr.log" >&2
+fi

@@ -1456,7 +1456,7 @@ function authCheck(req: Request, url: URL, peer: string | null | undefined): boo
 // Serve built static files (desktop + mobile UI) from `dist/`. Produced by
 // `bun build` via `scripts/build.ts`. We probe a few common locations so
 // this works from source (`bun run server/index.ts`), from a bundled
-// `server.js` next to `dist/`, and from the Docker image layout.
+// `server.js` next to `dist/` (the ~/.codiby service install).
 const DIST_CANDIDATES = (() => {
   const candidates: string[] = [];
   try {
