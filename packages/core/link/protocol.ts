@@ -100,6 +100,16 @@ export const frameSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('credit'), ch: z.string(), bytes: z.number().int().positive() }),
   z.object({ t: z.literal('event'), event: z.string(), data: z.unknown().optional() }),
   z.object({ t: z.literal('permissions'), permissions }),
+  /** WebRTC signalling for a direct device ↔ host channel (link/p2p.ts). */
+  z.object({
+    t: z.literal('rtc.offer'), sid: z.string(), sdp: z.string(), deviceId: z.string(), sig: z.string(),
+    /** ICE servers for this session (STUN, and TURN with short-lived credentials). */
+    ice: z.array(z.object({ urls: z.union([z.string(), z.array(z.string())]), username: z.string().optional(), credential: z.string().optional() })).optional(),
+  }),
+  z.object({ t: z.literal('rtc.answer'), sid: z.string(), sdp: z.string(), sig: z.string() }),
+  z.object({ t: z.literal('rtc.candidate'), sid: z.string(), candidate: z.string(), mid: z.string() }),
+  z.object({ t: z.literal('rtc.close'), sid: z.string(), reason: z.string().optional() }),
+  z.object({ t: z.literal('rtc.error'), sid: z.string(), error: z.string() }),
   z.object({ t: z.literal('ping'), at: z.number() }),
   z.object({ t: z.literal('pong'), at: z.number() }),
 ]);

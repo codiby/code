@@ -10,11 +10,13 @@ import { loadNodeConfig, loadOrCreateHostKey, saveNodeConfig } from '../config/n
 import { log } from '../lib/logger';
 import { onApproval } from '../agent/registry';
 import { HubLinkClient, type LinkedBridge } from './client';
+import { P2PHost } from './p2p';
 import { emitHostEvent } from './events';
 import type { TrustedDevice } from './exec';
 
 let bridge: LinkedBridge | null = null;
 let client: HubLinkClient | null = null;
+let p2p: P2PHost | null = null;
 
 export class LinkError extends Error {
   constructor(message: string, readonly status = 502) { super(message); }
@@ -52,6 +54,12 @@ function startClient(): void {
     privateKeyPem: loadOrCreateHostKey().privateKeyPem,
     permissions: config.permissions,
   });
+  // Direct channels: the hub only relays their signalling over this link.
+  const link = client;
+  p2p?.closeAll();
+  p2p = new P2PHost(bridge, (frame) => link.send(frame));
+  const host = p2p;
+  client.onSignal = (frame) => { void host.handle(frame); };
   client.start();
 }
 
@@ -97,6 +105,8 @@ export async function linkToHub(input: { hubUrl: string; code: string; name?: st
 }
 
 export function unlinkFromHub(): HubLinkState {
+  p2p?.closeAll();
+  p2p = null;
   client?.stop();
   client = null;
   saveNodeConfig({ hub: null });

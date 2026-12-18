@@ -159,10 +159,13 @@ export interface PublicHost {
   providers: string[];
   lastSeenAt: number | null;
   createdAt: number;
+  /** Raw Ed25519 public key: devices check the host's signature on direct channels with it. */
+  publicKey: string;
 }
 
 function publicHost(h: HubHostRecord): PublicHost {
   return {
+    publicKey: h.publicKey,
     id: h.id, name: h.name, status: h.status as HostStatus, version: h.version, protocolVersion: h.protocolVersion,
     permissions: JSON.parse(h.permissions), providers: JSON.parse(h.providers), lastSeenAt: h.lastSeenAt, createdAt: h.createdAt,
   };

@@ -9,6 +9,7 @@
 import { corsHeaders } from '../../config/config';
 import { getLink } from '../../hub/links';
 import { enqueue } from '../../hub/queue';
+import { iceServersFor } from '../../hub/ice';
 import { getHost } from '../../hub/store';
 import { requestHeaders } from '../../link/protocol';
 import { upgradeWebSocket } from '../http';
@@ -41,6 +42,16 @@ export function createHostsProxyRouter(): Router {
     return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/ws', query: forwardedQuery(new URL(c.req.url)) });
   };
   router.get('/hosts/:id/ws', socket);
+
+  // Signalling for a direct WebRTC channel to the host (link/p2p.ts).
+  router.get('/hosts/:id/rtc', (c) => {
+    const hostId = c.req.param('id');
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-rtc', hostId, deviceId: c.get('device')!.id });
+  });
+
+  router.get('/hub/ice', (c) => Response.json({ iceServers: iceServersFor(c.get('device')!.id) }, { headers: corsHeaders }));
   // Clients that build `${base}/ws` from a host's API base land here.
   router.get('/hosts/:id/api/ws', socket);
 

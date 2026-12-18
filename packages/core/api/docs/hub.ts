@@ -24,6 +24,7 @@ const issuedCode = z.object({
 
 const hubHost = z.object({
   id: z.string(),
+  publicKey: z.string().describe('Raw Ed25519, base64url: the host signs its end of a direct channel with it.'),
   name: z.string(),
   status: z.enum(['online', 'offline', 'needs_update']),
   version: z.string().nullable(),
@@ -243,6 +244,17 @@ export const hubDocs: RouteDocs = {
     summary: 'Set the Firebase service account (its JSON as the body)',
     description: 'Only from a shell on the hub; `CODIBY_FIREBASE_SERVICE_ACCOUNT` takes precedence when set.',
     response: pushStatusSchema,
+  },
+  'GET /hosts/:id/rtc': {
+    tags: ['Hub P2P'],
+    summary: 'Signalling for a direct WebRTC channel to a host (WebSocket)',
+    description: 'The hub first sends `{t:"session", sid, hostId}`. The device then sends `{t:"offer", sdp, sig}` (sig: its Ed25519 signature of `codiby-rtc:v1\\n<hostId>\\n<sid>\\n<fingerprint>`… with the session id the hub assigns; see link/dc-codec.ts) and `{t:"candidate", candidate, mid}`; it gets `answer` (signed by the host key), `candidate`, `error` and `close`. The data channel then carries link frames.',
+    websocket: true,
+  },
+  'GET /hub/ice': {
+    tags: ['Hub P2P'],
+    summary: 'ICE servers for a direct channel: STUN, and TURN with one-day credentials when the hub has coturn',
+    response: z.object({ iceServers: z.array(z.object({ urls: z.union([z.string(), z.array(z.string())]), username: z.string().optional(), credential: z.string().optional() })) }),
   },
   'GET /hosts/:id/api/ws': {
     tags: ['Hub proxy'],

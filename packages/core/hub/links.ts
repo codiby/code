@@ -28,6 +28,12 @@ export interface DeviceSocket {
   close(code?: number, reason?: string): void;
 }
 
+/** A device's signalling socket for one direct channel (`WS /hosts/:id/rtc`). */
+export interface RtcSocket {
+  send(data: string): unknown;
+  close(code?: number, reason?: string): void;
+}
+
 /** Largest request body a device may send through the link in phase 1 (one frame). */
 export const MAX_REQUEST_BODY = CHUNK_BYTES;
 const RESPONSE_HEADERS_TIMEOUT_MS = 120_000;
@@ -51,6 +57,7 @@ export class HostLink {
   private pending = new Map<string, PendingRequest>();
   private channels = new Map<string, Channel>();
   private reassembler = new WsReassembler();
+  private rtc = new Map<string, RtcSocket>();
   lastPong = Date.now();
 
   constructor(readonly hostId: string, private readonly socket: LinkSocket) {}
@@ -105,6 +112,15 @@ export class HostLink {
     if (!this.channels.delete(ch)) return;
     this.reassembler.forget(ch);
     this.send({ t: 'ws.close', ch, ...(code ? { code } : {}) });
+  }
+
+  /** A device starts negotiating a direct channel; frames for `sid` go to `socket`. */
+  rtcOpen(sid: string, socket: RtcSocket): void {
+    this.rtc.set(sid, socket);
+  }
+
+  rtcClosed(sid: string): void {
+    if (this.rtc.delete(sid)) this.send({ t: 'rtc.close', sid });
   }
 
   /** Frames from the host once it is authenticated. */
@@ -164,6 +180,20 @@ export class HostLink {
       case 'pong':
         this.lastPong = Date.now();
         return;
+      case 'rtc.answer':
+      case 'rtc.candidate':
+      case 'rtc.error':
+      case 'rtc.close': {
+        const socket = this.rtc.get(frame.sid);
+        if (!socket) return;
+        const { sid: _sid, ...rest } = frame;
+        socket.send(JSON.stringify({ ...rest, t: frame.t.slice(4) }));
+        if (frame.t === 'rtc.close' || frame.t === 'rtc.error') {
+          this.rtc.delete(frame.sid);
+          if (frame.t === 'rtc.close') socket.close(1000, 'closed by host');
+        }
+        return;
+      }
       case 'permissions':
         setHostPermissions(this.hostId, frame.permissions);
         publish('host.status', this.hostId, { permissions: frame.permissions });
@@ -187,6 +217,10 @@ export class HostLink {
     for (const [ch, channel] of this.channels) {
       this.channels.delete(ch);
       channel.device.close(4503, 'host offline');
+    }
+    for (const [sid, socket] of this.rtc) {
+      this.rtc.delete(sid);
+      socket.close(4503, 'host offline');
     }
   }
 }

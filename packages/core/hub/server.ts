@@ -9,6 +9,7 @@
  *   2. `deviceOnly`: an enrolled device's token for everything else
  */
 
+import { randomUUID } from 'crypto';
 import { mkdirSync, unlinkSync, writeFileSync } from 'fs';
 import { dirname, join } from 'path';
 import { Hono } from 'hono';
@@ -31,6 +32,7 @@ import { log, logError } from '../lib/logger';
 import { printBootstrapIfNeeded } from './enrollment';
 import { getLink, linkClosed, linkMessage, linkOpened, onlineHostIds, startLinkHeartbeat, type LinkSocketState } from './links';
 import { requeueInterrupted, startQueueSweeper } from './queue';
+import { iceServersFor } from './ice';
 import { markAllHostsOffline } from './store';
 
 interface ProxySocketState {
@@ -41,7 +43,27 @@ interface ProxySocketState {
   ch?: string;
 }
 
-type SocketState = LinkSocketState | ProxySocketState;
+interface RtcSocketState {
+  type: 'hub-rtc';
+  hostId: string;
+  deviceId: string;
+  sid?: string;
+}
+
+type SocketState = LinkSocketState | ProxySocketState | RtcSocketState;
+
+/** A device's signalling message, passed to its host with the session id and ICE servers. */
+function rtcMessage(state: RtcSocketState, message: string | Buffer): void {
+  const link = getLink(state.hostId);
+  if (!link || !state.sid) return;
+  let m: { t?: string; sdp?: string; sig?: string; candidate?: string; mid?: string };
+  try { m = JSON.parse(typeof message === 'string' ? message : message.toString('utf8')); } catch { return; }
+  if (m.t === 'offer' && typeof m.sdp === 'string' && typeof m.sig === 'string') {
+    link.send({ t: 'rtc.offer', sid: state.sid, sdp: m.sdp, sig: m.sig, deviceId: state.deviceId, ice: iceServersFor(state.deviceId) });
+  } else if (m.t === 'candidate' && typeof m.candidate === 'string') {
+    link.send({ t: 'rtc.candidate', sid: state.sid, candidate: m.candidate, mid: m.mid ?? '0' });
+  }
+}
 
 export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
   const app = withSchemas(new Hono<BridgeEnv>(), routeDocs);
@@ -89,6 +111,15 @@ export function startHub(): void {
       open(ws: ServerWebSocket<SocketState>) {
         const state = ws.data;
         if (state.type === 'hub-link') return linkOpened(ws, state);
+        if (state.type === 'hub-rtc') {
+          const rtcLink = getLink(state.hostId);
+          if (!rtcLink) return ws.close(4503, 'host offline');
+          state.sid = randomUUID();
+          rtcLink.rtcOpen(state.sid, ws);
+          // The device signs its fingerprint with this session id.
+          ws.send(JSON.stringify({ t: 'session', sid: state.sid, hostId: state.hostId }));
+          return;
+        }
         const link = getLink(state.hostId);
         if (!link) return ws.close(4503, 'host offline');
         state.ch = link.openChannel(ws, state.path, state.query);
@@ -98,6 +129,7 @@ export function startHub(): void {
         try {
           const state = ws.data;
           if (state.type === 'hub-link') return linkMessage(ws, state, message);
+          if (state.type === 'hub-rtc') return rtcMessage(state, message);
           if (state.ch) getLink(state.hostId)?.deviceData(state.ch, typeof message === 'string' ? message : new Uint8Array(message));
         } catch (err) {
           logError(`[hub] socket message failed: ${err instanceof Error ? err.stack || err.message : err}`);
@@ -106,6 +138,7 @@ export function startHub(): void {
       close(ws: ServerWebSocket<SocketState>, code) {
         const state = ws.data;
         if (state.type === 'hub-link') return linkClosed(state);
+        if (state.type === 'hub-rtc') { if (state.sid) getLink(state.hostId)?.rtcClosed(state.sid); return; }
         if (state.ch) getLink(state.hostId)?.deviceClosed(state.ch, code);
       },
     },
