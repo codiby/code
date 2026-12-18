@@ -106,7 +106,6 @@ import { createSlackRouter } from './api/routes/slack';
 import { createStatsRouter } from './api/routes/stats';
 import { createTerminalsRouter } from './api/routes/terminals';
 import { createTunnelsRouter } from './api/routes/tunnels';
-import { createPublicUiRouter, createUiRouter } from './api/routes/ui';
 import { createVoiceRouter } from './api/routes/voice';
 import { createWebSocketsRouter } from './api/routes/websockets';
 import { withSchemas } from './api/validate';
@@ -1310,8 +1309,8 @@ const TLS = resolveTls();
 // they are evaluated:
 //
 //   1. request context (auth flags) and the CORS preflight
-//   2. public routes: /health, the UI shell and its assets, and the agent's
-//      routes (each agent route gates itself: some are public webhooks)
+//   2. public routes: /health and the agent's routes (each agent route gates
+//      itself: some are public webhooks)
 //   3. `requireAuth`: localhost trust or the bearer token, for everything below
 //   4. the API routers; stricter gates (`ownerOnly`, `loopbackOnly`,
 //      `localUiOnly`, api/access.ts) sit on the routes that need them
@@ -1354,7 +1353,6 @@ app.options('*', () => new Response(null, { status: 204, headers: corsHeaders })
 
 // ── 2. Public routes ─────────────────────────────────────────────────────────
 app.route('/', createHealthRouter());
-app.route('/', createPublicUiRouter());
 // Codiby Agent (packages/core/agent). Its webhook and OAuth routes are public
 // and authenticate themselves; every other agent route carries its own gate.
 app.route('/', createAgentApi());
@@ -1364,10 +1362,10 @@ app.use('*', requireAuth);
 
 // Log requests (skip noisy endpoints). Clients pass the bearer token as ?t=…;
 // the log keeps the request, never the token.
-const QUIET_PATHS = new Set(['/health', '/files/index', '/file-index', '/git/changes', '/git-modified', '/fonts.css']);
+const QUIET_PATHS = new Set(['/health', '/files/index', '/file-index', '/git/changes', '/git-modified']);
 app.use('*', async (c, next) => {
   const url = new URL(c.req.url);
-  if (!QUIET_PATHS.has(url.pathname) && !url.pathname.startsWith('/fonts/')) {
+  if (!QUIET_PATHS.has(url.pathname)) {
     log(`${c.req.method} ${url.pathname}${url.search.replace(/([?&])t=[^&]*/g, '$1t=••••')}`);
   }
   await next();
@@ -1375,7 +1373,6 @@ app.use('*', async (c, next) => {
 
 // ── 4. API ───────────────────────────────────────────────────────────────────
 for (const router of [
-  createUiRouter(),
   createHostRouter(),
   // Before sessions: the old `GET /debug/:id` alias must not catch /debug/targets.
   createDebugRouter(),

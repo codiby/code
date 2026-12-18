@@ -44,7 +44,6 @@ describe('generated OpenAPI document', () => {
     const ops = operations();
     const access = (key: string) => ops[key]?.['x-codiby-access'];
     expect(access('GET /health')).toBe('public');
-    expect(access('GET /assets/*')).toBe('public');
     expect(access('POST /agent/channels/:id/inbound')).toBe('public');
     expect(access('GET /sessions')).toBe('bridge');
     expect(access('ALL /mcp')).toBe('bridge');

@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Bridge server serves the API, WebSockets, *and* the bundled frontend from
-# `dist/`. `bun build --watch` regenerates `dist/` as source files change.
-# Browser gets a full page reload on rebuild.
+# Runs the bridge server (HTTP API, WebSockets, /docs) for development,
+# restarting it when its source changes.
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 
@@ -17,12 +16,11 @@ cd "$DIR"
 LOG_DIR="$DIR/logs"
 mkdir -p "$LOG_DIR"
 RUN_TS="$(date +%Y%m%d-%H%M%S)"
-BUILD_LOG="$LOG_DIR/build.log"
 BRIDGE_LOG="$LOG_DIR/bridge.log"
 {
   echo ""
   echo "===== run.sh start $RUN_TS (pid $$) ====="
-} | tee -a "$BUILD_LOG" "$BRIDGE_LOG" >/dev/null
+} | tee -a "$BRIDGE_LOG" >/dev/null
 
 load_env_file() {
   local env_file="$1"
@@ -75,48 +73,24 @@ export PATH="$(dirname "$BUN_BIN"):$PATH"
 
 if [ "${SKIP_DEV_SERVER_START:-0}" = "1" ]; then
   echo "Skipping dev server startup because SKIP_DEV_SERVER_START=1."
-  echo "Electron will attach to the existing server at http://localhost:$PORT."
   exit 0
 fi
 
-# If something is already listening on $PORT, reuse it and exit so the
-# Electron renderer attaches to the existing server instead of double-starting.
+# If something is already listening on $PORT, reuse it instead of starting a
+# second bridge.
 if lsof -iTCP:"$PORT" -sTCP:LISTEN -n -P >/dev/null 2>&1; then
   echo "Detected existing server on port $PORT — reusing it."
   exit 0
 fi
 
-# Start the frontend watcher in the background. Its output is teed into
-# logs/build.log so a SIGILL from `--watch` (a known panic on this repo) is
-# captured.
-echo "Starting bun build --watch..."
-"$BUN_BIN" run scripts/build.ts --watch > >(tee -a "$BUILD_LOG") 2>&1 &
-BUILD_PID=$!
-
-cleanup() {
-  echo ""
-  echo "Shutting down..."
-  kill "$BUILD_PID" 2>/dev/null || true
-  wait "$BUILD_PID" 2>/dev/null || true
-}
-trap cleanup EXIT
-
-# Wait for the first build to produce dist/index.html so a browser hitting
-# `/` doesn't race against an empty dist.
-echo "Waiting for first build..."
-for _ in $(seq 1 300); do
-  [ -f "$DIR/dist/index.html" ] && break
-  sleep 0.1
-done
-
 echo ""
 echo "==========================================="
-echo "  Codiby Code:     http://localhost:$PORT"
-echo "  Bridge Server:   http://localhost:$PORT"
+echo "  Bridge API:  http://localhost:$PORT"
+echo "  API docs:    http://localhost:$PORT/docs"
 echo "==========================================="
 echo ""
 
-# Replace the shell with the bridge server so callers see a single, stable
-# PID serving the frontend + API. stderr/stdout are teed into logs/bridge.log
-# so Bun's native panic trace (the real SIGILL cause) is always persisted.
-exec env CLAUDE_UI_PORT="$PORT" "$BUN_BIN" packages/core/index.ts > >(tee -a "$BRIDGE_LOG") 2>&1
+# Replace the shell with the bridge server (restarting on source changes) so
+# callers see a single, stable PID. stderr/stdout are teed into
+# logs/bridge.log so Bun's native panic trace is always persisted.
+exec env CLAUDE_UI_PORT="$PORT" "$BUN_BIN" --watch packages/core/index.ts > >(tee -a "$BRIDGE_LOG") 2>&1

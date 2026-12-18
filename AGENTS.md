@@ -2,7 +2,7 @@
 
 ## Seeing your changes
 
-The desktop UI (`/`), the mobile UI (`/m/`), and the bridge server are all served by a macOS launchd service (`com.codiby.code.server`) installed at `~/.codiby/`. That directory holds its own copy of the bundled `server.js` and `dist/`, so edits under `src/`, `server/`, `public/`, or `scripts/build.ts` are **not live until you redeploy**.
+The bridge server (`packages/core`) is an HTTP/WebSocket API with no web UI; its clients are the native macOS app (`packages/native`) and the React Native app (`packages/mobile`). When installed as a service it runs from its own copy of the bundled `server.js` in `~/.codiby/`, so edits under `packages/core` are **not live until you redeploy** (or rebuild the native app, which embeds it as a sidecar).
 
 Do **not** run `./scripts/install.sh` unless the user explicitly asks for it.
 
@@ -12,7 +12,7 @@ If the user asks to redeploy the launchd service, run:
 ./scripts/install.sh
 ```
 
-`install.sh` rebuilds both frontends (desktop + mobile), bundles `server.js`, copies everything into `~/.codiby/`, and restarts the service. On macOS that is the LaunchAgent; on Linux and WSL it is the systemd user unit `codiby-code.service` (WSL needs `systemd=true` in `/etc/wsl.conf`). There is no Docker image: the bridge must run on the host, as the user, to reach their CLIs, credentials and files.
+`install.sh` bundles `server.js`, copies it with a pinned `bun` into `~/.codiby/`, and restarts the service. On macOS that is the LaunchAgent; on Linux and WSL it is the systemd user unit `codiby-code.service` (WSL needs `systemd=true` in `/etc/wsl.conf`). There is no Docker image: the bridge must run on the host, as the user, to reach their CLIs, credentials and files.
 
 To remove the service entirely: `./scripts/uninstall.sh`.
 
@@ -92,8 +92,8 @@ bun run version:bump 1.2.3    # explicit x.y.z
 
 ## React Native app
 
-The iOS and Android client lives in `packages/mobile`, alongside `packages/desktop`,
-`packages/ui`, and `packages/core`. Use Bun 1.4.4 or newer and the root `bun.lock`.
+The iOS and Android client lives in `packages/mobile`, alongside `packages/native`
+and `packages/core`. Use Bun 1.4.4 or newer and the root `bun.lock`.
 Run `bun install --frozen-lockfile` from the repository root; mobile is a
 self-contained workspace, so its React Native dependencies stay local to it.
 Keep `install.linker = "hoisted"` and mobile's `installConfig.hoistingLimits`.
@@ -104,5 +104,5 @@ Mobile tests use Jest; root `bun test` excludes them. Run `bundle install` insid
 `packages/mobile` before the CocoaPods or Fastlane commands.
 
 The TestFlight workflow is `.github/workflows/testflight.yml`; its signing secrets
-belong to `codiby/code`. See `docs/testflight.md`. Desktop release packaging remains
-in `.github/workflows/release.yml`.
+belong to `codiby/code`. See `docs/testflight.md`. The macOS app's release packaging
+is in `.github/workflows/release.yml`.

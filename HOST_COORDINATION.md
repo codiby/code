@@ -104,7 +104,7 @@ addressing is used by the MCP coordination protocol.
 ## Validation
 
 ```sh
-bun test packages/core/network/pairing.test.ts packages/core/network/peers.test.ts packages/core/mcp/mcp.test.ts packages/desktop/remotes.test.ts
+bun test packages/core/network/pairing.test.ts packages/core/network/peers.test.ts packages/core/mcp/mcp.test.ts
 bun run electron:typecheck
 bun run build-server
 ```

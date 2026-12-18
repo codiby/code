@@ -1,7 +1,7 @@
 /**
  * Server-side plugin types — only consumed inside the bridge process.
- * Cross-cutting types (manifest, contributions, OAuth spec, frontend host API)
- * live in `src/lib/plugin-types.ts` and are re-exported here for ergonomics.
+ * The plugin contract (manifest, contributions, OAuth spec) lives in
+ * ./manifest-types.ts and is re-exported here for ergonomics.
  */
 import type { z, ZodRawShape } from 'zod';
 
@@ -15,7 +15,7 @@ export type {
   SettingsSectionContribution,
   LinkedItemProviderContribution,
   DetailViewContribution,
-} from '../../ui/src/lib/plugin-types';
+} from './manifest-types';
 
 export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 

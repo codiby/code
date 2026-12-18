@@ -1,7 +1,7 @@
 {
   "name": "codiby-code",
   "type": "module",
-  "version": "0.31.256",
+  "version": "0.31.257",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "workspaces": [
@@ -11,10 +11,6 @@
   "engines": {
     "bun": ">=1.4.4"
   },
-  "dependencies": {
-    "react": "^19.2.4",
-    "react-dom": "^19.2.4"
-  },
   "scripts": {
     "mobile:start": "bun run --cwd packages/mobile start",
     "mobile:ios": "bun run --cwd packages/mobile ios",
@@ -23,8 +19,6 @@
     "mobile:pods": "cd packages/mobile/ios && bundle exec pod install --deployment",
     "mobile:testflight": "cd packages/mobile && bundle exec fastlane ios beta",
     "dev": "bash run.sh",
-    "ui:dev": "bun run scripts/build.ts --watch",
-    "build-server": "bun run scripts/build.ts",
     "bridge": "bun run packages/core/index.ts",
     "bridge:dev": "bun --watch packages/core/index.ts",
     "start": "bash run.sh",
@@ -36,7 +30,6 @@
   "devDependencies": {
     "@types/bun": "^1.3.12",
     "@types/node": "25.7.0",
-    "bun-plugin-tailwind": "0.1.2",
     "swagger-ui-dist": "5.32.6",
     "typescript": "5.9.3"
   }

@@ -17,15 +17,6 @@ echo "[restart] start $(date) (pid $$, sid $(ps -o sid= -p $$))"
 # goodbye message to the UI before we pull the rug.
 sleep 12
 
-# --- Kill the build watchers belonging to THIS repo (match by cwd, not just
-# command line, so watchers from other projects are untouched).
-for p in $(pgrep -f 'bun run scripts/build.ts --watch' || true); do
-  if [ "$(readlink -f /proc/$p/cwd 2>/dev/null)" = "$DIR" ]; then
-    echo "[restart] killing build watcher $p"
-    kill "$p" 2>/dev/null || true
-  fi
-done
-
 # --- Kill the bridge (whatever is listening on $PORT).
 BRIDGE_PID="$(lsof -tiTCP:"$PORT" -sTCP:LISTEN 2>/dev/null || true)"
 if [ -n "$BRIDGE_PID" ]; then

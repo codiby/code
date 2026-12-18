@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { sqliteHandle } from '../../database';
 import { ensureMemorySearchIndex } from '../../database/memory-fts';
-import * as uiMemory from '../../../ui/src/lib/agent/memory';
 import { MemoryError } from './errors';
 import * as memoryIndex from './index';
 import {
@@ -439,12 +438,5 @@ describe('phone numbers', () => {
     expect(normalizeWhatsAppHandle('5216677805604@c.us')).toBe('5216677805604@s.whatsapp.net');
     expect(normalizeWhatsAppHandle('123456789012345:3@lid')).toBe('123456789012345@lid');
     expect(normalizeWhatsAppHandle('120363000000000000@g.us')).toBe('120363000000000000@g.us');
-  });
-
-  test('the Persona form normalises exactly like the server', () => {
-    for (const [input] of cases) expect([input, uiMemory.phoneToWhatsAppJid(input)]).toEqual([input, phoneToWhatsAppJid(input)]);
-    for (const jid of ['526677805604@s.whatsapp.net', '5216677805604:12@s.whatsapp.net', '123456789012345:3@lid', '6677805604', 'nope']) {
-      expect([jid, uiMemory.normalizeWhatsAppInput(jid)]).toEqual([jid, normalizeWhatsAppHandle(jid)]);
-    }
   });
 });

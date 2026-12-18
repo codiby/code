@@ -7,7 +7,7 @@ carries sessions, preferences, history and live turns. Loopback needs no token.
 
 The goal is visual parity with `packages/ui`: colours, sizes and fonts are the
 values Tailwind computes in the running web UI (see `src/theme.rs`), and the
-embedded Geist fonts are static instances of `packages/ui/public/fonts`.
+embedded Geist fonts are static instances of the Geist fonts the web UI used.
 
 ## Run
 

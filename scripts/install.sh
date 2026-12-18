@@ -5,7 +5,7 @@
 #   Linux / WSL    systemd user unit     (~/.config/systemd/user/codiby-code.service)
 #
 # All runtime data lives under $HOME/.codiby/: bundled server.js, pinned bun
-# binary, built frontend, Codex runtime, logs, and the port-discovery file
+# binary, Codex runtime, logs, and the port-discovery file
 # consumed by the desktop app. Interactive PTYs use Bun.Terminal (Bun >= 1.3.5)
 # directly — no Node helper, no node-pty.
 #
@@ -72,9 +72,6 @@ mkdir -p "$SERVICE_DIR" "$LOG_DIR"
 
 echo "=== Building Codiby Code ($PLATFORM) ==="
 
-echo "-- Building frontend"
-( cd "$PROJECT_DIR" && "$BUN_PATH" run scripts/build.ts ) >/dev/null
-
 echo "-- Bundling server.js"
 "$BUN_PATH" build "$PROJECT_DIR/packages/core/index.ts" \
     --outfile "$SERVICE_DIR/server.js" \
@@ -93,9 +90,8 @@ echo "-- Cleaning legacy PTY helper"
 rm -f "$SERVICE_DIR/pty-helper.mjs"
 rm -rf "$SERVICE_DIR/node_modules/node-pty"
 
-echo "-- Copying dist/"
+# The bridge no longer serves a web UI; drop the copy older installs left.
 rm -rf "$SERVICE_DIR/dist"
-cp -R "$PROJECT_DIR/dist" "$SERVICE_DIR/dist"
 
 # A stale port file (left by a crash) would make the wait below report the
 # old port; the server writes a fresh one when it starts listening.

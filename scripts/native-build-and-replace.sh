@@ -1,5 +1,5 @@
 #!/bin/bash
-# One shot for the Rust app: build the .app (frontend, bridge sidecar, release
+# One shot for the Rust app: build the .app (bridge sidecar, release
 # binary — no DMG) and swap it into /Applications, then relaunch it.
 #
 #   bun run native:build:replace

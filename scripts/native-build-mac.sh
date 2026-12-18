@@ -2,7 +2,7 @@
 # Builds the native macOS Codiby Code.app bundle and .dmg with embedded Bun
 # bridge sidecar, hardened runtime code signing, and optional notarization.
 #
-#   bun run native:build:mac            # frontend + sidecar + Rust + .app + .dmg
+#   bun run native:build:mac            # sidecar + Rust + .app + .dmg
 #   SKIP_RESOURCES=1 bun run native:build:mac   # reuse the last sidecar build
 #   SKIP_DMG=1 bun run native:build:mac         # .app only (faster local loop)
 #
@@ -33,7 +33,6 @@ echo "[native-build] version=$VERSION arch=$ARCH_TAG"
 
 # 1. Build server + sidecar resources if not skipped
 if [ "${SKIP_RESOURCES:-0}" != "1" ]; then
-  bun run build-server
   bash "$REPO_ROOT/scripts/bundle-sidecar.sh"
 fi
 
@@ -50,12 +49,12 @@ cp "$REPO_ROOT/packages/native/target/release/codiby" "$APP_DIR/Contents/MacOS/c
 chmod +x "$APP_DIR/Contents/MacOS/codiby"
 
 sed "s/__VERSION__/$VERSION/g" "$REPO_ROOT/packages/native/build/Info.plist.template" > "$APP_DIR/Contents/Info.plist"
-if [ -f "$REPO_ROOT/packages/desktop/build/icon.icns" ]; then
-  cp "$REPO_ROOT/packages/desktop/build/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
+if [ -f "$REPO_ROOT/packages/native/build/icon.icns" ]; then
+  cp "$REPO_ROOT/packages/native/build/icon.icns" "$APP_DIR/Contents/Resources/icon.icns"
 fi
 
-# Copy the bridge sidecar (shell.rs looks for bun + server.js in Resources/)
-# and the web frontend it serves. Without them the app silently falls back to
+# Copy the bridge sidecar (shell.rs looks for bun + server.js in Resources/).
+# Without them the app silently falls back to
 # whatever bridge already runs on :3111, so a missing file is fatal here.
 for required in bun server.js; do
   if [ ! -f "$SIDECAR_DIR/$required" ]; then
@@ -70,9 +69,6 @@ for item in bun server.js rg swagger-ui-dist codex-runtime; do
 done
 chmod +x "$APP_DIR/Contents/Resources/bun"
 [ -f "$APP_DIR/Contents/Resources/rg" ] && chmod +x "$APP_DIR/Contents/Resources/rg"
-if [ -d "$REPO_ROOT/dist" ]; then
-  cp -R "$REPO_ROOT/dist" "$APP_DIR/Contents/Resources/dist"
-fi
 for helper in codiby native-install-update.sh; do
   if [ -f "$REPO_ROOT/scripts/$helper" ]; then
     cp "$REPO_ROOT/scripts/$helper" "$APP_DIR/Contents/Resources/scripts/$helper"

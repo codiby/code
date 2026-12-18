@@ -3,7 +3,6 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { claudeSettingsModel, settledClaudeSettingsModel } from './model-settings';
-import { defaultModelLabel } from '../../ui/src/lib/default-models';
 import { sessionToJSON } from '../session/sessions';
 import type { Session } from '../types';
 
@@ -17,15 +16,12 @@ function fixture() {
   const settings = (dir: string, name: string, model: unknown) => writeFileSync(join(dir, '.claude', name), JSON.stringify({ model }));
   return { home, cwd, settings };
 }
-const catalog = [{ id: 'default', label: 'Default', description: 'Opus 5.5 · Recommended' }, { id: 'opus', label: 'Opus 5.5' }];
-
-test('remote host settings override the generic SDK catalogue default in the selector', async () => {
+test('the host\'s Claude settings model is read as the default', async () => {
   const { home, cwd, settings } = fixture();
   settings(home, 'settings.json', 'fable[1m]');
-  expect(defaultModelLabel(undefined, catalog, await claudeSettingsModel(cwd, home, {}))).toBe('fable[1m]');
+  expect(await claudeSettingsModel(cwd, home, {})).toBe('fable[1m]');
   settings(home, 'settings.json', 'opus');
-  expect(defaultModelLabel(undefined, catalog, await claudeSettingsModel(cwd, home, {}))).toBe('Opus 5.5');
-  expect(defaultModelLabel('opus', catalog, 'fable[1m]')).toBe('Opus 5.5');
+  expect(await claudeSettingsModel(cwd, home, {})).toBe('opus');
 });
 
 test('local, project and environment model overrides retain their precedence', async () => {
@@ -61,7 +57,6 @@ test('session metadata carries its host default without changing its selected mo
     const metadata = sessionToJSON(session, 3111);
     expect(metadata.model).toBeNull();
     expect(metadata.provider_default_model).toBe('fable[1m]');
-    expect(defaultModelLabel(undefined, catalog, metadata.provider_default_model)).toBe('fable[1m]');
     expect(sessionToJSON({ ...session, provider: 'codex' }, 3111).provider_default_model).toBeNull();
   } finally {
     if (previous === undefined) delete process.env.CLAUDE_CONFIG_DIR;

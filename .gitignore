@@ -28,7 +28,6 @@ server.log
 electron-dist/
 electron-out/
 native-out/
-packages/desktop/resources/
 
 # Playwright
 .playwright-cli/

@@ -43,22 +43,9 @@ export function isLocalUiPage(req: Request, peer: string | null | undefined): bo
   return isLocalhostRequest(req, peer) && isLocalUiRequest(req.headers.get('origin'), req.headers.get('sec-fetch-site'));
 }
 
-/** Paths that stay reachable without the token: the UI shell and its assets. */
+/** Paths that stay reachable without the token. */
 export function isPublicRoute(pathname: string): boolean {
-  if (pathname === '/health') return true;
-  if (pathname === '/manifest.webmanifest') return true;
-  if (pathname === '/favicon.ico' || pathname === '/favicon.svg') return true;
-  if (pathname.startsWith('/brand/')) return true;
-  // The UI pages load before the UI can attach the token; they authenticate
-  // their own API and WebSocket calls.
-  if (pathname === '/' || pathname === '/index.html') return true;
-  if (pathname === '/m' || pathname === '/m/' || pathname === '/m/index.html') return true;
-  // PWA service worker: registered on every page load, without the token.
-  if (pathname === '/sw.js') return true;
-  // Hashed bundles and the importmap's React runtime, loaded by <script> tags.
-  if (pathname.startsWith('/assets/')) return true;
-  if (pathname.startsWith('/runtime/')) return true;
-  return false;
+  return pathname === '/health';
 }
 
 /** Localhost trust, a public path, or the token (Bearer, `?t=` or the WS protocol). */

@@ -6,9 +6,6 @@
  * `1` in Mexican JIDs (`52 1 6677805604`), while E.164 phone numbers drop it
  * (`+52 6677805604`) — both forms of the same number must normalise to one
  * canonical value, or lookups by handle miss and the owner gets paired twice.
- *
- * packages/ui/src/lib/agent/memory.ts carries a copy of `phoneToWhatsAppJid`
- * for the Persona form; memory.test.ts checks the two agree.
  */
 
 export const DEFAULT_COUNTRY_CODE = '52';

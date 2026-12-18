@@ -1,7 +1,5 @@
 /**
- * Shared plugin contract — the types both the host (frontend + bridge) and
- * plugin authors program against. Used type-only on the server side so there
- * is no runtime coupling between `server/` and `src/`.
+ * Plugin contract — the types the bridge and plugin authors program against.
  *
  * Layout on disk:
  *   ~/.codiby/plugins/<id>/plugin.json

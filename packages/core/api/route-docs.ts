@@ -6,7 +6,7 @@
  *
  * The API's docs live per domain in api/docs/, with zod schemas that both
  * generate the spec and validate requests (api/validate.ts). This file holds
- * the routes with nothing to validate (the UI shell, the docs, the WebSockets)
+ * the routes with nothing to validate (the docs, the WebSockets)
  * and merges everything. The agent's routes describe themselves (each
  * AgentRoute's `summary` and schemas).
  *
@@ -22,15 +22,13 @@ import { sessionsDocs } from './docs/sessions';
 import { settingsDocs } from './docs/settings';
 import { workDocs } from './docs/work';
 
-const ui = (summary: string): RouteDoc => ({ tags: ['UI'], summary });
-
 function ws(summary: string, description: string): RouteDoc {
   return { tags: ['WebSockets'], summary, description, websocket: true };
 }
 
 export const apiDescription = [
   'HTTP and WebSocket API of the Codiby Code **bridge**: the Bun server that runs',
-  'agent sessions and serves the desktop and mobile UIs. Generated from the',
+  'agent sessions for the native and mobile apps. Generated from the',
   'routes registered on the bridge, so every route here exists.',
   '',
   '### Auth',
@@ -58,22 +56,6 @@ export const apiDescription = [
 export const apiComponents: Record<string, unknown> = {};
 
 const base: RouteDocs = {
-  // UI shell and assets (public; the UI authenticates its own API calls)
-  'GET /': ui('Desktop UI shell'),
-  'GET /index.html': ui('Desktop UI shell'),
-  'GET /m': ui('Mobile UI shell'),
-  'GET /m/': ui('Mobile UI shell'),
-  'GET /m/index.html': ui('Mobile UI shell'),
-  'GET /manifest.webmanifest': ui('PWA manifest'),
-  'GET /favicon.svg': ui('Favicon (SVG)'),
-  'GET /favicon.ico': ui('Favicon (ICO)'),
-  'GET /sw.js': ui('PWA service worker'),
-  'GET /brand/*': ui('Brand images'),
-  'GET /assets/*': ui('Hashed UI bundles (cached as immutable)'),
-  'GET /runtime/*': ui('Shared React runtime for the importmap (host and plugins)'),
-  'GET /fonts.css': ui('@font-face rules for the self-hosted typefaces'),
-  'GET /fonts/*': ui('Self-hosted font files'),
-
   // API docs
   'GET /docs': { tags: ['Docs'], summary: 'Swagger UI for this API' },
   'GET /docs/index.html': { tags: ['Docs'], summary: 'Swagger UI for this API' },
@@ -86,7 +68,7 @@ const base: RouteDocs = {
 
   // WebSockets
   'GET /ws': ws('Multiplexed frontend WebSocket', [
-    'The desktop and mobile UIs\' realtime channel. On connect the bridge sends `welcome`, `preferences` and `sessions`.',
+    'The native and mobile apps\' realtime channel. On connect the bridge sends `welcome`, `preferences` and `sessions`.',
     'Client → bridge: `subscribe`, `unsubscribe`, `get_sessions`, `get_session_state`, `active_tab_change`, `send_message`,',
     '`interrupt`, `cancel_queued_message`, `permission_response`, `task_stop`, `task_background`, `set_model`, `set_effort`,',
     '`set_permission_mode`, `terminal_attach`, `terminal_input`, `terminal_resize`, `update_ui_state`, `client_capabilities`,',
