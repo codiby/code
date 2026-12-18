@@ -266,3 +266,35 @@ describe('ClaudeSession turn & queue integration', () => {
     await h.session.close();
   });
 });
+
+describe('ClaudeSession on the hub agent', () => {
+  test('replaces the preset with its own prompt and loads nothing from disk', () => {
+    const previous = process.env.CODIBY_HUB_AGENT;
+    process.env.CODIBY_HUB_AGENT = '1';
+    let options: any = null;
+    const capture = (({ options: o }: { options: any }) => {
+      options = o;
+      return {
+        [Symbol.asyncIterator]: () => ({ next: () => new Promise(() => {}) }),
+        supportedModels: async () => [],
+        supportedCommands: async () => [],
+        close() {},
+      };
+    }) as any;
+    const noop = () => {};
+    const events = new Proxy({}, { get: (_, key) => (key === 'onPermissionRequest' ? async () => ({ allow: true }) : noop) }) as ProviderEvents;
+    try {
+      new ClaudeSession('hub-1', events, capture).start({ sessionId: 'hub-1', cwd: '/tmp', model: null, permissionMode: 'default' });
+      expect(typeof options.systemPrompt).toBe('string');
+      expect(options.systemPrompt).toContain('Codiby hub agent');
+      expect(options.settingSources).toEqual([]);
+      expect(options.skills).toEqual([]);
+      expect(options.strictMcpConfig).toBe(true);
+      expect(options.tools).toEqual(['WebSearch', 'WebFetch', 'TodoWrite']);
+      expect(options.effort).toBe('low');
+    } finally {
+      if (previous === undefined) delete process.env.CODIBY_HUB_AGENT;
+      else process.env.CODIBY_HUB_AGENT = previous;
+    }
+  });
+});

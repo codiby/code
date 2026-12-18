@@ -35,7 +35,7 @@ import { AsyncQueue } from '../async-queue';
 import { ProviderSessionBase } from '../session';
 import { CLAUDE_BIN } from '../../config/config';
 import { log } from '../../lib/logger';
-import { HUB_AGENT_BUILTIN_TOOLS, isHubAgent } from '../hub-agent';
+import { HUB_AGENT_BUILTIN_TOOLS, hubAgentSdkOptions, isHubAgent } from '../hub-agent';
 import { codibySystemPrompt } from '../system-prompt';
 
 const PROVIDER_NAME = 'claude';
@@ -216,12 +216,17 @@ export class ClaudeSession extends ProviderSessionBase {
         preset: 'claude_code',
         append: codibySystemPrompt(opts.extraSystemPrompt),
       },
+      // The hub's agent answers as fast as it can: only its own steering and
+      // its tools, without Claude Code's preset, settings, CLAUDE.md, skills,
+      // plugins or MCP servers from disk (provider/hub-agent.ts).
+      ...(isHubAgent() ? hubAgentSdkOptions() : {}),
     };
     if (opts.model) sdkOptions.model = opts.model;
     if (opts.additionalDirectories?.length) sdkOptions.additionalDirectories = opts.additionalDirectories;
     // Spawn-time only — the SDK's Query has no setEffort; live changes go
     // through a respawn-with-resume (see `set_effort` in index.ts).
     if (opts.effort) sdkOptions.effort = opts.effort;
+    else if (isHubAgent()) sdkOptions.effort = 'low';
     if (opts.resumeSessionId) sdkOptions.resume = opts.resumeSessionId;
     if (opts.resumeSessionId && opts.forkSession) sdkOptions.forkSession = true;
     // NOTE: intentionally NOT setting `allowDangerouslySkipPermissions` for

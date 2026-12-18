@@ -46,3 +46,18 @@ export const HUB_AGENT_SYSTEM_PROMPT = [
   'Referencing sessions:',
   '- When you mention a session, never print its raw id; write `[Session Name](codiby-session:<id>)`.',
 ].join('\n');
+
+/**
+ * What replaces Claude Code's defaults in a hub agent session: a plain system
+ * prompt (no preset, environment or git sections) and nothing loaded from
+ * disk. Each turn then carries the steering and the tool list, little else.
+ */
+export function hubAgentSdkOptions(now = new Date()) {
+  return {
+    // The preset carried the date; nothing else from it is missed here.
+    systemPrompt: `${HUB_AGENT_SYSTEM_PROMPT}\n\nToday is ${now.toISOString().slice(0, 10)}.`,
+    settingSources: [] as [],
+    skills: [] as string[],
+    strictMcpConfig: true,
+  };
+}
