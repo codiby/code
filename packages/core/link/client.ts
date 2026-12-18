@@ -82,6 +82,8 @@ export class HubLinkClient {
   private lastFromHub = 0;
   private channels = new Map<string, Channel>();
   private reassembler = new WsReassembler();
+  /** Responses still streaming to the hub, by request id: `http.cancel` stops them. */
+  private streams = new Map<string, ReadableStreamDefaultReader<Uint8Array>>();
   readonly status: LinkStatus = { connected: false, lastError: null, connectedAt: null };
 
   constructor(private readonly bridge: LinkedBridge, private options: LinkOptions) {}
@@ -179,6 +181,10 @@ export class HubLinkClient {
         return;
       case 'http.request':
         return this.runRequest(frame);
+      case 'http.cancel':
+        await this.streams.get(frame.id)?.cancel().catch(() => {});
+        this.streams.delete(frame.id);
+        return;
       case 'ws.open':
         return this.openChannel(frame);
       case 'ws.data':
@@ -231,15 +237,23 @@ export class HubLinkClient {
 
     // Re-cut the body so each piece fits a frame; stream it as it comes (SSE).
     const reader = res.body.getReader();
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      for (let i = 0; i < value.length; i += CHUNK_BYTES) {
-        this.send({ t: 'http.chunk', id: f.id, data: Buffer.from(value.subarray(i, i + CHUNK_BYTES)).toString('base64'), end: false });
+    this.streams.set(f.id, reader);
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!this.streams.has(f.id)) return; // cancelled by the hub
+        for (let i = 0; i < value.length; i += CHUNK_BYTES) {
+          this.send({ t: 'http.chunk', id: f.id, data: Buffer.from(value.subarray(i, i + CHUNK_BYTES)).toString('base64'), end: false });
+        }
+        if (!this.status.connected) { await reader.cancel().catch(() => {}); return; }
       }
-      if (!this.status.connected) { await reader.cancel().catch(() => {}); return; }
+      if (this.streams.has(f.id)) this.send({ t: 'http.chunk', id: f.id, data: '', end: true });
+    } catch {
+      // Cancelled mid-read.
+    } finally {
+      this.streams.delete(f.id);
     }
-    this.send({ t: 'http.chunk', id: f.id, data: '', end: true });
   }
 
   private openChannel(f: FrameOf<'ws.open'>): void {
@@ -283,6 +297,8 @@ export class HubLinkClient {
   }
 
   private dropChannels(): void {
+    for (const reader of this.streams.values()) reader.cancel().catch(() => {});
+    this.streams.clear();
     for (const [ch, channel] of this.channels) {
       this.channels.delete(ch);
       this.reassembler.forget(ch);

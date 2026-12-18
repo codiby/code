@@ -83,6 +83,8 @@ export const frameSchema = z.discriminatedUnion('t', [
   }),
   z.object({ t: z.literal('http.response'), id: z.string(), status: z.number().int(), headers }),
   z.object({ t: z.literal('http.chunk'), id: z.string(), data: z.string(), end: z.boolean() }),
+  /** The device gave up on the request (closed, timed out): the host stops sending. */
+  z.object({ t: z.literal('http.cancel'), id: z.string() }),
   z.object({ t: z.literal('ws.open'), ch: z.string(), path: z.string(), query: z.string() }),
   z.object({
     t: z.literal('ws.data'),

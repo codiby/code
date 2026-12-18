@@ -81,9 +81,14 @@ export function startHub(): void {
         state.ch = link.openChannel(ws, state.path, state.query);
       },
       message(ws: ServerWebSocket<SocketState>, message) {
-        const state = ws.data;
-        if (state.type === 'hub-link') return linkMessage(ws, state, message);
-        if (state.ch) getLink(state.hostId)?.deviceData(state.ch, typeof message === 'string' ? message : new Uint8Array(message));
+        // One bad frame must never take the hub (and every host's link) down.
+        try {
+          const state = ws.data;
+          if (state.type === 'hub-link') return linkMessage(ws, state, message);
+          if (state.ch) getLink(state.hostId)?.deviceData(state.ch, typeof message === 'string' ? message : new Uint8Array(message));
+        } catch (err) {
+          logError(`[hub] socket message failed: ${err instanceof Error ? err.stack || err.message : err}`);
+        }
       },
       close(ws: ServerWebSocket<SocketState>, code) {
         const state = ws.data;

@@ -119,6 +119,31 @@ describe('hub', () => {
     expect(((await (await get(`/hosts/${hostId}`)).json()) as any).status).toBe('offline');
   });
 
+  test('a device that leaves mid-response does not take the hub down', async () => {
+    let hostSend: (f: Frame) => void = () => {};
+    let requestId = '';
+    const host = await scriptedHost(hostId, hostKey, (req, send) => {
+      requestId = req.id;
+      send({ t: 'http.response', id: req.id, status: 200, headers: { 'content-type': 'text/event-stream' } });
+      send({ t: 'http.chunk', id: req.id, data: Buffer.from('data: 1\n\n').toString('base64'), end: false });
+    });
+    hostSend = host.send;
+    const controller = new AbortController();
+    const res = await fetch(`${hub.base}/hosts/${hostId}/api/sessions/x/requirements/events?t=${token}`, { signal: controller.signal });
+    const reader = res.body!.getReader();
+    await reader.read();
+    controller.abort();
+    await Bun.sleep(100);
+    // The host keeps streaming after the device left.
+    hostSend({ t: 'http.chunk', id: requestId, data: Buffer.from('data: 2\n\n').toString('base64'), end: false });
+    hostSend({ t: 'http.chunk', id: requestId, data: '', end: true });
+    await Bun.sleep(100);
+    expect(host.frames.some((f) => f.t === 'http.cancel' && f.id === requestId)).toBe(true);
+    expect((await fetch(`${hub.base}/health`)).status).toBe(200);
+    host.ws.close();
+    await Bun.sleep(50);
+  });
+
   test('a device WebSocket is carried to the host and back', async () => {
     let hostSend: (f: Frame) => void = () => {};
     const host = await scriptedHost(hostId);

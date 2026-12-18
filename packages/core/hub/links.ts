@@ -112,18 +112,30 @@ export class HostLink {
         const p = this.pending.get(frame.id);
         if (!p) return;
         clearTimeout(p.timer);
-        const body = new ReadableStream<Uint8Array>({ start: (controller) => { p.controller = controller; } });
+        const id = frame.id;
+        const body = new ReadableStream<Uint8Array>({
+          start: (controller) => { p.controller = controller; },
+          // The device went away: drop the request and tell the host to stop.
+          cancel: () => {
+            if (this.pending.delete(id)) this.send({ t: 'http.cancel', id });
+          },
+        });
         p.resolve(new Response(body, { status: frame.status, headers: frame.headers }));
         return;
       }
       case 'http.chunk': {
         const p = this.pending.get(frame.id);
         if (!p?.controller) return;
-        if (frame.data) p.controller.enqueue(Buffer.from(frame.data, 'base64'));
-        if (frame.end) {
-          p.controller.close();
+        try {
+          if (frame.data) p.controller.enqueue(Buffer.from(frame.data, 'base64'));
+          if (frame.end) p.controller.close();
+        } catch {
+          // The stream was closed under us (the device left): stop the host.
           this.pending.delete(frame.id);
+          this.send({ t: 'http.cancel', id: frame.id });
+          return;
         }
+        if (frame.end) this.pending.delete(frame.id);
         return;
       }
       case 'ws.data': {
