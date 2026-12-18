@@ -7,7 +7,7 @@
  * keeps it and opens it in the full app.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   ActivityIndicator,
   Animated,
@@ -21,6 +21,7 @@ import {
   StatusBar,
   Text,
   TextInput,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -37,10 +38,19 @@ import { Markdown } from '../components/Markdown';
 import { ServerConfigProvider, useServers } from '../config/ServerConfigContext';
 import { useIsDark } from '../theme';
 import { applyThemePreference, loadThemePreference } from '../themePreference';
+import {
+  CheckIcon,
+  CloseIcon,
+  FingerprintIcon,
+  KeyboardIcon,
+  MicIcon,
+  OpenIcon,
+  ScreenIcon,
+  SendIcon,
+} from './icons';
 import { describeApproval, describeToolUse } from './toolLabels';
 import {
   ensureMicPermission,
-  joinTranscript,
   listen,
   loadVoiceSettings,
   speak,
@@ -56,6 +66,8 @@ interface AssistNative {
   isLocked(): Promise<boolean>;
   /** Fingerprint or PIN over the panel; true once the phone is unlocked. */
   unlock(): Promise<boolean>;
+  /** The app under the panel when it opened, if the assistant got its screen. */
+  screenApp(): Promise<string | null>;
 }
 
 const native = NativeModules.CodibyAssist as AssistNative | undefined;
@@ -98,6 +110,7 @@ interface Chat {
 export function AssistPanel() {
   const dark = useIsDark();
   const insets = useSafeAreaInsets();
+  const { height } = useWindowDimensions();
   const { servers, routes, hub } = useServers();
   const [phase, setPhase] = useState<Phase>('starting');
   const [heard, setHeard] = useState('');
@@ -109,8 +122,15 @@ export function AssistPanel() {
   /** What the agent waits on the owner to approve, answered here. */
   const [permission, setPermission] = useState<PermissionRequest | null>(null);
   const [responding, setResponding] = useState(false);
-  /** What the agent is doing with a tool right now, in plain words. */
-  const [activity, setActivity] = useState('');
+  /** What the agent did this turn, one plain line per tool; the last may still run. */
+  const [steps, setSteps] = useState<Step[]>([]);
+  /** What it set on the phone this turn (a timer, an alarm), shown as a row. */
+  const [results, setResults] = useState<Result[]>([]);
+  const [speaking, setSpeaking] = useState(false);
+  const [typing, setTyping] = useState(false);
+  const [locked, setLocked] = useState(false);
+  /** The app it can see under the panel ("Chrome"), from the assistant's screen. */
+  const [screenApp, setScreenApp] = useState<string | null>(null);
   const listening = useRef<Listening | null>(null);
   /** false once the panel is gone: a late engine start is cancelled. */
   const alive = useRef(true);
@@ -126,6 +146,10 @@ export function AssistPanel() {
   routeRef.current = route;
   const chatRef = useRef(chat);
   chatRef.current = chat;
+
+  useEffect(() => {
+    native?.screenApp().then(setScreenApp).catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     Animated.timing(enter, {
@@ -201,6 +225,8 @@ export function AssistPanel() {
       setPhase('sending');
       const current = await openChat();
       setReply('');
+      setSteps([]);
+      setResults([]);
       await sendMessage(target.baseUrl, current.sessionId, target.token, text, []);
       setPhase('answering');
     },
@@ -209,6 +235,8 @@ export function AssistPanel() {
 
   const startListening = useCallback(async () => {
     stopSpeaking();
+    setSpeaking(false);
+    setTyping(false);
     setError('');
     setPartial('');
     setHeard('');
@@ -315,10 +343,7 @@ export function AssistPanel() {
     serverId: chat?.serverId ?? '',
     sessionId: chat?.sessionId ?? '',
     enabled: chat !== null,
-    onPartialText: text => {
-      setReply(text);
-      setActivity('');
-    },
+    onPartialText: text => setReply(text),
     onPartialThinking: () => undefined,
     // Only what the agent says is shown; a tool call becomes one line of
     // what it is doing, and its result and the reasoning are left out.
@@ -327,27 +352,36 @@ export function AssistPanel() {
         return;
       }
       if (message.toolName) {
-        setActivity(describeToolUse(message.toolName, message.toolInput));
+        const label = describeToolUse(message.toolName, message.toolInput);
+        setSteps(current => [...current.map(step => ({ ...step, done: true })), { id: message.id, label, done: false }]);
+        const result = resultOf(message.toolName, message.toolInput);
+        if (result) {
+          setResults(current => [...current.filter(r => r.kind !== result.kind), result]);
+        }
       } else if (message.content.trim()) {
         setReply(message.content);
-        setActivity('');
+        setSteps(current => current.map(step => ({ ...step, done: true })));
       }
     },
     onPermission: request => {
       setPermission(request);
       setResponding(false);
+      if (request) {
+        native?.isLocked().then(setLocked).catch(() => undefined);
+      }
     },
     onStatus: status => {
       if (status === 'turn_complete' && spoken.current && replyRef.current.trim()) {
         const said = replyRef.current;
         loadVoiceSettings().then(settings => {
           if (settings.speak && alive.current) {
-            speak(said, settings.language);
+            setSpeaking(true);
+            speak(said, settings.language).finally(() => alive.current && setSpeaking(false));
           }
         });
       }
       if (status === 'turn_complete' || status === 'interrupted') {
-        setActivity('');
+        setSteps(current => current.map(step => ({ ...step, done: true })));
         setPhase(current => (current === 'answering' ? 'done' : current));
       }
     },
@@ -374,6 +408,7 @@ export function AssistPanel() {
 
   // Typing takes over from the microphone.
   const startTyping = () => {
+    stopSpeaking();
     if (listening.current) {
       listening.current.cancel();
       listening.current = null;
@@ -389,6 +424,7 @@ export function AssistPanel() {
       return;
     }
     setTyped('');
+    setTyping(false);
     setError('');
     setHeard(text);
     spoken.current = false;
@@ -428,67 +464,101 @@ export function AssistPanel() {
     startListening();
   };
 
-  const card = dark ? '#1c1c1f' : '#ffffff';
-  const text = dark ? '#f2f2f3' : '#18181b';
-  const muted = dark ? '#a1a1aa' : '#71717a';
-  const accent = '#7c5cff';
-  const translate = enter.interpolate({ inputRange: [0, 1], outputRange: [260, 0] });
-  const ring = level.interpolate({ inputRange: [0, 1], outputRange: [1, 1.9] });
-  const ringOpacity = level.interpolate({ inputRange: [0, 1], outputRange: [0.18, 0.45] });
+  const c = dark ? DARK : LIGHT;
+  const translate = enter.interpolate({ inputRange: [0, 1], outputRange: [200, 0] });
+  const asked = phase !== 'starting' && phase !== 'listening' && !!heard;
+  const running = steps.length > 0 && !steps[steps.length - 1]!.done;
 
-  const status =
-    phase === 'starting'
-      ? 'Getting ready…'
+  const status: { label: string; color?: string; rec?: boolean } | null = permission
+    ? { label: 'Needs approval', color: c.warn }
+    : phase === 'starting'
+      ? { label: 'Getting ready' }
       : phase === 'listening'
-        ? partial
-          ? ''
-          : 'Listening…'
+        ? { label: 'Listening', rec: true }
         : phase === 'sending'
-          ? 'Sending…'
-          : phase === 'answering' && activity
-            ? `${activity}…`
-            : phase === 'answering' && !reply
-              ? 'Thinking…'
-              : '';
+          ? { label: 'Sending' }
+          : phase === 'answering'
+            ? { label: 'Working' }
+            : speaking
+              ? { label: 'Speaking' }
+              : null;
+
+  const closePanel = () => {
+    listening.current?.cancel();
+    close();
+  };
 
   return (
     <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end' }}>
       <Pressable
         accessibilityLabel="Close"
         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
-        onPress={() => {
-          listening.current?.cancel();
-          close();
-        }}
+        onPress={closePanel}
       />
       <Animated.View
         style={{
           transform: [{ translateY: translate }],
           opacity: enter,
-          marginHorizontal: 10,
-          marginBottom: insets.bottom + 10,
-          borderRadius: 28,
-          backgroundColor: card,
-          paddingHorizontal: 20,
-          paddingTop: 18,
-          paddingBottom: 16,
-          maxHeight: '72%',
-          elevation: 18,
+          marginHorizontal: 8,
+          marginBottom: insets.bottom + 8,
+          borderRadius: 20,
+          borderWidth: 1,
+          borderColor: c.line,
+          backgroundColor: c.card,
+          paddingHorizontal: 12,
+          paddingTop: 12,
+          paddingBottom: 6,
+          elevation: 10,
           shadowColor: '#000',
-          shadowOpacity: 0.3,
-          shadowRadius: 24,
+          shadowOpacity: 0.18,
+          shadowRadius: 20,
         }}
       >
-        {heard || partial ? (
-          <Text style={{ color: heard ? muted : text, fontSize: heard ? 15 : 20, marginBottom: 10 }}>
-            {joinTranscript(heard ? [heard] : [], partial)}
+        {/* Who, what it can see, and what it is doing. */}
+        <View style={{ flexDirection: 'row', alignItems: 'center', marginBottom: 6 }}>
+          <Text style={{ flex: 1, fontSize: 11, fontWeight: '600', color: c.text3 }}>Codiby</Text>
+          {screenApp ? (
+            <View
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 4,
+                paddingRight: status ? 6 : 0,
+                marginRight: status ? 6 : 0,
+                borderRightWidth: status ? 1 : 0,
+                borderRightColor: c.line,
+              }}
+            >
+              <ScreenIcon color={c.text3} />
+              <Text style={{ fontSize: 11, color: c.text3 }}>{screenApp}</Text>
+            </View>
+          ) : null}
+          {status ? (
+            <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+              {status.rec ? <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#e5484d' }} /> : null}
+              <Text style={{ fontSize: 11, color: status.color ?? c.text3 }}>{status.label}</Text>
+            </View>
+          ) : null}
+        </View>
+
+        {asked ? (
+          <Text numberOfLines={1} style={{ fontSize: 12, color: c.text3, marginBottom: 8 }}>
+            {heard}
           </Text>
-        ) : null}
+        ) : (
+          <Text style={{ fontSize: 15, lineHeight: 20, fontWeight: '500', color: c.text, minHeight: 20 }}>
+            {heard}
+            {heard && partial ? ' ' : ''}
+            <Text style={{ color: c.text3 }}>{partial || (heard ? '' : phase === 'listening' ? 'Speak now' : '')}</Text>
+          </Text>
+        )}
+
         {permission ? (
           <ApprovalCard
             request={permission}
             busy={responding}
-            dark={dark}
+            locked={locked}
+            colors={c}
             onRespond={async allow => {
               setResponding(true);
               // Allowing from the lock screen takes the fingerprint; denying
@@ -503,159 +573,247 @@ export function AssistPanel() {
               }
             }}
           />
-        ) : null}
-        {reply ? (
-          <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 6 }}>
-            <Markdown text={reply} />
-          </ScrollView>
-        ) : null}
-        {status ? <Text style={{ color: muted, fontSize: 16, marginBottom: 8 }}>{status}</Text> : null}
-        {error ? <Text style={{ color: '#ef4444', fontSize: 15, marginBottom: 8 }}>{error}</Text> : null}
+        ) : (
+          <>
+            {reply ? (
+              <ScrollView style={{ flexGrow: 0, maxHeight: height * 0.42 }}>
+                <Markdown text={reply} />
+              </ScrollView>
+            ) : null}
+            {/* The steps while there is no answer yet; after it, only the one still running. */}
+            {(reply ? steps.filter(step => !step.done).slice(-1) : steps.slice(-2)).map(step => (
+              <View key={step.id} style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 6 }}>
+                <View style={{ width: 14, alignItems: 'center' }}>
+                  {step.done ? <CheckIcon color={c.ok} /> : <ActivityIndicator size={11} color={c.text2} />}
+                </View>
+                <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: step.done ? c.text : c.text2 }}>
+                  {step.label}
+                </Text>
+              </View>
+            ))}
+            {phase === 'answering' && !reply && !running && steps.length === 0 ? (
+              <Text style={{ fontSize: 12.5, color: c.text2, marginTop: 2 }}>Thinking…</Text>
+            ) : null}
+            {results.map(result => (
+              <ResultRow key={result.kind} result={result} colors={c} />
+            ))}
+          </>
+        )}
 
-        <View
-          style={{
-            flexDirection: 'row',
-            alignItems: 'center',
-            marginTop: 8,
-            borderRadius: 22,
-            backgroundColor: dark ? '#2a2a30' : '#f1f0f5',
-            paddingLeft: 16,
-            paddingRight: 6,
-          }}
-        >
-          <TextInput
-            value={typed}
-            onChangeText={setTyped}
-            onFocus={startTyping}
-            onSubmitEditing={sendTyped}
-            placeholder="Type a message"
-            placeholderTextColor={muted}
-            returnKeyType="send"
-            submitBehavior="submit"
-            multiline
-            style={{ flex: 1, color: text, fontSize: 16, maxHeight: 120, paddingVertical: 10 }}
-          />
-          {typed.trim() ? (
+        {error ? <Text style={{ fontSize: 12.5, color: '#e5484d', marginTop: 6 }}>{error}</Text> : null}
+
+        {typing ? (
+          <View
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              marginTop: 8,
+              minHeight: 36,
+              borderRadius: 18,
+              borderWidth: 1,
+              borderColor: c.line,
+              paddingLeft: 12,
+              paddingRight: 4,
+            }}
+          >
+            <TextInput
+              autoFocus
+              value={typed}
+              onChangeText={setTyped}
+              onFocus={startTyping}
+              onSubmitEditing={sendTyped}
+              placeholder="Message"
+              placeholderTextColor={c.text3}
+              returnKeyType="send"
+              submitBehavior="submit"
+              multiline
+              style={{ flex: 1, color: c.text, fontSize: 14, maxHeight: 96, paddingVertical: 6 }}
+            />
             <Pressable
               accessibilityLabel="Send"
               onPress={sendTyped}
-              hitSlop={8}
+              disabled={!typed.trim()}
               style={{
-                width: 34,
-                height: 34,
-                borderRadius: 17,
-                backgroundColor: accent,
+                width: 28,
+                height: 28,
+                borderRadius: 14,
                 alignItems: 'center',
                 justifyContent: 'center',
+                backgroundColor: typed.trim() ? c.accent : c.fill,
               }}
             >
-              <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700', marginTop: -2 }}>↑</Text>
+              <SendIcon color={typed.trim() ? '#ffffff' : c.text3} />
             </Pressable>
-          ) : null}
-        </View>
+          </View>
+        ) : null}
 
-        <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
-          <Pressable onPress={openInApp} hitSlop={10} style={{ flex: 1 }}>
-            <Text style={{ color: accent, fontSize: 14, fontWeight: '600' }}>Open in app</Text>
-          </Pressable>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 8 }}>
+          {chat && phase === 'done' && !typing ? (
+            <IconButton label="Open in app" onPress={openInApp}>
+              <OpenIcon color={c.text2} />
+            </IconButton>
+          ) : (
+            <IconButton label="Type" onPress={() => setTyping(value => !value)}>
+              <KeyboardIcon color={typing ? c.accent : c.text2} />
+            </IconButton>
+          )}
           <Pressable
             accessibilityLabel={phase === 'listening' ? 'Stop listening' : 'Talk'}
             onPress={micTap}
-            style={{ width: 64, height: 64, alignItems: 'center', justifyContent: 'center' }}
+            style={{
+              width: 40,
+              height: 40,
+              borderRadius: 20,
+              alignItems: 'center',
+              justifyContent: 'center',
+              backgroundColor: phase === 'listening' ? c.accent : c.fill,
+            }}
           >
             {phase === 'listening' ? (
-              <Animated.View
-                style={{
-                  position: 'absolute',
-                  width: 52,
-                  height: 52,
-                  borderRadius: 26,
-                  backgroundColor: accent,
-                  opacity: ringOpacity,
-                  transform: [{ scale: ring }],
-                }}
-              />
-            ) : null}
-            <View
-              style={{
-                width: 52,
-                height: 52,
-                borderRadius: 26,
-                backgroundColor: phase === 'listening' ? accent : dark ? '#2a2a30' : '#f1f0f5',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-            >
-              {phase === 'starting' || phase === 'sending' ? (
-                <ActivityIndicator color={phase === 'sending' ? accent : muted} />
-              ) : (
-                <MicGlyph color={phase === 'listening' ? '#ffffff' : accent} />
-              )}
-            </View>
+              <LevelMeter level={level} />
+            ) : phase === 'starting' || phase === 'sending' ? (
+              <ActivityIndicator size={14} color={c.text2} />
+            ) : (
+              <MicIcon color={c.text} />
+            )}
           </Pressable>
-          <View style={{ flex: 1, alignItems: 'flex-end' }}>
-            <Pressable
-              hitSlop={10}
-              onPress={() => {
-                listening.current?.cancel();
-                close();
-              }}
-            >
-              <Text style={{ color: muted, fontSize: 14 }}>Close</Text>
-            </Pressable>
-          </View>
+          <IconButton label="Close" onPress={closePanel}>
+            <CloseIcon color={c.text2} />
+          </IconButton>
         </View>
       </Animated.View>
     </KeyboardAvoidingView>
   );
 }
 
-/** An approval in plain words, with the two answers side by side. */
+// ---------------------------------------------------------------------------
+// Pieces
+// ---------------------------------------------------------------------------
+
+const LIGHT = {
+  card: '#ffffff',
+  text: '#111318',
+  text2: '#5b6170',
+  text3: '#8b909c',
+  line: '#e6e8ec',
+  fill: '#f2f3f5',
+  accent: '#2f5bea',
+  warn: '#b45309',
+  ok: '#2f9e5a',
+};
+const DARK: typeof LIGHT = {
+  card: '#1d1f24',
+  text: '#f2f3f5',
+  text2: '#a6abb6',
+  text3: '#7c818c',
+  line: '#2e3138',
+  fill: '#2a2d33',
+  accent: '#7b9bff',
+  warn: '#f5b454',
+  ok: '#5fcf8a',
+};
+type Colors = typeof LIGHT;
+
+interface Step {
+  readonly id: string;
+  readonly label: string;
+  readonly done: boolean;
+}
+
+type Result =
+  | { readonly kind: 'timer'; readonly label: string; readonly endsAt: number }
+  | { readonly kind: 'alarm'; readonly label: string; readonly at: string };
+
+/** What a phone tool set, worth keeping in view (core mcp/phone-tools.ts). */
+function resultOf(toolName: string, input: Record<string, unknown> | null): Result | null {
+  const args = input ?? {};
+  const label = typeof args.label === 'string' ? args.label : '';
+  if (toolName.endsWith('phone_timer_set') && typeof args.seconds === 'number') {
+    return { kind: 'timer', label, endsAt: Date.now() + args.seconds * 1000 };
+  }
+  if (toolName.endsWith('phone_alarm_set') && typeof args.hour === 'number') {
+    const minutes = typeof args.minutes === 'number' ? args.minutes : 0;
+    return { kind: 'alarm', label, at: `${args.hour}:${String(minutes).padStart(2, '0')}` };
+  }
+  return null;
+}
+
+function ResultRow({ result, colors: c }: { result: Result; colors: Colors }) {
+  const [now, setNow] = useState(Date.now());
+  useEffect(() => {
+    if (result.kind !== 'timer') {
+      return;
+    }
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [result.kind]);
+  const value =
+    result.kind === 'timer'
+      ? (() => {
+          const left = Math.max(0, Math.round((result.endsAt - now) / 1000));
+          const h = Math.floor(left / 3600);
+          const m = Math.floor((left % 3600) / 60);
+          const sec = String(left % 60).padStart(2, '0');
+          return h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+        })()
+      : result.at;
+  return (
+    <View
+      style={{
+        flexDirection: 'row',
+        alignItems: 'center',
+        gap: 8,
+        marginTop: 8,
+        paddingHorizontal: 10,
+        paddingVertical: 7,
+        borderRadius: 10,
+        backgroundColor: c.fill,
+      }}
+    >
+      <Text style={{ fontSize: 12.5, fontWeight: '600', color: c.text, fontVariant: ['tabular-nums'] }}>{value}</Text>
+      <Text numberOfLines={1} style={{ flex: 1, fontSize: 12.5, color: c.text2 }}>
+        {result.kind === 'timer' ? 'Timer' : 'Alarm'}
+        {result.label ? ` · ${result.label}` : ''}
+      </Text>
+    </View>
+  );
+}
+
+/** An approval in plain words: the question, what exactly, and two answers. */
 function ApprovalCard({
   request,
   busy,
-  dark,
+  locked,
+  colors: c,
   onRespond,
 }: {
   request: PermissionRequest;
   busy: boolean;
-  dark: boolean;
+  locked: boolean;
+  colors: Colors;
   onRespond: (allow: boolean) => void;
 }) {
   const { title, detail } = describeApproval(request.toolName, request.input);
-  const text = dark ? '#f2f2f3' : '#18181b';
-  const muted = dark ? '#a1a1aa' : '#71717a';
   return (
-    <View
-      style={{
-        marginBottom: 12,
-        borderRadius: 18,
-        padding: 14,
-        backgroundColor: dark ? '#2a2618' : '#fff8e6',
-      }}
-    >
-      <Text style={{ color: text, fontSize: 16, fontWeight: '600' }}>{title}</Text>
+    <View style={{ marginTop: 2 }}>
+      <Text style={{ fontSize: 14, fontWeight: '600', color: c.text, marginBottom: 6 }}>{title}</Text>
       {detail ? (
-        <Text numberOfLines={4} style={{ color: muted, fontSize: 14, marginTop: 4 }}>
+        <Text
+          numberOfLines={4}
+          style={{ fontSize: 13, lineHeight: 18, color: c.text, backgroundColor: c.fill, borderRadius: 10, paddingHorizontal: 10, paddingVertical: 7 }}
+        >
           {detail}
         </Text>
       ) : null}
-      <View style={{ flexDirection: 'row', gap: 10, marginTop: 12 }}>
+      {locked ? <Text style={{ fontSize: 11, color: c.text3, marginTop: 5 }}>Fingerprint required while locked</Text> : null}
+      <View style={{ flexDirection: 'row', gap: 6, marginTop: 10, marginBottom: 2 }}>
         <Pressable
           accessibilityRole="button"
           disabled={busy}
           onPress={() => onRespond(false)}
-          style={{
-            flex: 1,
-            height: 42,
-            borderRadius: 21,
-            alignItems: 'center',
-            justifyContent: 'center',
-            backgroundColor: dark ? '#34343a' : '#ececf1',
-            opacity: busy ? 0.5 : 1,
-          }}
+          style={{ flex: 1, height: 34, borderRadius: 17, alignItems: 'center', justifyContent: 'center', backgroundColor: c.fill, opacity: busy ? 0.5 : 1 }}
         >
-          <Text style={{ color: text, fontSize: 15, fontWeight: '600' }}>Deny</Text>
+          <Text style={{ fontSize: 13, fontWeight: '600', color: c.text }}>Deny</Text>
         </Pressable>
         <Pressable
           accessibilityRole="button"
@@ -663,39 +821,51 @@ function ApprovalCard({
           onPress={() => onRespond(true)}
           style={{
             flex: 1,
-            height: 42,
-            borderRadius: 21,
+            height: 34,
+            borderRadius: 17,
+            flexDirection: 'row',
+            gap: 6,
             alignItems: 'center',
             justifyContent: 'center',
-            backgroundColor: '#7c5cff',
+            backgroundColor: c.accent,
             opacity: busy ? 0.5 : 1,
           }}
         >
-          <Text style={{ color: '#ffffff', fontSize: 15, fontWeight: '600' }}>Allow</Text>
+          {locked ? <FingerprintIcon color="#ffffff" /> : null}
+          <Text style={{ fontSize: 13, fontWeight: '600', color: '#ffffff' }}>Allow</Text>
         </Pressable>
       </View>
     </View>
   );
 }
 
-/** A microphone drawn with views: no icon font in this bundle. */
-function MicGlyph({ color }: { color: string }) {
+function IconButton({ label, onPress, children }: { label: string; onPress: () => void; children: ReactNode }) {
   return (
-    <View style={{ alignItems: 'center' }}>
-      <View style={{ width: 10, height: 16, borderRadius: 5, backgroundColor: color }} />
-      <View
-        style={{
-          width: 16,
-          height: 9,
-          marginTop: -5,
-          borderBottomLeftRadius: 8,
-          borderBottomRightRadius: 8,
-          borderWidth: 2,
-          borderTopWidth: 0,
-          borderColor: color,
-        }}
-      />
-      <View style={{ width: 2, height: 3, backgroundColor: color }} />
+    <Pressable
+      accessibilityLabel={label}
+      onPress={onPress}
+      hitSlop={6}
+      style={{ width: 32, height: 32, borderRadius: 16, alignItems: 'center', justifyContent: 'center' }}
+    >
+      {children}
+    </Pressable>
+  );
+}
+
+/** Three bars that follow the microphone level, inside the mic button. */
+function LevelMeter({ level }: { level: Animated.Value }) {
+  const bar = (min: number) => ({
+    width: 2.5,
+    height: 11,
+    borderRadius: 2,
+    backgroundColor: '#ffffff',
+    transform: [{ scaleY: level.interpolate({ inputRange: [0, 1], outputRange: [min, 1] }) }],
+  });
+  return (
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+      <Animated.View style={bar(0.3)} />
+      <Animated.View style={bar(0.45)} />
+      <Animated.View style={bar(0.3)} />
     </View>
   );
 }

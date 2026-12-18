@@ -32,6 +32,15 @@ class AssistModule(private val context: ReactApplicationContext) : ReactContextB
     promise.resolve(null)
   }
 
+  /** The app under the panel when the assistant opened (AssistContext), if it was captured just now. */
+  @ReactMethod
+  fun screenApp(promise: Promise) {
+    val latest = AssistContext.latest
+    promise.resolve(
+        if (latest != null && latest.packageName.isNotEmpty() && System.currentTimeMillis() - latest.at < 15_000) latest.appLabel else null,
+    )
+  }
+
   /** Whether Codiby may change Do Not Disturb (Settings → Phone tools). */
   @ReactMethod
   fun dndAllowed(promise: Promise) {
