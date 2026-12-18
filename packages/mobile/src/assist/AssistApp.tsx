@@ -14,10 +14,12 @@ import {
   BackHandler,
   Easing,
   NativeModules,
+  KeyboardAvoidingView,
   Pressable,
   ScrollView,
   StatusBar,
   Text,
+  TextInput,
   View,
 } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -85,6 +87,7 @@ export function AssistPanel() {
   const [reply, setReply] = useState('');
   const [error, setError] = useState('');
   const [chat, setChat] = useState<Chat | null>(null);
+  const [typed, setTyped] = useState('');
   const listening = useRef<Listening | null>(null);
   const level = useRef(new Animated.Value(0)).current;
   const enter = useRef(new Animated.Value(0)).current;
@@ -251,6 +254,31 @@ export function AssistPanel() {
     );
   };
 
+  // Typing takes over from the microphone.
+  const startTyping = () => {
+    if (listening.current) {
+      listening.current.cancel();
+      listening.current = null;
+      level.setValue(0);
+      setPartial('');
+      setPhase('done');
+    }
+  };
+
+  const sendTyped = () => {
+    const text = typed.trim();
+    if (!text || phase === 'sending') {
+      return;
+    }
+    setTyped('');
+    setError('');
+    setHeard(text);
+    ask(text).catch(e => {
+      setError(e instanceof Error ? e.message : String(e));
+      setPhase('error');
+    });
+  };
+
   const micTap = () => {
     if (phase === 'listening') {
       listening.current?.stop();
@@ -284,7 +312,7 @@ export function AssistPanel() {
             : '';
 
   return (
-    <View style={{ flex: 1, justifyContent: 'flex-end' }}>
+    <KeyboardAvoidingView behavior="padding" style={{ flex: 1, justifyContent: 'flex-end' }}>
       <Pressable
         accessibilityLabel="Close"
         style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}
@@ -323,6 +351,48 @@ export function AssistPanel() {
         ) : null}
         {status ? <Text style={{ color: muted, fontSize: 16, marginBottom: 8 }}>{status}</Text> : null}
         {error ? <Text style={{ color: '#ef4444', fontSize: 15, marginBottom: 8 }}>{error}</Text> : null}
+
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            marginTop: 8,
+            borderRadius: 22,
+            backgroundColor: dark ? '#2a2a30' : '#f1f0f5',
+            paddingLeft: 16,
+            paddingRight: 6,
+          }}
+        >
+          <TextInput
+            value={typed}
+            onChangeText={setTyped}
+            onFocus={startTyping}
+            onSubmitEditing={sendTyped}
+            placeholder="Type a message"
+            placeholderTextColor={muted}
+            returnKeyType="send"
+            submitBehavior="submit"
+            multiline
+            style={{ flex: 1, color: text, fontSize: 16, maxHeight: 120, paddingVertical: 10 }}
+          />
+          {typed.trim() ? (
+            <Pressable
+              accessibilityLabel="Send"
+              onPress={sendTyped}
+              hitSlop={8}
+              style={{
+                width: 34,
+                height: 34,
+                borderRadius: 17,
+                backgroundColor: accent,
+                alignItems: 'center',
+                justifyContent: 'center',
+              }}
+            >
+              <Text style={{ color: '#ffffff', fontSize: 18, fontWeight: '700', marginTop: -2 }}>↑</Text>
+            </Pressable>
+          ) : null}
+        </View>
 
         <View style={{ flexDirection: 'row', alignItems: 'center', marginTop: 8 }}>
           <Pressable onPress={openInApp} hitSlop={10} style={{ flex: 1 }}>
@@ -376,7 +446,7 @@ export function AssistPanel() {
           </View>
         </View>
       </Animated.View>
-    </View>
+    </KeyboardAvoidingView>
   );
 }
 

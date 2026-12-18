@@ -13,5 +13,5 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
 class AssistActivity : ReactActivity() {
   override fun getMainComponentName() = "CodibyAssist"
   override fun createReactActivityDelegate(): ReactActivityDelegate =
-      DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
+      com.codiby.code.SharedHostDelegate(this, mainComponentName, fabricEnabled)
 }

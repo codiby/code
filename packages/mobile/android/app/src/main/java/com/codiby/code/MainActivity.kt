@@ -22,7 +22,7 @@ class MainActivity : ReactActivity() {
    * which allows you to enable New Architecture with a single boolean flags [fabricEnabled]
    */
   override fun createReactActivityDelegate(): ReactActivityDelegate =
-      DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
+      com.codiby.code.SharedHostDelegate(this, mainComponentName, fabricEnabled)
 
   /**
    * The assist gesture can arrive as ACTION_ASSIST (no URL); JavaScript only
