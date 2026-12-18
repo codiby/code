@@ -29,7 +29,7 @@ impl CodibyApp {
         };
         self.right.searching = true;
         let mut path = format!(
-            "/search?root={}&q={}&case={}",
+            "/files/search?root={}&q={}&case={}",
             enc(&root),
             enc(&query),
             if self.right.case_sensitive { "sensitive" } else { "insensitive" }

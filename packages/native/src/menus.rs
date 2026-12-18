@@ -190,7 +190,7 @@ impl CodibyApp {
                 }
                 let body = json!({ "defaultModels": map });
                 std::thread::spawn(move || {
-                    let _ = api::send_json(port, "PUT", "/preferences", &body);
+                    let _ = api::send_json(port, "POST", "/preferences/update", &body);
                 });
                 return;
             }
@@ -204,7 +204,7 @@ impl CodibyApp {
                 }
                 let body = json!({ "defaultPermissionMode": mode });
                 std::thread::spawn(move || {
-                    let _ = api::send_json(port, "PUT", "/preferences", &body);
+                    let _ = api::send_json(port, "POST", "/preferences/update", &body);
                 });
                 return;
             }
@@ -421,7 +421,7 @@ impl CodibyApp {
                 client.send(json!({"type": "set_permission_mode", "sessionId": sid, "mode": m}));
                 self.patch_session_row(&sid, |s| s.permission_mode = m.clone());
                 std::thread::spawn(move || {
-                    let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": m}));
+                    let _ = api::send_json(port, "POST", &format!("/sessions/{sid}/update"), &json!({"permissionMode": m}));
                 });
             }
             Pick::Folder(_) | Pick::Host(_) | Pick::Place { .. } | Pick::Provider(_) | Pick::SetDefaultModel { .. } | Pick::SetDefaultMode(_) => {}

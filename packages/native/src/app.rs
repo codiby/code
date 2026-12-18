@@ -70,7 +70,7 @@ pub struct CodibyApp {
     pub(crate) palette: Option<crate::palette::Palette>,
     pub(crate) chat_find: Option<crate::chat::ChatFind>,
     pub(crate) image_viewer: Option<crate::images::Viewer>,
-    /// cwd → git branch (`/git-info`), `None` outside a repository.
+    /// cwd → git branch (`/git/info`), `None` outside a repository.
     pub(crate) git_branches: HashMap<String, Option<String>>,
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
@@ -680,7 +680,7 @@ impl CodibyApp {
         let port = api::server_port();
         let body = serde_json::json!({"theme": if light { "light" } else { "dark" }});
         std::thread::spawn(move || {
-            let _ = api::send_json(port, "PUT", "/preferences", &body);
+            let _ = api::send_json(port, "POST", "/preferences/update", &body);
         });
     }
 
@@ -696,7 +696,7 @@ impl CodibyApp {
             let path = cwd.clone();
             let info = cx
                 .background_executor()
-                .spawn(async move { api::get_json(port, &format!("/git-info?path={}", urlencode(&path))) })
+                .spawn(async move { api::get_json(port, &format!("/git/info?path={}", urlencode(&path))) })
                 .await;
             let branch = info.ok().filter(|v| v["is_git"] == true).and_then(|v| v["branch"].as_str().map(str::to_owned));
             let _ = this.update(cx, |this, cx| {

@@ -192,7 +192,7 @@ impl CodibyApp {
         }
     }
 
-    /// Removes a session from every owner list immediately (e.g. while DELETE is in flight).
+    /// Removes a session from every owner list immediately (e.g. while the delete request is in flight).
     pub(crate) fn remove_session_row(&mut self, id: &str) {
         self.remotes.local_sessions.retain(|s| s.id != id);
         for r in &mut self.remotes.list {

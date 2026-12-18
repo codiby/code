@@ -4,7 +4,7 @@
 //!
 //! The checklist itself rides on the session list (`SessionInfo.checklist`);
 //! the per-turn todo list comes from `ui.todos` / `todos` frames
-//! (`Chat.todos`). Edits go to `POST /session-checklist/:id`, and the bridge
+//! (`Chat.todos`). Edits go to `POST /sessions/:id/checklist/edit`, and the bridge
 //! answers with the new checklist and re-broadcasts the session list.
 
 use std::collections::HashSet;
@@ -678,7 +678,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// `POST /session-checklist/:id`. The reply's checklist is shown at once;
+    /// `POST /sessions/:id/checklist/edit`. The reply's checklist is shown at once;
     /// the session list the bridge re-broadcasts confirms it.
     pub(crate) fn send_checklist_op(&mut self, sid: &str, op: Value, cx: &mut Context<Self>) {
         let port = self.port_for(sid);

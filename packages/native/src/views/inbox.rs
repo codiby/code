@@ -811,7 +811,7 @@ impl CodibyApp {
         let port = api::server_port();
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"status": "archived"})) {
+                if let Err(e) = api::send_json(port, "POST", &format!("/sessions/{sid}/update"), &json!({"status": "archived"})) {
                     eprintln!("codiby: archive: {e}");
                 }
             })
@@ -928,7 +928,7 @@ impl CodibyApp {
                     i.context.insert("sessionId".into(), sid.clone().into());
                     i.context.insert("handedAt".into(), now_ms().into());
                 }
-                this.inbox_post(format!("/inbox/{}/session", enc(&item.id)), json!({"sessionId": sid}), cx);
+                this.inbox_post(format!("/inbox/{}/link-session", enc(&item.id)), json!({"sessionId": sid}), cx);
                 cx.notify();
             });
         })

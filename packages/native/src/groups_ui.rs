@@ -277,7 +277,7 @@ impl CodibyApp {
         });
         let port = api::server_port();
         std::thread::spawn(move || {
-            let _ = api::send_json(port, "PUT", "/preferences", &body);
+            let _ = api::send_json(port, "POST", "/preferences/update", &body);
         });
     }
 
@@ -670,7 +670,7 @@ impl CodibyApp {
         self.patch_session_row(&sid, |s| s.status = "open".into());
         self.rebuild_sections();
         std::thread::spawn(move || {
-            let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({ "status": "open" }));
+            let _ = api::send_json(port, "POST", &format!("/sessions/{sid}/update"), &json!({ "status": "open" }));
         });
         self.select_session(toast.session_id, cx);
         cx.notify();
@@ -739,13 +739,13 @@ impl CodibyApp {
         let del_sid = sid.clone();
         cx.spawn(async move |this, cx| {
             let path = if remove_wt {
-                format!("/sessions/{del_sid}?purge=1&worktree=1")
+                format!("/sessions/{del_sid}/delete?purge=1&worktree=1")
             } else {
-                format!("/sessions/{del_sid}?purge=1")
+                format!("/sessions/{del_sid}/delete?purge=1")
             };
             let res = cx
                 .background_executor()
-                .spawn(async move { api::send_json(port, "DELETE", &path, &Value::Null) })
+                .spawn(async move { api::send_json(port, "POST", &path, &json!({})) })
                 .await;
             if let Err(e) = res {
                 eprintln!("codiby: delete session: {e}");
@@ -814,13 +814,13 @@ impl CodibyApp {
             let del_sid = sid.clone();
             cx.spawn(async move |this, cx| {
                 let path = if rm_wt {
-                    format!("/sessions/{del_sid}?purge=1&worktree=1")
+                    format!("/sessions/{del_sid}/delete?purge=1&worktree=1")
                 } else {
-                    format!("/sessions/{del_sid}?purge=1")
+                    format!("/sessions/{del_sid}/delete?purge=1")
                 };
                 let _ = cx
                     .background_executor()
-                    .spawn(async move { api::send_json(port, "DELETE", &path, &Value::Null) })
+                    .spawn(async move { api::send_json(port, "POST", &path, &json!({})) })
                     .await;
                 let _ = this.update(cx, |this, _| {
                     this.launch.deleting.remove(&sid);

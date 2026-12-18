@@ -69,7 +69,7 @@ impl CodibyApp {
             content: String,
         }
         let p = path.clone();
-        self.rp_get::<FileContent>(format!("/file-content?path={}", enc(&path)), cx, move |this, res, _| {
+        self.rp_get::<FileContent>(format!("/files/content?path={}", enc(&path)), cx, move |this, res, _| {
             let Some(prev) = this.right.preview.as_mut().filter(|pv| pv.path == p) else { return };
             match res {
                 Ok(f) => prev.content = Some(f.content),

@@ -90,7 +90,7 @@ impl CodibyApp {
         self.overlays.prefs = prefs.clone();
     }
 
-    /// Writes a preferences patch (`PUT /preferences`, as `persistPrefs` does)
+    /// Writes a preferences patch (`POST /preferences/update`, as `persistPrefs` does)
     /// and applies it locally so the UI does not wait for the broadcast.
     pub(crate) fn put_prefs(&mut self, patch: Value, cx: &mut Context<Self>) {
         if let (Some(obj), Some(p)) = (self.overlays.prefs.as_object_mut(), patch.as_object()) {
@@ -103,7 +103,7 @@ impl CodibyApp {
         let port = api::server_port();
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = api::send_json(port, "PUT", "/preferences", &patch) {
+                if let Err(e) = api::send_json(port, "POST", "/preferences/update", &patch) {
                     eprintln!("codiby: preferences write: {e}");
                 }
             })

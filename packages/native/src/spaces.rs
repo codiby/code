@@ -668,7 +668,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Toggles pin state for a session (`pinnedSessionIds` in `PUT /preferences`).
+    /// Toggles pin state for a session (`pinnedSessionIds` in `POST /preferences/update`).
     pub(crate) fn toggle_pin_session(&mut self, session_id: &str, cx: &mut Context<Self>) {
         let Some(prefs) = self.prefs.as_mut() else { return };
         if let Some(pos) = prefs.pinned.iter().position(|id| id == session_id) {
@@ -682,7 +682,7 @@ impl CodibyApp {
         let body = json!({ "pinnedSessionIds": next_pinned });
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = api::send_json(port, "PUT", "/preferences", &body) {
+                if let Err(e) = api::send_json(port, "POST", "/preferences/update", &body) {
                     eprintln!("codiby: pin session: {e}");
                 }
             })
@@ -728,7 +728,7 @@ impl CodibyApp {
         cx.background_executor()
             .spawn(async move {
                 for (id, port) in to_archive {
-                    if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{id}"), &json!({"status": "archived"})) {
+                    if let Err(e) = api::send_json(port, "POST", &format!("/sessions/{id}/update"), &json!({"status": "archived"})) {
                         eprintln!("codiby: clear today ({id}): {e}");
                     }
                 }
@@ -765,7 +765,7 @@ impl CodibyApp {
         cx.background_executor()
             .spawn(async move {
                 for (id, port) in to_restore {
-                    if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{id}"), &json!({"status": "open"})) {
+                    if let Err(e) = api::send_json(port, "POST", &format!("/sessions/{id}/update"), &json!({"status": "open"})) {
                         eprintln!("codiby: undo clear ({id}): {e}");
                     }
                 }
@@ -821,7 +821,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Commits the active inline session rename (`PATCH /sessions/:id`).
+    /// Commits the active inline session rename (`POST /sessions/:id/update`).
     pub(crate) fn commit_rename_session(&mut self, cx: &mut Context<Self>) {
         let Some(r) = self.spaces.renaming.take() else { return };
         let name = r.input.read(cx).value().trim().to_string();
@@ -837,7 +837,7 @@ impl CodibyApp {
         let port = self.port_for(&id);
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{id}"), &json!({"name": name})) {
+                if let Err(e) = api::send_json(port, "POST", &format!("/sessions/{id}/update"), &json!({"name": name})) {
                     eprintln!("codiby: rename session: {e}");
                 }
             })
@@ -872,7 +872,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Archives a session from the sidebar (`PATCH /sessions/:id { status: "archived" }`).
+    /// Archives a session from the sidebar (`POST /sessions/:id/update { status: "archived" }`).
     pub(crate) fn archive_session_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         self.spaces.session_menu = None;
         if ungroup_from_split(&mut self.spaces.split_groups, id) {
@@ -898,7 +898,7 @@ impl CodibyApp {
         let sid = id.to_owned();
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"status": "archived"})) {
+                if let Err(e) = api::send_json(port, "POST", &format!("/sessions/{sid}/update"), &json!({"status": "archived"})) {
                     eprintln!("codiby: archive session: {e}");
                 }
             })
@@ -906,7 +906,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Permanently deletes a session (`DELETE /sessions/:id`).
+    /// Permanently deletes a session (`POST /sessions/:id/delete`).
     pub(crate) fn delete_session_by_id(&mut self, id: &str, cx: &mut Context<Self>) {
         self.spaces.session_menu = None;
         if ungroup_from_split(&mut self.spaces.split_groups, id) {
@@ -934,7 +934,7 @@ impl CodibyApp {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { api::send_json(port, "DELETE", &format!("/sessions/{del_sid}"), &Value::Null) })
+                .spawn(async move { api::send_json(port, "POST", &format!("/sessions/{del_sid}/delete"), &json!({})) })
                 .await;
             if let Err(e) = res {
                 eprintln!("codiby: delete session: {e}");

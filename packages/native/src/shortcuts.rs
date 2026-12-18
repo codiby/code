@@ -661,7 +661,7 @@ impl CodibyApp {
     }
 
     /// ⌘N: native save panel in the active session's folder, creates and opens
-    /// the file (via bridge `/file-new` on remote hosts, local fs otherwise) and
+    /// the file (via bridge `POST /files` on remote hosts, local fs otherwise) and
     /// refreshes the Explorer cache.
     fn prompt_new_file(&mut self, cx: &mut Context<Self>) {
         let is_remote = self.active_session().is_some_and(|s| s.remote_id.is_some());
@@ -680,7 +680,7 @@ impl CodibyApp {
                 let p_req = path_str.clone();
                 let _ = cx
                     .background_executor()
-                    .spawn(async move { crate::api::send_json(port, "POST", "/file-new", &serde_json::json!({ "path": p_req })) })
+                    .spawn(async move { crate::api::send_json(port, "POST", "/files", &serde_json::json!({ "path": p_req })) })
                     .await;
             } else if !path.exists() {
                 let _ = std::fs::write(&path, "");
@@ -746,8 +746,8 @@ impl CodibyApp {
                 let new_id = fresh.get("id").and_then(Value::as_str)?.to_owned();
                 let _ = crate::api::send_json(
                     port,
-                    "PATCH",
-                    &format!("/sessions/{old_id}"),
+                    "POST",
+                    &format!("/sessions/{old_id}/update"),
                     &serde_json::json!({"name": format!("Cleared: {old_name}"), "status": "archived"}),
                 );
                 Some(new_id)
@@ -822,7 +822,7 @@ impl CodibyApp {
         let id = id.to_owned();
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = crate::api::send_json(port, "PATCH", &format!("/sessions/{id}"), &serde_json::json!({"status": "archived"})) {
+                if let Err(e) = crate::api::send_json(port, "POST", &format!("/sessions/{id}/update"), &serde_json::json!({"status": "archived"})) {
                     eprintln!("codiby: archive: {e}");
                 }
             })

@@ -49,7 +49,7 @@ pub(crate) struct ComposerExtras {
     pub mention_selected: usize,
     pub mention_dismissed: bool,
     pub mention_last_query: String,
-    /// `host|cwd` → flat file index from `GET /file-index?root=…`.
+    /// `host|cwd` → flat file index from `GET /files/index?root=…`.
     pub file_index: HashMap<String, Vec<MentionEntry>>,
     pub index_loading: HashMap<String, bool>,
     /// `host|dir` → direct children for `../` parent-dir browsing.
@@ -337,7 +337,7 @@ impl CodibyApp {
         cx.spawn(async move |this, cx| {
             let res = cx
                 .background_executor()
-                .spawn(async move { api::get_json_within(port, &format!("/file-index?root={}", urlencode(&cwd)), 8000) })
+                .spawn(async move { api::get_json_within(port, &format!("/files/index?root={}", urlencode(&cwd)), 8000) })
                 .await;
             let entries: Vec<MentionEntry> = res
                 .ok()

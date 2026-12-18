@@ -316,8 +316,8 @@ impl CodibyApp {
                         let payload = json!({"name": n2.trim(), "description": de2, "body": b2, "source": d2.source, "allowedTools": d2.allowed_tools, "format": "dir"});
                         api::send_json(port, "POST", &path, &payload)
                     } else {
-                        let path = format!("/skills/{}", qs(d2.id.as_deref().unwrap_or("")));
-                        api::send_json(port, "PUT", &path, &json!({"name": n2, "description": de2, "body": b2, "allowedTools": d2.allowed_tools}))
+                        let path = format!("/skills/{}/update", qs(d2.id.as_deref().unwrap_or("")));
+                        api::send_json(port, "POST", &path, &json!({"name": n2, "description": de2, "body": b2, "allowedTools": d2.allowed_tools}))
                     }
                 })
                 .await;
@@ -353,8 +353,8 @@ impl CodibyApp {
         self.overlays.skills.confirm_delete = None;
         let port = api::server_port();
         cx.spawn(async move |this, cx| {
-            let path = format!("/skills/{}", qs(&id));
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "DELETE", &path, &Value::Null) }).await;
+            let path = format!("/skills/{}/delete", qs(&id));
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", &path, &json!({})) }).await;
             let _ = this.update(cx, |this, cx| {
                 if let Err(e) = res {
                     this.overlays.skills.error = Some(e.to_string());

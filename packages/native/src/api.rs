@@ -92,8 +92,6 @@ pub fn send_json(port: u16, method: &str, path: &str, body: &Value) -> anyhow::R
     let mut res = match method {
         "POST" => ureq::post(u).send_json(body)?,
         "PUT" => ureq::put(u).send_json(body)?,
-        "PATCH" => ureq::patch(u).send_json(body)?,
-        "DELETE" => ureq::delete(u).call()?,
         other => anyhow::bail!("unsupported method {other}"),
     };
     let text = res.body_mut().read_to_string()?;
@@ -143,14 +141,14 @@ pub fn create_session(port: u16, body: &Value) -> Result<Value, String> {
     Ok(v)
 }
 
-/// `POST /sessions/:id/provider` (`switchProvider`): switches a live session's
+/// `POST /sessions/:id/switch-provider` (`switchProvider`): switches a live session's
 /// provider in place, returning the updated session payload. Blocking.
 pub fn switch_session_provider(port: u16, session_id: &str, provider: &str) -> Result<Value, String> {
     if port == 0 {
         return Err("That host is unreachable — its tunnel could not be opened".into());
     }
     let mut res = lenient_agent(Some(Duration::from_secs(60)))
-        .post(url(port, &format!("/sessions/{session_id}/provider")))
+        .post(url(port, &format!("/sessions/{session_id}/switch-provider")))
         .send_json(&serde_json::json!({ "provider": provider }))
         .map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
@@ -161,14 +159,14 @@ pub fn switch_session_provider(port: u16, session_id: &str, provider: &str) -> R
     serde_json::from_str(&text).map_err(|e| e.to_string())
 }
 
-/// `POST /worktree` (`createWorktree`): follows the server's event stream,
+/// `POST /git/worktrees` (`createWorktree`): follows the server's event stream,
 /// handing each `log` line to `on_log`, and returns the new worktree's path.
 pub fn create_worktree(port: u16, body: &Value, mut on_log: impl FnMut(String)) -> Result<String, String> {
     use std::io::BufRead as _;
     if port == 0 {
         return Err("That host is unreachable — its tunnel could not be opened".into());
     }
-    let mut res = lenient_agent(None).post(url(port, "/worktree")).send_json(body).map_err(|e| e.to_string())?;
+    let mut res = lenient_agent(None).post(url(port, "/git/worktrees")).send_json(body).map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
     if !(200..300).contains(&status) {
         let text = res.body_mut().read_to_string().unwrap_or_default();
@@ -362,14 +360,14 @@ where
     Ok(if v.is_null() { None } else { serde_json::from_value(v).ok() })
 }
 
-/// `POST /session-checklist/:sessionId` with one edit (`toggle`, `add`,
+/// `POST /sessions/:id/checklist/edit` with one edit (`toggle`, `add`,
 /// `undo`): the updated checklist, or the bridge's reason for refusing it.
 /// Blocking.
 pub fn checklist_op(port: u16, session_id: &str, op: &Value) -> Result<Option<Checklist>, String> {
     if port == 0 {
         return Err("Host unreachable".into());
     }
-    let path = format!("/session-checklist/{}", crate::app::urlencode(session_id));
+    let path = format!("/sessions/{}/checklist/edit", crate::app::urlencode(session_id));
     let mut res = lenient_agent(Some(Duration::from_secs(30))).post(url(port, &path)).send_json(op).map_err(|e| e.to_string())?;
     let status = res.status().as_u16();
     let text = res.body_mut().read_to_string().map_err(|e| e.to_string())?;
@@ -608,17 +606,17 @@ pub fn restart_session(port: u16, session_id: &str) -> Result<Value, String> {
     Ok(if text.trim().is_empty() { Value::Null } else { serde_json::from_str(&text).unwrap_or(Value::Null) })
 }
 
-/// `POST /snippet`: stores a large pasted text block as a session snippet file
+/// `POST /sessions/:id/snippets`: stores a large pasted text block as a session snippet file
 /// and returns `(abs_path, filename)`. Blocking.
 pub fn save_snippet(port: u16, session_id: &str, content: &str, ext: Option<&str>) -> anyhow::Result<(String, String)> {
     if port == 0 {
         anyhow::bail!("host unreachable");
     }
-    let mut body = json!({ "sessionId": session_id, "content": content });
+    let mut body = json!({ "content": content });
     if let Some(e) = ext.filter(|s| !s.is_empty()) {
         body["ext"] = json!(e);
     }
-    let v = send_json(port, "POST", "/snippet", &body)?;
+    let v = send_json(port, "POST", &format!("/sessions/{}/snippets", crate::app::urlencode(session_id)), &body)?;
     let path = v.get("path").and_then(Value::as_str).ok_or_else(|| anyhow::anyhow!("missing snippet path"))?.to_owned();
     let name = v.get("name").and_then(Value::as_str).unwrap_or("snippet.txt").to_owned();
     Ok((path, name))

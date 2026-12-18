@@ -81,7 +81,7 @@ pub(crate) struct InstantCreate {
     pub pending_mode: Option<String>,
 }
 
-/// What `/git-info` says about the draft's folder.
+/// What `/git/info` says about the draft's folder.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct GitInfo {
     pub is_git: bool,
@@ -186,7 +186,7 @@ impl DirectJob {
                 .iter()
                 .map(|(id, name, port)| {
                     s.spawn(move || {
-                        let home = api::get_json_within(*port, "/user-home", 4000).ok()?.get("home")?.as_str()?.to_owned();
+                        let home = api::get_json_within(*port, "/folders/home", 4000).ok()?.get("home")?.as_str()?.to_owned();
                         Some(DirectHost { id: id.clone(), name: name.clone(), home })
                     })
                 })
@@ -656,7 +656,7 @@ impl CodibyApp {
                                 let _ = cx
                                     .background_executor()
                                     .spawn(async move {
-                                        api::send_json(port, "DELETE", &format!("/sessions/{stale_id}?purge=1"), &Value::Null)
+                                        api::send_json(port, "POST", &format!("/sessions/{stale_id}/delete?purge=1"), &json!({}))
                                     })
                                     .await;
                                 let _ = this.update(cx, |this, _| {
@@ -746,7 +746,7 @@ impl CodibyApp {
                             let sid_patch = real_id.clone();
                             cx.background_executor()
                                 .spawn(async move {
-                                    let _ = api::send_json(port, "PATCH", &format!("/sessions/{sid_patch}"), &json!({"permissionMode": pm}));
+                                    let _ = api::send_json(port, "POST", &format!("/sessions/{sid_patch}/update"), &json!({"permissionMode": pm}));
                                 })
                                 .detach();
                         }
@@ -864,7 +864,7 @@ impl CodibyApp {
         cx.spawn(async move |this, cx| {
             let _ = cx
                 .background_executor()
-                .spawn(async move { api::send_json(old_port, "DELETE", &format!("/sessions/{del_id}?purge=1"), &Value::Null) })
+                .spawn(async move { api::send_json(old_port, "POST", &format!("/sessions/{del_id}/delete?purge=1"), &json!({})) })
                 .await;
             let _ = this.update(cx, |this, _| {
                 this.launch.deleting.remove(&old_id);
@@ -1190,8 +1190,8 @@ impl CodibyApp {
         let temp_port = self.port_for(&temp);
         if let Route::Here { title } = route {
             std::thread::spawn(move || {
-                let _ = api::send_json(temp_port, "PATCH", &format!("/sessions/{temp}"), &json!({"disposable": false}));
-                let _ = api::send_json(temp_port, "PATCH", &format!("/sessions/{temp}"), &json!({"name": title}));
+                let _ = api::send_json(temp_port, "POST", &format!("/sessions/{temp}/update"), &json!({"disposable": false}));
+                let _ = api::send_json(temp_port, "POST", &format!("/sessions/{temp}/update"), &json!({"name": title}));
             });
             return;
         }
@@ -1203,7 +1203,7 @@ impl CodibyApp {
                 let port = self.host_port(host.as_deref());
                 (host, port, Box::new(move |port| {
                     if archived {
-                        api::send_json(port, "PATCH", &format!("/sessions/{session_id}"), &json!({"status": "open"})).map_err(|e| e.to_string())?;
+                        api::send_json(port, "POST", &format!("/sessions/{session_id}/update"), &json!({"status": "open"})).map_err(|e| e.to_string())?;
                     }
                     Ok(session_id)
                 }))
@@ -1229,7 +1229,7 @@ impl CodibyApp {
                         this.send_to_session_wire(&target, text, wire, images, false);
                         this.chats.remove(&temp);
                         std::thread::spawn(move || {
-                            let _ = api::send_json(temp_port, "DELETE", &format!("/sessions/{temp}"), &Value::Null);
+                            let _ = api::send_json(temp_port, "POST", &format!("/sessions/{temp}/delete"), &json!({}));
                         });
                     }
                     Ok(_) => {}
@@ -1268,7 +1268,7 @@ impl CodibyApp {
         self.launch.git.get(&self.stage_git_key()?)?.as_ref()
     }
 
-    /// Reads `/git-info` for the stage's folder, once per host and folder.
+    /// Reads `/git/info` for the stage's folder, once per host and folder.
     pub(crate) fn ensure_stage_git(&mut self, cx: &mut Context<Self>) {
         let Some(key) = self.stage_git_key() else { return };
         if self.launch.git.contains_key(&key) {
@@ -1278,7 +1278,7 @@ impl CodibyApp {
         let cwd = self.stage_cwd().unwrap_or_default();
         let port = self.host_port(self.stage_host().as_deref());
         cx.spawn(async move |this, cx| {
-            let path = format!("/git-info?path={}", crate::app::urlencode(&cwd));
+            let path = format!("/git/info?path={}", crate::app::urlencode(&cwd));
             let info = cx.background_executor().spawn(async move { api::get_json_within(port, &path, 6000) }).await;
             let _ = this.update(cx, |this, cx| {
                 match info {
@@ -1714,7 +1714,7 @@ pub(crate) mod snapshot {
                 });
             eprintln!("newsend: active={id:?} {}", state.unwrap_or_default());
             if let Some(id) = id {
-                let res = crate::api::send_json(port, "DELETE", &format!("/sessions/{id}"), &serde_json::Value::Null);
+                let res = crate::api::send_json(port, "POST", &format!("/sessions/{id}/delete"), &serde_json::json!({}));
                 eprintln!("newsend: deleted {id}: {}", if res.is_ok() { "ok" } else { "failed" });
             }
             let _ = cx.update(|cx| cx.quit());

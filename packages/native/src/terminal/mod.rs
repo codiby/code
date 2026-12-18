@@ -4,7 +4,7 @@
 //!
 //! Emulation, selection, find, mouse reporting and the views come from the
 //! `codiby-terminal` crate; this module wires it to the bridge. Lifecycle is
-//! REST (`GET|POST /sessions/:id/terminals`, `DELETE …/:procId`, broadcast
+//! REST (`GET|POST /sessions/:id/terminals`, `POST …/:procId/kill`, broadcast
 //! back as `terminal_created` / `terminal_removed`); live I/O rides the
 //! session's socket (`terminal_attach`, `terminal_input`, `terminal_resize`
 //! out; `terminal_reset`, `terminal_data`, `terminal_exit` in). See
@@ -384,12 +384,12 @@ impl CodibyApp {
     /// and if the bridge already dropped the process (e.g. 404) we clean up locally
     /// so the empty terminal card never gets stuck open.
     pub(crate) fn kill_terminal(&mut self, session_id: &str, proc_id: &str, cx: &mut Context<Self>) {
-        let path = format!("/sessions/{session_id}/terminals/{proc_id}");
+        let path = format!("/sessions/{session_id}/terminals/{proc_id}/kill");
         let port = self.port_for(session_id);
         let sid = session_id.to_owned();
         let pid = proc_id.to_owned();
         cx.spawn(async move |this, cx| {
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "DELETE", &path, &Value::Null) }).await;
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", &path, &json!({})) }).await;
             if let Err(e) = res {
                 eprintln!("codiby: kill terminal: {e}");
                 let _ = this.update(cx, |this, cx| {
@@ -842,8 +842,8 @@ pub(crate) mod snapshot {
     }
 
     pub(crate) fn kill(session_id: &str, proc_id: &str) {
-        let path = format!("/sessions/{session_id}/terminals/{proc_id}");
-        match crate::api::send_json(crate::api::server_port(), "DELETE", &path, &serde_json::Value::Null) {
+        let path = format!("/sessions/{session_id}/terminals/{proc_id}/kill");
+        match crate::api::send_json(crate::api::server_port(), "POST", &path, &serde_json::json!({})) {
             Ok(_) => eprintln!("snapshot: killed terminal {proc_id}"),
             Err(e) => eprintln!("snapshot: kill terminal {proc_id}: {e}"),
         }

@@ -562,7 +562,7 @@ impl CodibyApp {
             cx.notify();
             return;
         }
-        self.automations_mutate(a.id.clone(), "PATCH", format!("/automations/{}", a.id), json!({"enabled": !a.enabled}), cx);
+        self.automations_mutate(a.id.clone(), "POST", format!("/automations/{}/update", a.id), json!({"enabled": !a.enabled}), cx);
     }
 
     fn automations_run_now(&mut self, a: &Automation, cx: &mut Context<Self>) {

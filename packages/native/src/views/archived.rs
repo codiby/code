@@ -135,7 +135,7 @@ impl CodibyApp {
         let sid = id.to_owned();
         cx.background_executor()
             .spawn(async move {
-                if let Err(e) = api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({ "status": "open" })) {
+                if let Err(e) = api::send_json(port, "POST", &format!("/sessions/{sid}/update"), &json!({ "status": "open" })) {
                     eprintln!("codiby: restore session: {e}");
                 }
             })

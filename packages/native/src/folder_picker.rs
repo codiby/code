@@ -4,7 +4,7 @@
 //! The host is no longer a chip of its own. The menu lists the recent folders
 //! of every host (a remote's carry its name as a tag) under an "Open folder…"
 //! row; the picker shows the hosts on top and browses the chosen one through
-//! its bridge (`GET /browse-dirs`). Picking a folder picks its host with it.
+//! its bridge (`GET /folders`). Picking a folder picks its host with it.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -111,12 +111,13 @@ pub(crate) fn join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') { format!("{dir}{name}") } else { format!("{dir}/{name}") }
 }
 
-/// `GET /browse-dirs`, or for a bridge that predates it, `/files` + `/user-home`.
+/// `GET /folders`, or for a bridge that predates it, `/files` + `/user-home`
+/// (the old route on purpose: an older remote bridge has no `/folders/home`).
 fn browse(port: u16, path: &str) -> Result<(String, Option<String>, Option<String>, Vec<Dir>, Option<String>), String> {
     if port == 0 {
         return Err("That host is unreachable — its tunnel could not be opened".into());
     }
-    if let Ok(v) = api::get_json_within(port, &format!("/browse-dirs?path={}", urlencode(path)), 8000) {
+    if let Ok(v) = api::get_json_within(port, &format!("/folders?path={}", urlencode(path)), 8000) {
         let dirs = v["dirs"]
             .as_array()
             .map(|a| {
@@ -550,7 +551,7 @@ impl CodibyApp {
         let full = join(&dir, &name);
         cx.spawn(async move |this, cx| {
             let body = json!({"path": full, "kind": "dir"});
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", "/file-new", &body) }).await;
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", "/files", &body) }).await;
             let _ = this.update(cx, |this, cx| match res {
                 Ok(v) if v.get("error").is_none() => this.picker_load(dir, Some(name), cx),
                 Ok(v) => {

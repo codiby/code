@@ -1,7 +1,7 @@
 //! Settings modal (`ProjectSettingsModal.tsx`): the global General toggles,
 //! session defaults (model, permission mode), Appearance, a read-only list
 //! of keyboard shortcuts, and per-project pages (identity, default model,
-//! member sessions). Every write is a `PUT /preferences` patch, as the web
+//! member sessions). Every write is a `POST /preferences/update` patch, as the web
 //! store's `persistPrefs` does.
 
 use std::collections::HashMap;

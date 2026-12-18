@@ -78,7 +78,7 @@ impl CodibyApp {
             }
             let (port, sid, mode) = (self.port_for(sid), sid.to_owned(), mode.to_owned());
             std::thread::spawn(move || {
-                let _ = crate::api::send_json(port, "PATCH", &format!("/sessions/{sid}"), &json!({"permissionMode": mode}));
+                let _ = crate::api::send_json(port, "POST", &format!("/sessions/{sid}/update"), &json!({"permissionMode": mode}));
             });
         }
     }

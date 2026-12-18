@@ -398,8 +398,8 @@ impl CodibyApp {
         let port = api::server_port();
         cx.spawn_in(window, async move |this, cx| {
             let body = json!({ "content": content });
-            let path = format!("/memory/file?{target}");
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "PUT", &path, &body) }).await;
+            let path = format!("/memory/file/write?{target}");
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", &path, &body) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.overlays.memory.saving = false;
                 match res {
@@ -426,8 +426,8 @@ impl CodibyApp {
         let Some(target) = self.memory_current().and_then(|c| self.memory_target(&c)) else { return };
         let port = api::server_port();
         cx.spawn_in(window, async move |this, cx| {
-            let path = format!("/memory/file?{target}");
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "DELETE", &path, &Value::Null) }).await;
+            let path = format!("/memory/file/delete?{target}");
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", &path, &json!({})) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(_) => {
@@ -448,7 +448,7 @@ impl CodibyApp {
         let port = api::server_port();
         cx.spawn_in(window, async move |this, cx| {
             let body = json!({ "shareAcrossProviders": !share });
-            let res = cx.background_executor().spawn(async move { api::send_json(port, "PUT", "/memory/settings", &body) }).await;
+            let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", "/memory/settings/update", &body) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 match res {
                     Ok(_) => this.memory_load(window, cx),

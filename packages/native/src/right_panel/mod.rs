@@ -432,7 +432,7 @@ impl CodibyApp {
         if self.right.compare == Compare::Branch && base.is_none() {
             return;
         }
-        let mut path = format!("/git-modified?root={}", enc(&root));
+        let mut path = format!("/git/changes?root={}", enc(&root));
         if let Some(b) = &base {
             path.push_str(&format!("&base={}", enc(b)));
         }
@@ -478,8 +478,8 @@ impl CodibyApp {
                 .background_executor()
                 .spawn(async move {
                     let info: Option<Info> =
-                        api::get_json(port, &format!("/git-info?path={}", enc(&r))).ok().and_then(|v| serde_json::from_value(v).ok());
-                    let br: Branches = api::get_json(port, &format!("/git-branches?cwd={}", enc(&r)))
+                        api::get_json(port, &format!("/git/info?path={}", enc(&r))).ok().and_then(|v| serde_json::from_value(v).ok());
+                    let br: Branches = api::get_json(port, &format!("/git/branches?cwd={}", enc(&r)))
                         .ok()
                         .and_then(|v| serde_json::from_value(v).ok())
                         .unwrap_or(Branches { local: vec![], remote: vec![] });
@@ -624,7 +624,7 @@ impl CodibyApp {
             let body = serde_json::json!({"content": content, "revision": notes.revision});
             let res = cx
                 .background_executor()
-                .spawn(async move { api::send_json(port, "PUT", &format!("/sessions/{}/notes", enc(&sid)), &body) })
+                .spawn(async move { api::send_json(port, "POST", &format!("/sessions/{}/notes/update", enc(&sid)), &body) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 this.right.notes_saving = false;

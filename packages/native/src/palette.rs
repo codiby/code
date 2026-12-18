@@ -180,7 +180,7 @@ impl CodibyApp {
             return;
         };
         let port = self.active_port();
-        let path = format!("/file-index?root={}", crate::app::urlencode(&root));
+        let path = format!("/files/index?root={}", crate::app::urlencode(&root));
         cx.spawn(async move |this, cx| {
             let res = cx.background_executor().spawn(async move { crate::api::get_json(port, &path) }).await;
             let entries: Vec<FileIndexEntry> = res
