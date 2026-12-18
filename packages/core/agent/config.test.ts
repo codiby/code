@@ -11,8 +11,8 @@ const FAKE = 'config-test-provider';
 const owner = { authenticated: true, ownerVerified: true };
 
 const put = async (body: unknown) => {
-  const url = new URL('http://127.0.0.1:3111/agent/config');
-  const res = await handleAgentRoute(new Request(url, { method: 'PUT', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), url, owner);
+  const url = new URL('http://127.0.0.1:3111/agent/config/update');
+  const res = await handleAgentRoute(new Request(url, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }), url, owner);
   return { status: res!.status, body: await res!.json() as any };
 };
 
@@ -50,7 +50,7 @@ describe('agent config provider', () => {
     expect(patchAgentConfig({ provider: null }).provider).toBe('claude');
   });
 
-  test('PUT /agent/config answers 400 for an unknown provider and saves nothing from that body', async () => {
+  test('POST /agent/config/update answers 400 for an unknown provider and saves nothing from that body', async () => {
     saveAgentConfig({ ...loadAgentConfig(), provider: 'claude', model: null });
     const bad = await put({ provider: 'no-such-provider', model: 'should-not-stick' });
     expect(bad.status).toBe(400);

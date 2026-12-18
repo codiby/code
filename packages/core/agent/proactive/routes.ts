@@ -75,8 +75,9 @@ registerRoutes([
     },
   },
   {
-    method: 'PUT',
-    path: '/agent/heartbeat',
+    method: 'POST',
+    path: '/agent/heartbeat/update',
+    aliases: ['PUT /agent/heartbeat'],
     summary: 'Update heartbeat settings',
     description: 'Partial update. Unknown keys are refused. Returns the same snapshot as GET.',
     body: heartbeatPatchSchema,
@@ -124,8 +125,9 @@ registerRoutes([
     },
   },
   {
-    method: 'DELETE',
-    path: '/agent/reminders/:id',
+    method: 'POST',
+    path: '/agent/reminders/:id/cancel',
+    aliases: ['DELETE /agent/reminders/:id'],
     summary: 'Cancel a reminder',
     response: z.object({ ok: z.literal(true) }),
     handler: (_req, params) => {

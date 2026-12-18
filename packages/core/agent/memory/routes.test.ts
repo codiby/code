@@ -141,12 +141,12 @@ describe('memory routes', () => {
     expect((await call('GET', '/agent/memory?query=' + encodeURIComponent('NEAR("x" y) content:*'))).status).toBe(200);
     expect((await call('GET', '/agent/memory?kind=gossip')).status).toBe(400);
 
-    const edited = await call('PATCH', `/agent/memory/${id}`, { pinned: true, content: 'Prefers aisle seats on long flights' });
+    const edited = await call('POST', `/agent/memory/${id}/update`, { pinned: true, content: 'Prefers aisle seats on long flights' });
     expect(edited.data.item).toMatchObject({ pinned: true, content: 'Prefers aisle seats on long flights' });
 
-    expect((await call('DELETE', `/agent/memory/${id}`)).data).toEqual({ ok: true });
-    expect((await call('DELETE', `/agent/memory/${id}`)).status).toBe(404);
-    expect((await call('PATCH', '/agent/memory/missing', { pinned: true })).status).toBe(404);
+    expect((await call('POST', `/agent/memory/${id}/delete`)).data).toEqual({ ok: true });
+    expect((await call('POST', `/agent/memory/${id}/delete`)).status).toBe(404);
+    expect((await call('POST', '/agent/memory/missing/update', { pinned: true })).status).toBe(404);
   });
 
   test('reject bad bodies and secrets', async () => {
@@ -165,12 +165,12 @@ describe('memory routes', () => {
     expect((await call('GET', '/agent/people?query=pepe')).data.people[0].id).toBe(id);
     expect((await call('GET', '/agent/people')).data.people).toHaveLength(1);
 
-    const edited = await call('PATCH', `/agent/people/${id}`, { aliases: [], handles: { email: ['pepe@example.com'] }, relation: '' });
+    const edited = await call('POST', `/agent/people/${id}/update`, { aliases: [], handles: { email: ['pepe@example.com'] }, relation: '' });
     expect(edited.data.person).toMatchObject({ aliases: [], handles: { email: ['pepe@example.com'] }, relation: null, name: 'José Pérez' });
-    expect((await call('PATCH', `/agent/people/${id}`, { handles: { whatsapp: ['abc'] } })).status).toBe(400);
+    expect((await call('POST', `/agent/people/${id}/update`, { handles: { whatsapp: ['abc'] } })).status).toBe(400);
     expect((await call('POST', '/agent/people', { name: '' })).status).toBe(400);
 
-    expect((await call('DELETE', `/agent/people/${id}`)).data).toEqual({ ok: true });
+    expect((await call('POST', `/agent/people/${id}/delete`)).data).toEqual({ ok: true });
     expect((await call('GET', '/agent/people')).data.people).toHaveLength(0);
   });
 
@@ -179,15 +179,15 @@ describe('memory routes', () => {
     expect(initial.data.settings).toEqual({ dailyRotation: { enabled: true, time: '04:00' }, consolidateOnRotate: true });
     expect(initial.data.state).toMatchObject({ rotating: false, lastRotatedAt: null });
 
-    const saved = await call('PUT', '/agent/memory/settings', { dailyRotation: { time: '05:30' }, consolidateOnRotate: false });
+    const saved = await call('POST', '/agent/memory/settings/update', { dailyRotation: { time: '05:30' }, consolidateOnRotate: false });
     expect(saved.data.settings).toEqual({ dailyRotation: { enabled: true, time: '05:30' }, consolidateOnRotate: false });
     // Moving the time starts counting from the next slot instead of rotating on the spot.
     expect(memoryStateStore.get().lastDailySlot).not.toBeNull();
     expect(saved.data.state.nextAt).toBeGreaterThan(Date.now());
 
-    expect((await call('PUT', '/agent/memory/settings', { dailyRotation: { time: '25:00' } })).status).toBe(400);
-    expect((await call('PUT', '/agent/memory/settings', { dailyRotation: { enabled: 'yes' } })).status).toBe(400);
-    expect((await call('PUT', '/agent/memory/settings', { dailyRotation: 'daily' })).status).toBe(400);
+    expect((await call('POST', '/agent/memory/settings/update', { dailyRotation: { time: '25:00' } })).status).toBe(400);
+    expect((await call('POST', '/agent/memory/settings/update', { dailyRotation: { enabled: 'yes' } })).status).toBe(400);
+    expect((await call('POST', '/agent/memory/settings/update', { dailyRotation: 'daily' })).status).toBe(400);
   });
 
   test('rotate refuses while the agent is off', async () => {

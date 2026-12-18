@@ -52,7 +52,7 @@ async function call(method: string, path: string, body?: unknown, authenticated 
 }
 
 async function configure() {
-  const res = await call('PUT', '/agent/push/firebase', { serviceAccount: JSON.stringify(KEY_FILE) });
+  const res = await call('POST', '/agent/push/firebase/update', { serviceAccount: JSON.stringify(KEY_FILE) });
   expect(res.status).toBe(200);
 }
 
@@ -79,7 +79,7 @@ afterAll(() => {
 
 describe('firebase credential routes', () => {
   test('stores the key in the vault and never echoes it', async () => {
-    const res = await call('PUT', '/agent/push/firebase', { serviceAccount: KEY_FILE });
+    const res = await call('POST', '/agent/push/firebase/update', { serviceAccount: KEY_FILE });
     expect(res.status).toBe(200);
     expect(res.body).toEqual({ ok: true, projectId: 'codiby-push-test', clientEmail: KEY_FILE.client_email, privateKeyId: 'kid-1' });
     expect(JSON.stringify(res.body)).not.toContain('PRIVATE KEY');
@@ -89,17 +89,17 @@ describe('firebase credential routes', () => {
     expect(status.body).toMatchObject({ configured: true, projectId: 'codiby-push-test', devices: 0, lastError: null });
     expect(JSON.stringify(status.body)).not.toContain('PRIVATE KEY');
 
-    expect((await call('DELETE', '/agent/push/firebase')).body).toEqual({ ok: true, removed: true });
+    expect((await call('POST', '/agent/push/firebase/delete')).body).toEqual({ ok: true, removed: true });
     expect((await call('GET', '/agent/push/status')).body.configured).toBe(false);
   });
 
   test('rejects bad keys with a readable 400', async () => {
-    expect((await call('PUT', '/agent/push/firebase', {})).status).toBe(400);
-    const wrongType = await call('PUT', '/agent/push/firebase', { serviceAccount: { ...KEY_FILE, type: 'authorized_user' } });
+    expect((await call('POST', '/agent/push/firebase/update', {})).status).toBe(400);
+    const wrongType = await call('POST', '/agent/push/firebase/update', { serviceAccount: { ...KEY_FILE, type: 'authorized_user' } });
     expect(wrongType.status).toBe(400);
     expect(wrongType.body.error).toContain('service_account');
-    expect((await call('PUT', '/agent/push/firebase', { serviceAccount: '{nope' })).status).toBe(400);
-    expect((await call('PUT', '/agent/push/firebase', 'not json')).status).toBe(400);
+    expect((await call('POST', '/agent/push/firebase/update', { serviceAccount: '{nope' })).status).toBe(400);
+    expect((await call('POST', '/agent/push/firebase/update', 'not json')).status).toBe(400);
   });
 
   test('requires the bridge token', async () => {
@@ -116,7 +116,7 @@ describe('device routes', () => {
     expect(JSON.stringify(first.body)).not.toContain(TOKEN_A);
 
     // Renamed in the Devices view, then the app re-registers with its default name.
-    await call('PATCH', `/agent/push/devices/${first.body.device.id}`, { name: 'Work phone' });
+    await call('POST', `/agent/push/devices/${first.body.device.id}/update`, { name: 'Work phone' });
     const again = await call('POST', '/agent/push/devices', { platform: 'android', token: TOKEN_A, name: 'Pixel', appVersion: '1.0.4' });
     expect(again.status).toBe(200);
     expect(again.body.device).toMatchObject({ id: first.body.device.id, name: 'Work phone', appVersion: '1.0.4' });
@@ -128,7 +128,7 @@ describe('device routes', () => {
 
   test('a refreshed token replaces the old row and keeps the owner’s choices', async () => {
     const first = await call('POST', '/agent/push/devices', { platform: 'ios', token: TOKEN_A, name: 'iPhone' });
-    await call('PATCH', `/agent/push/devices/${first.body.device.id}`, { name: 'My iPhone', disabled: true });
+    await call('POST', `/agent/push/devices/${first.body.device.id}/update`, { name: 'My iPhone', disabled: true });
     const next = await call('POST', '/agent/push/devices', { platform: 'ios', token: TOKEN_B, name: 'iPhone', replacesToken: TOKEN_A });
     expect(next.status).toBe(201);
     expect(next.body.device.name).toBe('My iPhone');
@@ -148,17 +148,17 @@ describe('device routes', () => {
       { platform: 'android', token: TOKEN_A, replacesToken: 'bad token' },
     ];
     for (const body of bad) expect((await call('POST', '/agent/push/devices', body)).status).toBe(400);
-    expect((await call('PATCH', '/agent/push/devices/nope', { name: 'x' })).status).toBe(404);
+    expect((await call('POST', '/agent/push/devices/nope/update', { name: 'x' })).status).toBe(404);
     const { body } = await call('POST', '/agent/push/devices', { platform: 'android', token: TOKEN_A });
-    expect((await call('PATCH', `/agent/push/devices/${body.device.id}`, {})).status).toBe(400);
-    expect((await call('PATCH', `/agent/push/devices/${body.device.id}`, { disabled: 'yes' })).status).toBe(400);
-    expect((await call('DELETE', `/agent/push/devices/${body.device.id}`)).status).toBe(200);
-    expect((await call('DELETE', `/agent/push/devices/${body.device.id}`)).status).toBe(404);
+    expect((await call('POST', `/agent/push/devices/${body.device.id}/update`, {})).status).toBe(400);
+    expect((await call('POST', `/agent/push/devices/${body.device.id}/update`, { disabled: 'yes' })).status).toBe(400);
+    expect((await call('POST', `/agent/push/devices/${body.device.id}/delete`)).status).toBe(200);
+    expect((await call('POST', `/agent/push/devices/${body.device.id}/delete`)).status).toBe(404);
   });
 
   test('settings route validates and persists', async () => {
-    expect((await call('PUT', '/agent/push/settings', { approvalsForAllSessions: 'no' })).status).toBe(400);
-    const res = await call('PUT', '/agent/push/settings', { approvalsForAllSessions: false });
+    expect((await call('POST', '/agent/push/settings/update', { approvalsForAllSessions: 'no' })).status).toBe(400);
+    const res = await call('POST', '/agent/push/settings/update', { approvalsForAllSessions: false });
     expect(res.body.settings).toEqual({ approvalsForAllSessions: false, notifications: true });
     expect(_reloadPushSettings().approvalsForAllSessions).toBe(false);
   });

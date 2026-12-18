@@ -103,9 +103,9 @@ describe('agent route errors', () => {
     expect((await owner!.json()).error).toContain('ENOENT');
   });
 
-  test('PUT /agent/config rejects a body that is not an object', async () => {
-    const url = new URL('http://localhost/agent/config');
-    const res = await handleAgentRoute(new Request(url, { method: 'PUT', body: 'null' }), url, true);
+  test('POST /agent/config/update rejects a body that is not an object', async () => {
+    const url = new URL('http://localhost/agent/config/update');
+    const res = await handleAgentRoute(new Request(url, { method: 'POST', body: 'null' }), url, true);
     expect(res!.status).toBe(400);
   });
 });
@@ -125,9 +125,9 @@ describe('sensitive agent routes', () => {
   registerRoute({ method: 'GET', path: '/agent/test/reveal', summary: 'Test route', sensitive: true, handler: () => new Response('secret') });
   registerRoute({ method: 'GET', path: '/agent/test/read', summary: 'Test route', handler: () => new Response('read') });
 
-  test('PUT /agent/config refuses a localhost caller that is not the UI and has no token', async () => {
+  test('POST /agent/config/update refuses a localhost caller that is not the UI and has no token', async () => {
     const before = loadAgentConfig();
-    const res = await call('PUT', '/agent/config', localCli, { owner: { telegramChatIds: ['666'] } });
+    const res = await call('POST', '/agent/config/update', localCli, { owner: { telegramChatIds: ['666'] } });
     expect(res!.status).toBe(403);
     expect((await res!.json()).error).toMatch(/Codiby app/);
     expect(loadAgentConfig().owner.telegramChatIds).toEqual(before.owner.telegramChatIds);
@@ -146,19 +146,31 @@ describe('sensitive agent routes', () => {
     expect((await call('POST', '/agent/test/mutate', { authenticated: false, ownerVerified: false }))!.status).toBe(401);
   });
 
-  test('PUT /agent/config from the owner saves and tells listeners', async () => {
+  test('POST /agent/config/update from the owner saves and tells listeners', async () => {
     const seen: { next: string; prev: string }[] = [];
     const off = onAgentConfigChanged((next, prev) => seen.push({ next: next.persona.style, prev: prev.persona.style }));
     const prevStyle = loadAgentConfig().persona.style;
     try {
-      const res = await call('PUT', '/agent/config', owner, { persona: { style: 'terse-test' } });
+      const res = await call('POST', '/agent/config/update', owner, { persona: { style: 'terse-test' } });
       expect(res!.status).toBe(200);
       expect(seen).toEqual([{ next: 'terse-test', prev: prevStyle }]);
     } finally {
       off();
-      await call('PUT', '/agent/config', owner, { persona: { style: prevStyle } });
+      await call('POST', '/agent/config/update', owner, { persona: { style: prevStyle } });
     }
     expect(seen).toHaveLength(1);
+  });
+
+  test('the old PUT /agent/config still answers, behind the same gate', async () => {
+    const prevStyle = loadAgentConfig().persona.style;
+    expect((await call('PUT', '/agent/config', localCli, { persona: { style: 'alias-test' } }))!.status).toBe(403);
+    try {
+      const res = await call('PUT', '/agent/config', owner, { persona: { style: 'alias-test' } });
+      expect(res!.status).toBe(200);
+      expect(loadAgentConfig().persona.style).toBe('alias-test');
+    } finally {
+      await call('POST', '/agent/config/update', owner, { persona: { style: prevStyle } });
+    }
   });
 });
 

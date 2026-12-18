@@ -43,10 +43,7 @@ const prLinks = z.object({ ok: z.literal(true), links: z.array(prLink) });
 
 /** PR numbers arrive as numbers from the UI and as strings from some callers;
  *  the handler runs `Number(String(x))` on them. */
-const prNumber = z.union([z.number().int(), z.string()]).describe('PR number (positive integer).');
-
 const prQuery = z.object({
-  number: z.string().describe('PR number.'),
   cwd: z.string().optional().describe('Repository folder (default: the bridge cwd).'),
 });
 
@@ -86,7 +83,7 @@ export const filesDocs: RouteDocs = {
     summary: 'One resource\'s content',
     description: 'The raw bytes, served with the resource\'s mime type.',
   },
-  'PATCH /sessions/:id/resources/:rid': {
+  'POST /sessions/:id/resources/:rid/update': {
     tags: ['Resources'],
     summary: 'Rename or update a resource',
     description: 'Metadata only; the blob is not touched. Empty strings are ignored.',
@@ -96,14 +93,14 @@ export const filesDocs: RouteDocs = {
     }),
     response: resource,
   },
-  'DELETE /sessions/:id/resources/:rid': {
+  'POST /sessions/:id/resources/:rid/delete': {
     tags: ['Resources'],
     summary: 'Delete a resource',
     response: ok,
   },
 
   // ── Files ────────────────────────────────────────────────────────────────
-  'GET /ls': {
+  'GET /files/complete': {
     tags: ['Files'],
     summary: 'List directories under a prefix',
     description:
@@ -112,7 +109,7 @@ export const filesDocs: RouteDocs = {
     query: z.object({ prefix: z.string().optional().describe('Path prefix (default "/").') }),
     response: z.array(z.string()),
   },
-  'GET /browse-dirs': {
+  'GET /folders': {
     tags: ['Files'],
     summary: 'Folder picker: subfolders of a path, with git branches',
     description: '`~` and `~/…` expand to the home folder. A folder that cannot be read answers 200 with `dirs: []` and `error`.',
@@ -129,7 +126,7 @@ export const filesDocs: RouteDocs = {
       error: z.string().optional(),
     }),
   },
-  'GET /user-home': {
+  'GET /folders/home': {
     tags: ['Files'],
     summary: 'Current user\'s home directory',
     response: z.object({ home: z.string() }),
@@ -141,27 +138,27 @@ export const filesDocs: RouteDocs = {
     query: z.object({ path: z.string().optional().describe('Folder (default "/").') }),
     response: z.array(fileEntry),
   },
-  'GET /file-index': {
+  'GET /files/index': {
     tags: ['Files'],
     summary: 'Build a flat file index for a repo root (for fuzzy file picker)',
     description: 'Up to 10,000 entries, 10 levels deep, cached for 30 s per root.',
     query: z.object({ root: z.string().describe('Folder to index.') }),
     response: z.array(fileEntry.extend({ rel: z.string().describe('Path relative to `root`.') })),
   },
-  'GET /file-content': {
+  'GET /files/content': {
     tags: ['Files'],
     summary: 'Read a file',
     description: 'UTF-8 text. Files over 10 MB answer 413 with `tooLarge: true`.',
     query: pathQuery,
     response: z.object({ path: z.string(), content: z.string() }),
   },
-  'GET /file-raw': {
+  'GET /files/raw': {
     tags: ['Files'],
     summary: 'A file\'s raw bytes',
     description: 'Content-type guessed from the extension (images), otherwise application/octet-stream. Files over 50 MB answer 413.',
     query: pathQuery,
   },
-  'PUT /file-content': {
+  'POST /files/write': {
     tags: ['Files'],
     summary: 'Write a file',
     body: z.object({
@@ -170,26 +167,25 @@ export const filesDocs: RouteDocs = {
     }),
     response: ok,
   },
-  'PUT /file-raw': {
+  'POST /files/write-raw': {
     tags: ['Files'],
     summary: 'Overwrite a file with the raw request body',
     description: 'The request body is the file\'s raw bytes (any content-type), not JSON.',
     query: pathQuery,
     response: z.object({ ok: z.literal(true), path: z.string() }),
   },
-  'DELETE /file-content': {
+  'POST /files/delete': {
     tags: ['Files'],
     summary: 'Delete a file or directory',
     description: 'Directories are removed recursively.',
     query: pathQuery,
     response: ok,
   },
-  'POST /snippet': {
+  'POST /sessions/:id/snippets': {
     tags: ['Files'],
     summary: 'Save pasted text as a file in the session',
     description: 'Written to `~/.codiby/<sessionId>/<uuid>[.<ext>]`.',
     body: z.object({
-      sessionId: z.string(),
       content: z.string(),
       ext: z.string().optional().describe('File extension; sanitized to 12 alphanumerics.'),
     }),
@@ -199,7 +195,7 @@ export const filesDocs: RouteDocs = {
       uuid: z.string(),
     }),
   },
-  'POST /file-rename': {
+  'POST /files/rename': {
     tags: ['Files'],
     summary: 'Rename / move a path',
     description: '404 when `from` is missing, 409 when `to` exists.',
@@ -209,7 +205,7 @@ export const filesDocs: RouteDocs = {
     }),
     response: ok,
   },
-  'POST /file-new': {
+  'POST /files': {
     tags: ['Files'],
     summary: 'Create a file or directory',
     description: 'Creates an empty file, or one directory (parents must exist). 409 when the path exists.',
@@ -219,7 +215,7 @@ export const filesDocs: RouteDocs = {
     }),
     response: ok,
   },
-  'POST /file-reveal': {
+  'POST /files/reveal': {
     tags: ['Files'],
     summary: 'Reveal a path in the OS file manager (Finder)',
     description: 'Finder on macOS, Explorer on Windows; on Linux opens the parent folder.',
@@ -228,7 +224,7 @@ export const filesDocs: RouteDocs = {
   },
 
   // ── Git ──────────────────────────────────────────────────────────────────
-  'GET /file-original': {
+  'GET /files/original': {
     tags: ['Files'],
     summary: 'Git blob of a file at HEAD (or merge-base of `base`)',
     description: 'Used to compute diffs. Returns empty content when the file is untracked or git fails.',
@@ -238,7 +234,7 @@ export const filesDocs: RouteDocs = {
     }),
     response: z.object({ path: z.string(), content: z.string() }),
   },
-  'GET /git-modified': {
+  'GET /git/changes': {
     tags: ['Git'],
     summary: 'List modified files for a repo root',
     description:
@@ -257,17 +253,28 @@ export const filesDocs: RouteDocs = {
       deletions: z.number().optional(),
     })),
   },
-  'POST /git-stage': {
+  'POST /git/stage': {
     tags: ['Git'],
-    summary: 'Stage / unstage files',
+    summary: 'Stage files (`git add`)',
+    description: 'Paths outside the repo are dropped. `unstage: true` is kept for the old `/git-stage` path; use `/git/unstage`.',
     body: z.object({
       root: z.string().describe('Folder inside the repo.'),
       files: z.array(z.string()).min(1).describe('Paths, absolute or relative to the repo top level.'),
-      unstage: z.boolean().optional().describe('`git reset HEAD` instead of `git add`.'),
+      unstage: z.boolean().optional().describe('Deprecated: `git reset HEAD` instead of `git add`.'),
     }),
     response: ok,
   },
-  'POST /git-discard': {
+  'POST /git/unstage': {
+    tags: ['Git'],
+    summary: 'Unstage files (`git reset HEAD`)',
+    description: 'Paths outside the repo are dropped.',
+    body: z.object({
+      root: z.string().describe('Folder inside the repo.'),
+      files: z.array(z.string()).min(1).describe('Paths, absolute or relative to the repo top level.'),
+    }),
+    response: ok,
+  },
+  'POST /git/discard': {
     tags: ['Git'],
     summary: 'Discard working-tree changes (restore tracked files, delete untracked ones)',
     description: 'Paths outside the repo are skipped. Destructive for untracked files.',
@@ -281,7 +288,7 @@ export const filesDocs: RouteDocs = {
       removed: z.number().describe('Untracked files deleted.'),
     }),
   },
-  'GET /git-info': {
+  'GET /git/info': {
     tags: ['Git'],
     summary: 'Git info for a directory (branch, worktrees, parent branch, package manager)',
     description: 'A path that is not a git checkout answers 200 with `is_git: false`.',
@@ -297,7 +304,7 @@ export const filesDocs: RouteDocs = {
       error: z.string().optional(),
     }),
   },
-  'GET /git-branches': {
+  'GET /git/branches': {
     tags: ['Git'],
     summary: 'List branches for a repo',
     description: 'On failure answers 200 with empty lists and `error`.',
@@ -309,7 +316,7 @@ export const filesDocs: RouteDocs = {
       error: z.string().optional(),
     }),
   },
-  'POST /git-checkout': {
+  'POST /git/checkout': {
     tags: ['Git'],
     summary: 'Checkout a branch',
     description:
@@ -333,7 +340,7 @@ export const filesDocs: RouteDocs = {
       warning: z.string().optional(),
     }),
   },
-  'GET /gh-prs': {
+  'GET /prs': {
     tags: ['Git'],
     summary: 'List GitHub PRs (via `gh`) for a repo',
     description: 'The 20 most recent PRs in any state. `gh` failures give `[]`.',
@@ -350,7 +357,7 @@ export const filesDocs: RouteDocs = {
       isDraft: z.boolean(),
     })),
   },
-  'GET /pr-detail': {
+  'GET /prs/:number': {
     tags: ['Git'],
     summary: 'PR detail via `gh pr view`',
     description: '`gh pr view --json` output, plus `repo` (the repo\'s merge policy) when it could be read.',
@@ -363,13 +370,13 @@ export const filesDocs: RouteDocs = {
       repo: z.record(z.string(), z.unknown()).optional().describe('nameWithOwner, allowed merge methods, viewerPermission…'),
     }).catchall(z.unknown()),
   },
-  'GET /pr-diff': {
+  'GET /prs/:number/diff': {
     tags: ['Git'],
     summary: 'A pull request\'s diff',
     query: prQuery,
     response: z.object({ diff: z.string().describe('Unified diff from `gh pr diff`.') }),
   },
-  'GET /pr-review-threads': {
+  'GET /prs/:number/review-threads': {
     tags: ['Git'],
     summary: 'A pull request\'s review threads',
     query: prQuery,
@@ -390,24 +397,22 @@ export const filesDocs: RouteDocs = {
       })),
     }),
   },
-  'POST /pr-comment': {
+  'POST /prs/:number/comment': {
     tags: ['Git'],
     summary: 'Comment on a pull request',
     description: 'With `replyTo`, replies inside that review thread instead.',
     body: z.object({
-      number: prNumber,
       cwd: z.string().describe('Repository folder.'),
       body: z.string().describe('Comment text (must not be blank).'),
       replyTo: z.union([z.number().int(), z.string()]).nullable().optional().describe('Review-thread root comment id.'),
     }),
     response: ok,
   },
-  'POST /pr-merge': {
+  'POST /prs/:number/merge': {
     tags: ['Git'],
     summary: 'Merge a pull request',
     description: 'A merged, closed or draft PR, or a no-op `gh` warning, answers 409 with `merged: false`.',
     body: z.object({
-      number: prNumber,
       cwd: z.string().describe('Repository folder.'),
       method: z.enum(['merge', 'squash', 'rebase']),
       deleteBranch: z.boolean().optional(),
@@ -429,19 +434,19 @@ export const filesDocs: RouteDocs = {
     summary: 'All persisted PR links, keyed by session id (each value is a list)',
     response: z.record(z.string(), z.array(prLink)),
   },
-  'GET /pr-link/:sessionId': {
+  'GET /sessions/:id/pr-links': {
     tags: ['PR Links'],
     summary: 'List the PRs linked to a session',
     response: z.object({ links: z.array(prLink) }),
   },
-  'PUT /pr-link/:sessionId': {
+  'POST /sessions/:id/pr-links/update': {
     tags: ['PR Links'],
     summary: 'Link a PR to a session (upsert), or replace the whole list with { links: [...] }',
     description: 'A bare link replaces the entry for the same PR (number + repo) or is appended.',
     body: z.union([z.object({ links: z.array(prLink) }), prLink]),
     response: prLinks,
   },
-  'DELETE /pr-link/:sessionId': {
+  'POST /sessions/:id/pr-links/remove': {
     tags: ['PR Links'],
     summary: 'Unlink one PR from a session, or all of them when prNumber is omitted',
     query: z.object({
@@ -452,7 +457,7 @@ export const filesDocs: RouteDocs = {
   },
 
   // ── Search ───────────────────────────────────────────────────────────────
-  'GET /search': {
+  'GET /files/search': {
     tags: ['Search'],
     summary: 'ripgrep content search',
     description: 'Up to 100 matches (5 per file). A missing `root` or `q` gives `{ results: [] }`. Falls back to grep without ripgrep.',
@@ -472,7 +477,7 @@ export const filesDocs: RouteDocs = {
   },
 
   // ── Worktree ─────────────────────────────────────────────────────────────
-  'POST /worktree': {
+  'POST /git/worktrees': {
     tags: ['Worktree'],
     summary: 'Create a git worktree',
     description:
@@ -491,7 +496,7 @@ export const filesDocs: RouteDocs = {
       package_manager: z.string().optional().describe('bun, yarn, pnpm or npm (default).'),
     }),
   },
-  'POST /worktree/remove': {
+  'POST /git/worktrees/remove': {
     tags: ['Worktree'],
     summary: 'Remove a git worktree',
     description: 'Forced (uncommitted changes are lost). Refuses the main worktree.',

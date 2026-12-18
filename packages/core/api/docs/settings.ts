@@ -275,7 +275,7 @@ export const settingsDocs: RouteDocs = {
     body: loginCodeBody,
     response: claudeLoginFlow,
   },
-  'DELETE /providers/claude/login': {
+  'POST /providers/claude/login/cancel': {
     tags: ['Providers'],
     summary: 'Cancel the Claude login flow',
     response: claudeLoginFlow.nullable(),
@@ -309,7 +309,7 @@ export const settingsDocs: RouteDocs = {
     body: loginCodeBody,
     response: antigravityLoginFlow,
   },
-  'DELETE /providers/antigravity/login': {
+  'POST /providers/antigravity/login/cancel': {
     tags: ['Providers'],
     summary: 'Cancel the Antigravity login flow',
     response: antigravityLoginFlow.nullable(),
@@ -339,7 +339,7 @@ export const settingsDocs: RouteDocs = {
       manifest: z.string().describe('Slack app manifest (YAML) to paste at api.slack.com.'),
     }),
   },
-  'PUT /integrations/slack/:id': {
+  'POST /integrations/slack/:id/connect': {
     tags: ['Integrations'],
     summary: 'Connect a Slack workspace',
     description: 'Validates both tokens against Slack, saves them for `:id` (project id or `default`) and connects. 400 when a token is wrong or the app is already connected to another project.',
@@ -349,7 +349,7 @@ export const settingsDocs: RouteDocs = {
     }),
     response: slackStatus,
   },
-  'DELETE /integrations/slack/:id': {
+  'POST /integrations/slack/:id/disconnect': {
     tags: ['Integrations'],
     summary: 'Disconnect a Slack workspace',
     response: ok,
@@ -404,7 +404,7 @@ export const settingsDocs: RouteDocs = {
       avatar: z.string().optional(),
     }),
   },
-  'GET /integrations/slack-emoji': {
+  'GET /integrations/slack/emoji': {
     tags: ['Integrations'],
     summary: 'Search emoji by name',
     description: 'An empty query returns a short list of common emoji.',
@@ -413,7 +413,7 @@ export const settingsDocs: RouteDocs = {
   },
 
   // ── Deepgram, voice, ElevenLabs ────────────────────────────────────────────
-  'GET /deepgram/settings': {
+  'GET /settings/deepgram': {
     tags: ['Integrations'],
     summary: 'Get Deepgram transcription settings',
     description: 'The API key is write-only: the response says whether one is saved (`configured`), never the key.',
@@ -423,7 +423,7 @@ export const settingsDocs: RouteDocs = {
       language: z.string().describe('e.g. `multi`.'),
     }),
   },
-  'PUT /deepgram/settings': {
+  'POST /settings/deepgram/update': {
     tags: ['Integrations'],
     summary: 'Update Deepgram settings',
     description: 'A non-empty `apiKey` replaces the saved key; an empty or missing one keeps it; `clearApiKey: true` (or `apiKey: null`) removes it. A missing `model`/`language` keeps the saved value; an empty one falls back to the default.',
@@ -451,7 +451,7 @@ export const settingsDocs: RouteDocs = {
       durationSec: z.number(),
     }),
   },
-  'GET /voice/settings': {
+  'GET /settings/voice': {
     tags: ['Integrations'],
     summary: 'Get voice mode settings',
     description: 'Spoken-reply provider, voice, speed and pacing. The ElevenLabs API key is write-only: `elevenlabs.configured` says whether one is saved.',
@@ -470,7 +470,7 @@ export const settingsDocs: RouteDocs = {
         .describe('Speeds each provider accepts, keyed by provider.'),
     }),
   },
-  'PUT /voice/settings': {
+  'POST /settings/voice/update': {
     tags: ['Integrations'],
     summary: 'Update voice mode settings',
     description: 'Partial update: a missing or invalid field keeps the saved value. `elevenlabs.apiKey` follows the Deepgram key rules: non-empty replaces, empty or missing keeps, `elevenlabs.clearApiKey: true` (or `apiKey: null`) removes.',
@@ -497,7 +497,7 @@ export const settingsDocs: RouteDocs = {
   },
 
   // ── Telegram ───────────────────────────────────────────────────────────────
-  'GET /telegram/settings': {
+  'GET /settings/telegram': {
     tags: ['Integrations'],
     summary: 'Get Telegram bot settings',
     description: 'Legacy view of the first Telegram channel of the Codiby Agent. The bot token is write-only: `botToken` is always empty and `hasToken` says whether one is stored.',
@@ -512,7 +512,7 @@ export const settingsDocs: RouteDocs = {
       agentEnabled: z.boolean().describe('The Codiby Agent is enabled on this host.'),
     }),
   },
-  'PUT /telegram/settings': {
+  'POST /settings/telegram/update': {
     tags: ['Integrations'],
     summary: 'Update Telegram bot settings (restarts the bot)',
     description: 'Owner change: needs the bearer token or the bridge\'s own UI; a bare localhost caller gets 403. An empty `botToken` keeps the stored one. 400 with `ok: false` and `error` for a malformed token or chat id.',
@@ -525,12 +525,12 @@ export const settingsDocs: RouteDocs = {
   },
 
   // ── Tailscale ──────────────────────────────────────────────────────────────
-  'GET /tailscale/settings': {
+  'GET /settings/tailscale': {
     tags: ['Integrations'],
     summary: 'Get Tailscale Funnel status',
     response: tailscaleStatus,
   },
-  'PUT /tailscale/settings': {
+  'POST /settings/tailscale/update': {
     tags: ['Integrations'],
     summary: 'Enable / disable Tailscale Funnel',
     description: 'Turns Funnel on or off for the bridge port. 400 (same shape, `ok: false`, `error` set) when the tailscale CLI fails.',
@@ -545,7 +545,7 @@ export const settingsDocs: RouteDocs = {
     description: 'Free-form JSON object kept in ~/.codiby (tab groups, pinned sessions, default models, …).',
     response: z.record(z.string(), z.unknown()),
   },
-  'PUT /preferences': {
+  'POST /preferences/update': {
     tags: ['Preferences'],
     summary: 'Update UI preferences (partial merge)',
     description: 'Top-level keys are merged into the saved object. Tab groups whose id belongs to another machine are dropped. A `defaultModels` change also moves running sessions that follow the default.',
@@ -558,7 +558,7 @@ export const settingsDocs: RouteDocs = {
     description: 'Only the user\'s overrides; the defaults live in the frontend.',
     response: keybindings,
   },
-  'PUT /keybindings': {
+  'POST /keybindings/update': {
     tags: ['Preferences'],
     summary: 'Replace the keybinding overrides (command id → chord, or null to unbind)',
     description: 'Replaces the whole map (no merge), so a key left out loses its override. Broadcast to every connected client.',
@@ -579,7 +579,7 @@ export const settingsDocs: RouteDocs = {
       hooks: claudeHooks,
     }),
   },
-  'PUT /claude-hooks': {
+  'POST /claude-hooks/update': {
     tags: ['Preferences'],
     summary: 'Write Claude hooks',
     description: 'Replaces the `hooks` key and keeps every other key of settings.json. Entries without a command are dropped; an empty result removes the key. 400 with `error` when project scope has no absolute `cwd`.',
@@ -621,7 +621,7 @@ export const settingsDocs: RouteDocs = {
     }),
     response: skillDetail,
   },
-  'PUT /skills/:id': {
+  'POST /skills/:id/update': {
     tags: ['Skills'],
     summary: 'Update a skill',
     description: '`content` replaces the whole file; otherwise the given fields are patched over the current frontmatter and body.',
@@ -634,7 +634,7 @@ export const settingsDocs: RouteDocs = {
     }),
     response: skillDetail,
   },
-  'DELETE /skills/:id': {
+  'POST /skills/:id/delete': {
     tags: ['Skills'],
     summary: 'Delete a skill',
     description: 'A `dir` skill loses its whole folder.',
@@ -672,7 +672,7 @@ export const settingsDocs: RouteDocs = {
     query: memoryQuery,
     response: z.object({ path: z.string(), content: z.string(), hash: z.string() }),
   },
-  'PUT /memory/file': {
+  'POST /memory/file/write': {
     tags: ['Memory'],
     summary: 'Write one memory file',
     description: 'A new project memory is added to that project\'s MEMORY.md index.',
@@ -680,13 +680,13 @@ export const settingsDocs: RouteDocs = {
     body: z.object({ content: z.string() }),
     response: z.object({ path: z.string(), hash: z.string() }),
   },
-  'DELETE /memory/file': {
+  'POST /memory/file/delete': {
     tags: ['Memory'],
     summary: 'Delete one memory file',
     query: memoryQuery,
     response: ok,
   },
-  'PUT /memory/settings': {
+  'POST /memory/settings/update': {
     tags: ['Memory'],
     summary: 'Memory settings',
     body: z.object({
@@ -722,7 +722,7 @@ export const settingsDocs: RouteDocs = {
     }),
     response: mcpResult,
   },
-  'DELETE /mcp-servers/:name': {
+  'POST /mcp-servers/:name/delete': {
     tags: ['MCP'],
     summary: 'Remove an MCP server',
     description: 'Built-in servers cannot be removed (400).',

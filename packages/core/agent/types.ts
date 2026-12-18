@@ -181,6 +181,11 @@ export type AgentRouteHandler = (
 
 export interface AgentRoute {
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+  /**
+   * Previous `"METHOD /path"`s of this route, still answered (deprecated) for
+   * clients that haven't moved. Use the same parameter names as `path`.
+   */
+  aliases?: string[];
   /** Path under `/agent/…` with `:param` segments, e.g. `/agent/channels/:id/inbound`. */
   path: string;
   /** One line for the API docs (/docs): what the route does. */

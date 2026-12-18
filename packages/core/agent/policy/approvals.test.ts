@@ -534,8 +534,8 @@ describe('routes', () => {
   });
 
   test('policy settings validate their input', async () => {
-    expect((await call('PUT', '/agent/policy', { approvalsForAllSessions: 'no' })).status).toBe(400);
-    const res = await call('PUT', '/agent/policy', { approvalTimeoutMinutes: 99999, ignored: true });
+    expect((await call('POST', '/agent/policy/update', { approvalsForAllSessions: 'no' })).status).toBe(400);
+    const res = await call('POST', '/agent/policy/update', { approvalTimeoutMinutes: 99999, ignored: true });
     expect(res.data).toEqual({ ...POLICY_DEFAULTS, approvalTimeoutMinutes: 1440 });
     expect((await call('GET', '/agent/policy')).data.approvalTimeoutMinutes).toBe(1440);
   });
@@ -544,14 +544,14 @@ describe('routes', () => {
     const list = await call('GET', '/agent/rules');
     expect(list.data.rules.some((r: any) => r.id === 'default:guard-catastrophic' && r.guardrail)).toBe(true);
     expect(list.data.categories.length).toBeGreaterThan(10);
-    expect((await call('DELETE', '/agent/rules/default:read')).status).toBe(400);
+    expect((await call('POST', '/agent/rules/default:read/delete')).status).toBe(400);
     expect((await call('POST', '/agent/rules', { action: 'allow', pattern: '(a+)+' })).status).toBe(400);
     const created = await call('POST', '/agent/rules', { toolGlob: 'mcp__freecad__*', action: 'allow', note: 'CAD' });
     expect(created.status).toBe(201);
-    const patched = await call('PATCH', `/agent/rules/${created.data.id}`, { enabled: false });
+    const patched = await call('POST', `/agent/rules/${created.data.id}/update`, { enabled: false });
     expect(patched.data.enabled).toBe(false);
-    expect((await call('DELETE', `/agent/rules/${created.data.id}`)).data).toEqual({ ok: true });
-    expect((await call('PATCH', '/agent/rules/nope', { enabled: true })).status).toBe(404);
+    expect((await call('POST', `/agent/rules/${created.data.id}/delete`)).data).toEqual({ ok: true });
+    expect((await call('POST', '/agent/rules/nope/update', { enabled: true })).status).toBe(404);
     expect((await call('POST', '/agent/rules/reset-defaults')).data.rules.every((r: any) => r.source !== 'default' || r.enabled)).toBe(true);
     expect((await call('GET', '/agent/activity?decision=weird')).status).toBe(400);
     expect((await call('GET', '/agent/activity?category=x%25')).status).toBe(400);

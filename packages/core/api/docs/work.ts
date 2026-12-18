@@ -242,14 +242,14 @@ export const workDocs: RouteDocs = {
     summary: 'Get an automation',
     response: z.object({ automation }),
   },
-  'PATCH /automations/:id': {
+  'POST /automations/:id/update': {
     tags: ['Automations'],
     summary: 'Update and reschedule an automation',
     description: 'Only the fields sent change. Managed automations (owned by a feature) answer 409.',
     body: automationPatchSchema,
     response: z.object({ automation }),
   },
-  'DELETE /automations/:id': {
+  'POST /automations/:id/delete': {
     tags: ['Automations'],
     summary: 'Soft-delete an automation',
     response: ok,
@@ -331,13 +331,13 @@ export const workDocs: RouteDocs = {
       sessions: z.array(placement),
     }),
   },
-  'PATCH /boards/:id': {
+  'POST /boards/:id/update': {
     tags: ['Boards'],
     summary: 'Rename a board or change its workflow mode',
     body: boardPatchSchema,
     response: z.object({ board }),
   },
-  'DELETE /boards/:id': {
+  'POST /boards/:id/delete': {
     tags: ['Boards'],
     summary: 'Soft-delete a board and free its sessions',
     response: ok,
@@ -350,20 +350,20 @@ export const workDocs: RouteDocs = {
     body: statusInputSchema,
     response: z.object({ status: boardStatus }),
   },
-  'PUT /boards/:id/statuses/order': {
+  'POST /boards/:id/statuses/reorder': {
     tags: ['Boards'],
     summary: 'Reorder statuses',
     description: '`statusIds` must list every status of the board once.',
     body: statusOrderSchema,
     response: z.object({ statuses: z.array(boardStatus) }),
   },
-  'PATCH /boards/:id/statuses/:statusId': {
+  'POST /boards/:id/statuses/:statusId/update': {
     tags: ['Boards'],
     summary: 'Update a status; `isInitial: true` takes the flag from the current initial',
     body: statusPatchSchema,
     response: z.object({ status: boardStatus }),
   },
-  'DELETE /boards/:id/statuses/:statusId': {
+  'POST /boards/:id/statuses/:statusId/delete': {
     tags: ['Boards'],
     summary: 'Delete a status',
     description: '409 when sessions sit in the status and no `reassignTo` is given, or when it is the last status.',
@@ -380,7 +380,7 @@ export const workDocs: RouteDocs = {
     body: transitionInputSchema,
     response: z.object({ transition: boardTransition }),
   },
-  'DELETE /boards/:id/transitions/:transitionId': {
+  'POST /boards/:id/transitions/:transitionId/delete': {
     tags: ['Boards'],
     summary: 'Remove a transition',
     response: ok,
@@ -402,7 +402,7 @@ export const workDocs: RouteDocs = {
     body: moveSessionSchema,
     response: placementResult,
   },
-  'DELETE /boards/:id/sessions/:sessionId': {
+  'POST /boards/:id/sessions/:sessionId/remove': {
     tags: ['Boards'],
     summary: 'Take a session off the board',
     response: ok,
@@ -418,7 +418,7 @@ export const workDocs: RouteDocs = {
       events: z.array(boardEvent).optional().describe('Move history of the session.'),
     }),
   },
-  'POST /sessions/:id/board/status': {
+  'POST /sessions/:id/board/set-status': {
     tags: ['Boards'],
     summary: 'Set the status of a session by session id (for external pollers)',
     description: 'Idempotent: posting the status the session already has returns `changed: false` and records no history. Strict boards still enforce their transitions. `boardId` is only used to put a session that is on no board yet onto one. Answers 201 when the session joined a board, 200 otherwise.',
@@ -443,7 +443,7 @@ export const workDocs: RouteDocs = {
     body: z.object({ requirements: z.array(requirementInputSchema).min(1).max(50) }),
     response: snapshot,
   },
-  'PUT /sessions/:id/requirements/target': {
+  'POST /sessions/:id/requirements/target/update': {
     tags: ['Requirements'],
     summary: 'Set the session Target',
     body: targetSchema,
@@ -479,7 +479,7 @@ export const workDocs: RouteDocs = {
       }),
     }),
   },
-  'PATCH /sessions/:id/requirements/:rid': {
+  'POST /sessions/:id/requirements/:rid/update': {
     tags: ['Requirements'],
     summary: 'Approve, unlock, waive or edit a requirement',
     description: 'Send `{ action: "lock" | "unlock" | "waive", reason? }` for a lifecycle change, or a `{ title?, check? }` patch to edit it. A tampered requirement answers 409.',
@@ -492,7 +492,7 @@ export const workDocs: RouteDocs = {
     ]),
     response: snapshot,
   },
-  'DELETE /sessions/:id/requirements/:rid': {
+  'POST /sessions/:id/requirements/:rid/delete': {
     tags: ['Requirements'],
     summary: 'Delete a requirement (user only)',
     response: snapshot,
@@ -535,7 +535,7 @@ export const workDocs: RouteDocs = {
     summary: 'Mark an item read',
     response: ok.describe('`ok: false` when the item does not exist or was already read.'),
   },
-  'POST /inbox/:id/session': {
+  'POST /inbox/:id/link-session': {
     tags: ['Inbox'],
     summary: 'Link an item to a session',
     description: 'Records in the item\'s context that an agent session is working on it, and marks it read.',

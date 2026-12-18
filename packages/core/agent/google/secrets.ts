@@ -81,8 +81,9 @@ export const SECRET_ROUTES: AgentRoute[] = [
     },
   },
   {
-    method: 'PUT',
-    path: '/agent/secrets/site/:domain',
+    method: 'POST',
+    path: '/agent/secrets/site/:domain/update',
+    aliases: ['PUT /agent/secrets/site/:domain'],
     summary: 'Save credentials for a site',
     description: 'The password is stored in the vault and never returned.',
     body: z.object({
@@ -99,8 +100,9 @@ export const SECRET_ROUTES: AgentRoute[] = [
     },
   },
   {
-    method: 'DELETE',
-    path: '/agent/secrets/site/:domain',
+    method: 'POST',
+    path: '/agent/secrets/site/:domain/delete',
+    aliases: ['DELETE /agent/secrets/site/:domain'],
     summary: 'Delete a site\'s credentials',
     response: z.object({ ok: z.literal(true), domain: z.string() }),
     handler: (_req, params) => {

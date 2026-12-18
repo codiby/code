@@ -182,8 +182,9 @@ export const policyRoutes: AgentRoute[] = [
     },
   },
   {
-    method: 'PATCH',
-    path: '/agent/rules/:id',
+    method: 'POST',
+    path: '/agent/rules/:id/update',
+    aliases: ['PATCH /agent/rules/:id'],
     summary: 'Edit a rule',
     body: ruleInputSchema.partial(),
     response: ruleSchema,
@@ -195,8 +196,9 @@ export const policyRoutes: AgentRoute[] = [
     },
   },
   {
-    method: 'DELETE',
-    path: '/agent/rules/:id',
+    method: 'POST',
+    path: '/agent/rules/:id/delete',
+    aliases: ['DELETE /agent/rules/:id'],
     summary: 'Delete a rule',
     response: z.object({ ok: z.literal(true) }),
     handler: (_req, params) => {
@@ -305,8 +307,9 @@ export const policyRoutes: AgentRoute[] = [
     handler: () => json(loadPolicySettings()),
   },
   {
-    method: 'PUT',
-    path: '/agent/policy',
+    method: 'POST',
+    path: '/agent/policy/update',
+    aliases: ['PUT /agent/policy'],
     summary: 'Update policy settings',
     description: 'Partial update; returns the new settings.',
     body: policySettingsSchema.partial(),

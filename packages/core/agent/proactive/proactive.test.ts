@@ -387,12 +387,12 @@ describe('routes and prompt', () => {
     return { status: res!.status, body: await res!.json() as any };
   };
 
-  test('PUT /agent/heartbeat validates strictly', async () => {
-    expect((await call('PUT', '/agent/heartbeat', { interval: '*/2 * * * *' })).status).toBe(400);
-    expect((await call('PUT', '/agent/heartbeat', { interval: 'not cron' })).status).toBe(400);
-    expect((await call('PUT', '/agent/heartbeat', { maxMessagesPerDay: -1 })).status).toBe(400);
-    expect((await call('PUT', '/agent/heartbeat', { surprise: true })).status).toBe(400);
-    const ok = await call('PUT', '/agent/heartbeat', { checklist: 'Look at the calendar.', morningBrief: { time: '07:05' } });
+  test('POST /agent/heartbeat/update validates strictly', async () => {
+    expect((await call('POST', '/agent/heartbeat/update', { interval: '*/2 * * * *' })).status).toBe(400);
+    expect((await call('POST', '/agent/heartbeat/update', { interval: 'not cron' })).status).toBe(400);
+    expect((await call('POST', '/agent/heartbeat/update', { maxMessagesPerDay: -1 })).status).toBe(400);
+    expect((await call('POST', '/agent/heartbeat/update', { surprise: true })).status).toBe(400);
+    const ok = await call('POST', '/agent/heartbeat/update', { checklist: 'Look at the calendar.', morningBrief: { time: '07:05' } });
     expect(ok.status).toBe(200);
     expect(ok.body.config.checklist).toBe('Look at the calendar.');
     expect(ok.body.config.morningBrief.time).toBe('07:05');
@@ -403,9 +403,9 @@ describe('routes and prompt', () => {
     const reminder = scheduleReminder({ text: 'Pay rent', inMinutes: 120 });
     const list = await call('GET', '/agent/reminders');
     expect(list.body.reminders.some((r: { id: string }) => r.id === reminder.id)).toBe(true);
-    expect((await call('DELETE', `/agent/reminders/${reminder.id}`)).status).toBe(200);
-    expect((await call('DELETE', `/agent/reminders/${reminder.id}`)).status).toBe(404);
-    expect((await call('DELETE', '/agent/reminders/..%2Fetc')).status).toBe(400);
+    expect((await call('POST', `/agent/reminders/${reminder.id}/cancel`)).status).toBe(200);
+    expect((await call('POST', `/agent/reminders/${reminder.id}/cancel`)).status).toBe(404);
+    expect((await call('POST', '/agent/reminders/..%2Fetc/cancel')).status).toBe(400);
     expect((await call('POST', '/agent/heartbeat/run', { kind: 'nap' })).status).toBe(400);
   });
 
@@ -419,8 +419,8 @@ describe('routes and prompt', () => {
 
 describe('agent config changes', () => {
   const putConfig = async (body: unknown) => {
-    const url = new URL('http://x/agent/config');
-    const res = await handleAgentRoute(new Request(url, { method: 'PUT', body: JSON.stringify(body) }), url, true);
+    const url = new URL('http://x/agent/config/update');
+    const res = await handleAgentRoute(new Request(url, { method: 'POST', body: JSON.stringify(body) }), url, true);
     return res!.status;
   };
   const settle = () => new Promise(r => setTimeout(r, 20));

@@ -229,8 +229,8 @@ describe('webhook callback targets', () => {
     _setAgentDepsForTest({ ...OPEN, port: 3111, async sendMessage() { return { ok: true }; } });
     const cfg = addChannelConfig({ type: 'http_webhook', reply: 'callback' });
     try {
-      const url = new URL(`http://127.0.0.1/agent/channels/${cfg.id}`);
-      const patch = (callbackUrl: string) => handleAgentRoute(new Request(url, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callbackUrl }) }), url, true);
+      const url = new URL(`http://127.0.0.1/agent/channels/${cfg.id}/update`);
+      const patch = (callbackUrl: string) => handleAgentRoute(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ callbackUrl }) }), url, true);
       const self = (await patch('http://localhost:3111/agent/channels'))!;
       expect(self.status).toBe(400);
       expect(((await self.json()) as { error: string }).error).toContain('this bridge itself');

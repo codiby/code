@@ -97,8 +97,9 @@ registerRoutes([
     handler: () => json(statusBody()),
   },
   {
-    method: 'PUT',
-    path: '/agent/push/settings',
+    method: 'POST',
+    path: '/agent/push/settings/update',
+    aliases: ['PUT /agent/push/settings'],
     summary: 'Push notification settings',
     body: z.object({
       approvalsForAllSessions: z.boolean().optional(),
@@ -118,8 +119,9 @@ registerRoutes([
     },
   },
   {
-    method: 'PUT',
-    path: '/agent/push/firebase',
+    method: 'POST',
+    path: '/agent/push/firebase/update',
+    aliases: ['PUT /agent/push/firebase'],
     summary: 'Set the Firebase credentials',
     body: z.object({
       serviceAccount: z.union([z.string(), z.record(z.string(), z.unknown())]).describe('The service account JSON key file, as an object or as text.'),
@@ -150,8 +152,9 @@ registerRoutes([
     },
   },
   {
-    method: 'DELETE',
-    path: '/agent/push/firebase',
+    method: 'POST',
+    path: '/agent/push/firebase/delete',
+    aliases: ['DELETE /agent/push/firebase'],
     summary: 'Remove the Firebase credentials',
     response: z.object({ ok: z.literal(true), removed: z.boolean() }),
     handler: () => {
@@ -200,8 +203,9 @@ registerRoutes([
     },
   },
   {
-    method: 'PATCH',
-    path: '/agent/push/devices/:id',
+    method: 'POST',
+    path: '/agent/push/devices/:id/update',
+    aliases: ['PATCH /agent/push/devices/:id'],
     summary: 'Update a device',
     body: z.object({
       name: z.string().nullable().optional(),
@@ -224,8 +228,9 @@ registerRoutes([
     },
   },
   {
-    method: 'DELETE',
-    path: '/agent/push/devices/:id',
+    method: 'POST',
+    path: '/agent/push/devices/:id/delete',
+    aliases: ['DELETE /agent/push/devices/:id'],
     summary: 'Unregister a device',
     response: z.object({ ok: z.literal(true) }),
     handler: (_req, params) => {

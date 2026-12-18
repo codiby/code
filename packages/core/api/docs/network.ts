@@ -173,7 +173,7 @@ export const networkDocs: RouteDocs = {
       selfUpdateBlocker: z.string().optional().describe('Why it cannot update itself; present when `canSelfUpdate` is false.'),
     }),
   },
-  'POST /self-update': {
+  'POST /host/update': {
     tags: ['System'],
     summary: 'Update this bridge to the latest release and restart it',
     description: 'Fast-forwards the git checkout the bridge runs from and restarts its systemd user unit when the commit changed. Answers 409 with `{ ok: false, error }` when it cannot.',
@@ -198,14 +198,14 @@ export const networkDocs: RouteDocs = {
     body: remoteInput,
     response: remote,
   },
-  'PATCH /remotes/:id': {
+  'POST /remotes/:id/update': {
     tags: ['Remotes'],
     summary: 'Update a remote',
     description: 'Fields left out keep their value. A paired remote only accepts `name` and `color`; changing its connection or permissions answers 400. A WSL remote ignores `alias`, `bunPort` and `serverAlias`.',
     body: remoteInput.partial(),
     response: remote,
   },
-  'DELETE /remotes/:id': {
+  'POST /remotes/:id/delete': {
     tags: ['Remotes'],
     summary: 'Remove a remote',
     description: 'Unpairs it first when it is paired, and closes its tunnel.',
@@ -288,7 +288,7 @@ export const networkDocs: RouteDocs = {
       remoteId: z.string().optional().describe('configure: the return remote on this bridge.'),
     }),
   },
-  'DELETE /pairings/:id{[a-f0-9-]+}': {
+  'POST /pairings/:id{[a-f0-9-]+}/unpair': {
     tags: ['Pairing'],
     summary: 'Unpair a bridge',
     description: 'Loopback/SSH connections only. Revokes locally even when the peer is offline.',
@@ -379,7 +379,7 @@ export const networkDocs: RouteDocs = {
     }),
     response: z.object({ localPort: z.number().int() }),
   },
-  'DELETE /remote-tunnels/:rid/forwards': {
+  'POST /remote-tunnels/:rid/forwards/remove': {
     tags: ['Tunnels'],
     summary: 'Remove a port forward',
     query: z.object({
@@ -407,7 +407,7 @@ export const networkDocs: RouteDocs = {
     }),
     response: publishedPort.extend({ listening: z.boolean().describe('Something already serves the target port.') }),
   },
-  'DELETE /sessions/:id/published-ports/:publicPort': {
+  'POST /sessions/:id/published-ports/:publicPort/delete': {
     tags: ['Network'],
     summary: 'Stop publishing a port',
     response: ok,
@@ -455,7 +455,7 @@ export const networkDocs: RouteDocs = {
       output: z.string().nullable().optional().describe('Scrollback, with `?output=1`.'),
     }),
   },
-  'DELETE /sessions/:id/terminals/:procId': {
+  'POST /sessions/:id/terminals/:procId/kill': {
     tags: ['Terminals'],
     summary: 'Kill a terminal (broadcasts terminal_removed)',
     response: ok,

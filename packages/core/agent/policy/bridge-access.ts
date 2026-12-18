@@ -27,11 +27,12 @@ const SECRET_PATHS: { re: RegExp; what: string }[] = [
   { re: /^\/mobile\/pair(?:[/?#]|$)/, what: 'the mobile pairing token' },
   { re: /^\/pairings(?:[/?#]|$)/, what: 'host pairings' },
   { re: /^\/telegram\/settings(?:[/?#]|$)/, what: 'the Telegram bot token' },
+  { re: /^\/settings\/telegram(?:[/?#]|$)/, what: 'the Telegram bot token' },
   { re: /^\/providers\/[^/]+\/(?:auth|login|logout)(?:[/?#]|$)/, what: 'provider logins' },
 ];
 
 /** Paths only this bridge serves: a loopback request to one of them is a bridge call whatever the port. */
-const BRIDGE_PATH = /^\/(?:agent|sessions|mobile|peer|mcp|ws|phone|pairings|automations|providers|telegram)(?:[/?#]|$)/;
+const BRIDGE_PATH = /^\/(?:agent|sessions|mobile|peer|mcp|ws|phone|pairings|automations|providers|telegram|settings|host)(?:[/?#]|$)/;
 
 /** Every loopback spelling curl, wget and friends resolve: names, dotted/short/decimal/hex IPv4, IPv6. */
 const LOOPBACK_HOST = String.raw`(?:(?:[a-z0-9-]+\.)*localhost\.?|127(?:\.\d{1,3}){1,3}|0\.0\.0\.0|2130706433|0x7f0*1|\[(?:0{0,4}:){2,7}0{0,3}1?\]|\[::ffff:127(?:\.\d{1,3}){3}\]|::1)`;

@@ -39,7 +39,7 @@ beforeAll(async () => {
   tgId = (await h.addChannel({ type: 'telegram', name: 'Telegram' })).id;
   waId = (await h.addChannel({ type: 'whatsapp', name: 'WhatsApp', binary: '/opt/fake/wacli', account: 'codiby' })).id;
   // Proactive messages go to Telegram first, so "one channel" is predictable.
-  expect((await api('PUT', '/agent/config', { preferredChannel: tgId })).status).toBe(200);
+  expect((await api('POST', '/agent/config/update', { preferredChannel: tgId })).status).toBe(200);
 });
 
 afterAll(async () => {

@@ -102,6 +102,19 @@ export function createAgentApi(): Hono<BridgeEnv> {
     const chain = [routeGate(route), validateRequest(`${route.method} ${route.path}`, route), handler]
       .filter((h): h is NonNullable<typeof h> => !!h);
     api.on(route.method, route.path, ...(chain as [typeof handler]));
+    // Previous paths of this route keep answering, marked deprecated in the spec.
+    for (const old of route.aliases ?? []) {
+      const [method, path] = old.split(' ') as [string, string];
+      const legacy = withDoc((c: Context<BridgeEnv>) => handler(c), {
+        summary: `Deprecated: use ${route.method} ${route.path}`,
+        description: `Old path of \`${route.method} ${route.path}\`; it answers the same way.`,
+        tags: ['Agent'], query: route.query, body: route.body, response: route.response, status: route.status,
+        validate: route.validate, deprecated: true,
+      });
+      const legacyChain = [routeGate(route), validateRequest(old, route), legacy]
+        .filter((h): h is NonNullable<typeof h> => !!h);
+      api.on(method, path, ...(legacyChain as [typeof legacy]));
+    }
   }
   const fallback = (c: Context<BridgeEnv>) => {
     const match = matchRoute(c.req.method, c.req.path);
@@ -262,8 +275,9 @@ registerRoutes([
     handler: () => json(loadAgentConfig()),
   },
   {
-    method: 'PUT',
-    path: '/agent/config',
+    method: 'POST',
+    path: '/agent/config/update',
+    aliases: ['PUT /agent/config'],
     summary: 'Update the agent configuration',
     description: 'Partial update: only the keys sent change, and nested objects (persona, owner, quietHours) are merged. Other keys are ignored. Returns the new configuration.',
     body: agentConfigPatchSchema,

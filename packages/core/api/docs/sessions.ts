@@ -249,7 +249,7 @@ export const sessionsDocs: RouteDocs = {
       ungrouped: z.literal(true).optional(),
     }),
   },
-  'PATCH /sessions/:id': {
+  'POST /sessions/:id/update': {
     tags: ['Sessions'],
     summary: 'Rename / update a session',
     description: 'Partial update — only the supplied fields change. `status` is the reversible UI lifecycle: `archived` hides the tab (nothing is deleted), `open` restores it. Use DELETE for the irreversible path. Also reachable over MCP as `ui_update_session` / `ui_archive_session` / `ui_unarchive_session`.',
@@ -261,7 +261,7 @@ export const sessionsDocs: RouteDocs = {
     }),
     response: session,
   },
-  'DELETE /sessions/:id': {
+  'POST /sessions/:id/delete': {
     tags: ['Sessions'],
     summary: 'Delete a session permanently',
     description: 'Irreversible — drops the session record, stops its provider, and purges its stored resources. To merely hide a tab, PATCH `status: "archived"` instead. `?purge=1` also deletes on-disk history + UI state (conversation unrecoverable). `?worktree=1` removes the git worktree when cwd looks like one (uncommitted work is lost). The main session cannot be deleted (403). Also reachable over MCP as `ui_delete_session`.',
@@ -300,7 +300,7 @@ export const sessionsDocs: RouteDocs = {
     description: 'Resumes the provider conversation and carries queued messages over. Also forgets the cached Codex/OpenCode model catalogs.',
     response: session,
   },
-  'POST /sessions/:id/provider': {
+  'POST /sessions/:id/switch-provider': {
     tags: ['Sessions'],
     summary: 'Move a session to another provider, keeping its history',
     description: 'The new runtime starts fresh (model, effort and resume token reset) and gets the transcript in its system prompt. 400 for an unknown provider.',
@@ -399,7 +399,7 @@ export const sessionsDocs: RouteDocs = {
     description: 'Revision 0 and empty content when none were saved.',
     response: notes,
   },
-  'PUT /sessions/:id/notes': {
+  'POST /sessions/:id/notes/update': {
     tags: ['Sessions'],
     summary: 'Save notes using their last-read revision',
     description: '409 when the notes changed since `revision`; 400 for invalid content or revision.',
@@ -409,12 +409,12 @@ export const sessionsDocs: RouteDocs = {
     }),
     response: notes,
   },
-  'GET /session-checklist/:sessionId': {
+  'GET /sessions/:id/checklist': {
     tags: ['Sessions'],
     summary: 'A session\'s checklist',
     response: z.object({ checklist: checklist.nullable() }),
   },
-  'POST /session-checklist/:sessionId': {
+  'POST /sessions/:id/checklist/edit': {
     tags: ['Sessions'],
     summary: 'Edit a session\'s checklist from the UI',
     description: 'Tick/untick a step, add one (title cut to 80 characters), or undo the agent\'s last change. The agent hears about it at the start of its next turn. 404 when the session has no checklist; 400 with `ok: false` for a refused edit.',
@@ -425,11 +425,10 @@ export const sessionsDocs: RouteDocs = {
     ]),
     response: z.object({ ok: z.literal(true), checklist: checklist.nullable() }),
   },
-  'POST /save-commands': {
+  'POST /sessions/:id/commands/update': {
     tags: ['Sessions'],
     summary: 'Persist a session\'s saved command list',
     body: z.object({
-      sessionId: z.string(),
       commands: z.array(z.string()).optional().describe('Replaces the list; absent clears it.'),
     }),
     response: ok,
@@ -512,13 +511,13 @@ export const sessionsDocs: RouteDocs = {
       })).describe("Branch and uncommitted +/- for each session's folder."),
     }),
   },
-  'POST /ui-log': {
+  'POST /logs': {
     tags: ['Health'],
     summary: 'Append a line to the bridge log from the UI',
     body: z.object({ msg: z.string().optional() }),
     response: z.object({ ok: z.literal(true) }),
   },
-  'GET /debug/:sessionId': {
+  'GET /sessions/:id/debug': {
     tags: ['Debug'],
     summary: 'Diagnostic snapshot of a session\'s runtime state',
     response: z.object({

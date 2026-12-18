@@ -18,10 +18,16 @@ To remove the service entirely: `./scripts/uninstall.sh`.
 
 ## Bridge HTTP API
 
-Every HTTP route and WebSocket upgrade of the bridge is a Hono route in
-`packages/core/index.ts` (plus the sub-apps in `agent/routes.ts`,
-`handlers/remote-tunnels.ts` and `api/swagger.ts`). Access rules are `gate()`
-middleware from `api/http.ts`, never checks inside `fetch`.
+Every HTTP route and WebSocket upgrade of the bridge lives in a Hono router of
+its own entity, one file each under `packages/core/api/routes/` (sessions,
+files, git, prs, boards, settings…; the agent's routes in `agent/**/routes.ts`).
+`index.ts` only assembles them. Access rules are the gates in `api/access.ts`
+(`ownerOnly`, `loopbackOnly`, `localUiOnly`), never checks inside `fetch`.
+
+Routes use GET and POST only: GET to read, `POST /things` to create, and
+`POST /things/:id/<action>` for any change (`update`, `delete`, `rename`…).
+Renamed routes keep their previous path through `alias()` (`api/router.ts`),
+marked deprecated in the spec, until the clients and remote bridges have moved.
 
 The OpenAPI spec at `/docs/openapi.json` (Swagger UI at `/docs`) is generated
 from those routes. A new route needs an entry in its domain file under

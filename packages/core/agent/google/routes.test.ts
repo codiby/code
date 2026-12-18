@@ -29,7 +29,7 @@ const LOCAL_ONLY = { authenticated: true, ownerVerified: false };
 
 async function cleanSites() {
   for (const s of listSecrets('site:')) {
-    await call('DELETE', `/agent/secrets/site/${encodeURIComponent(s.name.slice(5))}`);
+    await call('POST', `/agent/secrets/site/${encodeURIComponent(s.name.slice(5))}/delete`);
   }
 }
 
@@ -55,12 +55,12 @@ describe('google routes', () => {
   });
 
   test('client setup validates input and never echoes the secret', async () => {
-    expect((await call('PUT', '/agent/google/client', { clientId: 'nope', clientSecret: 'x' })).status).toBe(400);
-    const installed = await call('PUT', '/agent/google/client', { credentialsJson: JSON.stringify({ installed: { client_id: CLIENT_ID, client_secret: CLIENT_SECRET } }) });
+    expect((await call('POST', '/agent/google/client/update', { clientId: 'nope', clientSecret: 'x' })).status).toBe(400);
+    const installed = await call('POST', '/agent/google/client/update', { credentialsJson: JSON.stringify({ installed: { client_id: CLIENT_ID, client_secret: CLIENT_SECRET } }) });
     expect(installed.status).toBe(400);
     expect(((await installed.json()) as { error: string }).error).toMatch(/Web application/);
 
-    const ok = await call('PUT', '/agent/google/client', { credentialsJson: JSON.stringify({ web: { client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uris: [] } }) });
+    const ok = await call('POST', '/agent/google/client/update', { credentialsJson: JSON.stringify({ web: { client_id: CLIENT_ID, client_secret: CLIENT_SECRET, redirect_uris: [] } }) });
     expect(ok.status).toBe(200);
     const text = await ok.text();
     expect(text.includes(CLIENT_SECRET)).toBe(false);
@@ -69,9 +69,9 @@ describe('google routes', () => {
   });
 
   test('settings validate the base URL and levels', async () => {
-    expect((await call('PUT', '/agent/google/settings', { publicBaseUrl: 'http://agent.example.com' })).status).toBe(400);
-    expect((await call('PUT', '/agent/google/settings', { gmail: 'everything' })).status).toBe(400);
-    const res = await call('PUT', '/agent/google/settings', { publicBaseUrl: 'https://agent.example.ts.net:10000/', gmail: 'send', calendar: 'off' });
+    expect((await call('POST', '/agent/google/settings/update', { publicBaseUrl: 'http://agent.example.com' })).status).toBe(400);
+    expect((await call('POST', '/agent/google/settings/update', { gmail: 'everything' })).status).toBe(400);
+    const res = await call('POST', '/agent/google/settings/update', { publicBaseUrl: 'https://agent.example.ts.net:10000/', gmail: 'send', calendar: 'off' });
     expect(res.status).toBe(200);
     expect(await res.json()).toMatchObject({
       publicBaseUrl: 'https://agent.example.ts.net:10000',
@@ -126,12 +126,12 @@ describe('google routes', () => {
     configureClient();
     connectWith([SCOPE.gmailRead], { now: g.now });
     g.on('POST', REVOKE_URL, () => ({ json: {} }));
-    const typo = await call('PUT', '/agent/google/client', { clientId: '999-other.apps.google.com', clientSecret: 'GOCSPX-another-one' });
+    const typo = await call('POST', '/agent/google/client/update', { clientId: '999-other.apps.google.com', clientSecret: 'GOCSPX-another-one' });
     expect(typo.status).toBe(400);
     expect(g.find('POST', '/revoke')).toHaveLength(0); // an invalid client keeps the connection
-    const same = await call('PUT', '/agent/google/client', { clientId: CLIENT_ID, clientSecret: 'GOCSPX-rotated-secret' });
+    const same = await call('POST', '/agent/google/client/update', { clientId: CLIENT_ID, clientSecret: 'GOCSPX-rotated-secret' });
     expect(((await same.json()) as { connected: boolean }).connected).toBe(true); // a rotated secret keeps it too
-    const res = await call('PUT', '/agent/google/client', { clientId: '999-other.apps.googleusercontent.com', clientSecret: 'GOCSPX-another-one' });
+    const res = await call('POST', '/agent/google/client/update', { clientId: '999-other.apps.googleusercontent.com', clientSecret: 'GOCSPX-another-one' });
     expect(((await res.json()) as { connected: boolean }).connected).toBe(false);
     expect(g.find('POST', '/revoke')).toHaveLength(1);
   });
@@ -230,7 +230,7 @@ describe('funnel parsing', () => {
 
 describe('saved logins', () => {
   test('values go into the vault and never come back', async () => {
-    const put = await call('PUT', '/agent/secrets/site/GitHub.com', { username: 'jova@example.com', password: 'hunter2-very-secret' });
+    const put = await call('POST', '/agent/secrets/site/GitHub.com/update', { username: 'jova@example.com', password: 'hunter2-very-secret' });
     expect(put.status).toBe(200);
     const putText = await put.text();
     expect(putText.includes('hunter2-very-secret')).toBe(false);
@@ -248,15 +248,15 @@ describe('saved logins', () => {
     const { secrets } = JSON.parse(listText) as { secrets: { name: string; domain: string; updatedAt: number }[] };
     expect(secrets).toEqual([{ name: 'site:github.com', domain: 'github.com', updatedAt: expect.any(Number) }]);
 
-    expect((await call('DELETE', '/agent/secrets/site/github.com')).status).toBe(200);
-    expect((await call('DELETE', '/agent/secrets/site/github.com')).status).toBe(404);
+    expect((await call('POST', '/agent/secrets/site/github.com/delete')).status).toBe(200);
+    expect((await call('POST', '/agent/secrets/site/github.com/delete')).status).toBe(404);
     expect(getSecretJson('site:github.com')).toBeNull();
   });
 
   test('input is validated', async () => {
-    expect((await call('PUT', '/agent/secrets/site/github.com', { username: 'a' })).status).toBe(400);
-    expect((await call('PUT', '/agent/secrets/site/github.com', { username: 'a\nb', password: 'x' })).status).toBe(400);
-    expect((await call('PUT', `/agent/secrets/site/${encodeURIComponent('evil.com:80')}`, { username: '', password: 'x' })).status).toBe(400);
+    expect((await call('POST', '/agent/secrets/site/github.com/update', { username: 'a' })).status).toBe(400);
+    expect((await call('POST', '/agent/secrets/site/github.com/update', { username: 'a\nb', password: 'x' })).status).toBe(400);
+    expect((await call('POST', `/agent/secrets/site/${encodeURIComponent('evil.com:80')}/update`, { username: '', password: 'x' })).status).toBe(400);
     expect((await call('GET', '/agent/secrets?prefix=../')).status).toBe(400);
   });
 

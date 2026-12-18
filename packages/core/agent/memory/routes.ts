@@ -135,8 +135,9 @@ registerRoutes([
     handler: () => json(memoryStatus()),
   },
   {
-    method: 'PUT',
-    path: '/agent/memory/settings',
+    method: 'POST',
+    path: '/agent/memory/settings/update',
+    aliases: ['PUT /agent/memory/settings'],
     summary: 'Update memory settings',
     body: z.object({
       dailyRotation: z.object({
@@ -227,8 +228,9 @@ registerRoutes([
     }),
   },
   {
-    method: 'PATCH',
-    path: '/agent/memory/:id',
+    method: 'POST',
+    path: '/agent/memory/:id/update',
+    aliases: ['PATCH /agent/memory/:id'],
     summary: 'Edit a memory',
     body: memoryInputSchema.partial(),
     response: z.object({ item: memoryItemSchema }),
@@ -239,8 +241,9 @@ registerRoutes([
     }),
   },
   {
-    method: 'DELETE',
-    path: '/agent/memory/:id',
+    method: 'POST',
+    path: '/agent/memory/:id/delete',
+    aliases: ['DELETE /agent/memory/:id'],
     summary: 'Forget a memory',
     response: okSchema,
     handler: guarded((_req, params) => {
@@ -276,8 +279,9 @@ registerRoutes([
     }),
   },
   {
-    method: 'PATCH',
-    path: '/agent/people/:id',
+    method: 'POST',
+    path: '/agent/people/:id/update',
+    aliases: ['PATCH /agent/people/:id'],
     summary: 'Edit a person',
     description: 'Fields sent replace the stored ones; fields left out stay.',
     body: personInputSchema.partial(),
@@ -289,8 +293,9 @@ registerRoutes([
     }),
   },
   {
-    method: 'DELETE',
-    path: '/agent/people/:id',
+    method: 'POST',
+    path: '/agent/people/:id/delete',
+    aliases: ['DELETE /agent/people/:id'],
     summary: 'Remove a person',
     response: okSchema,
     handler: guarded((_req, params) => {

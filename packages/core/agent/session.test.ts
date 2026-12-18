@@ -157,8 +157,8 @@ describe('inbound during a rotation', () => {
     const session = ensureAgentSession();
     const prevSession = { model: session.model, cwd: session.cwd };
     const put = (body: unknown) => {
-      const url = new URL('http://localhost/agent/config');
-      return handleAgentRoute(new Request(url, { method: 'PUT', body: JSON.stringify(body) }), url, true);
+      const url = new URL('http://localhost/agent/config/update');
+      return handleAgentRoute(new Request(url, { method: 'POST', body: JSON.stringify(body) }), url, true);
     };
     const dir = `${original.workspaceDir}-moved-${randomUUID().slice(0, 6)}`;
     try {

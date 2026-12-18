@@ -157,8 +157,9 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     handler: () => json(googleStatus()),
   },
   {
-    method: 'PUT',
-    path: '/agent/google/client',
+    method: 'POST',
+    path: '/agent/google/client/update',
+    aliases: ['PUT /agent/google/client'],
     summary: 'Set the Google OAuth client',
     description: 'Send clientId + clientSecret, or credentialsJson: the client_secret_….json file of a "Web application" OAuth client, as text.',
     body: z.object({
@@ -178,8 +179,9 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     },
   },
   {
-    method: 'DELETE',
-    path: '/agent/google/client',
+    method: 'POST',
+    path: '/agent/google/client/delete',
+    aliases: ['DELETE /agent/google/client'],
     summary: 'Remove the Google OAuth client',
     response: googleStatusSchema,
     handler: async () => {
@@ -189,8 +191,9 @@ export const GOOGLE_ROUTES: AgentRoute[] = [
     },
   },
   {
-    method: 'PUT',
-    path: '/agent/google/settings',
+    method: 'POST',
+    path: '/agent/google/settings/update',
+    aliases: ['PUT /agent/google/settings'],
     summary: 'Google settings (which services the agent may use)',
     body: z.object({
       gmail: z.enum(GMAIL_LEVELS).optional(),

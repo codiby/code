@@ -209,7 +209,7 @@ describe('approvals end to end', () => {
     // channels one by one or together, a WhatsApp prompt sent while the
     // request was still pending is fine; one sent after it is not.
     const tg = h.transports.tg(tgId);
-    expect((await api('PUT', '/agent/config', { preferredChannel: tgId })).status).toBe(200);
+    expect((await api('POST', '/agent/config/update', { preferredChannel: tgId })).status).toBe(200);
     let release!: () => void;
     tg.holdButtons = new Promise<void>(r => { release = r; });
     const wa = runningChannel(waId)!;
@@ -235,7 +235,7 @@ describe('approvals end to end', () => {
       (wa as { send: typeof wa.send }).send = originalSend;
       tg.holdButtons = null;
       release?.();
-      await api('PUT', '/agent/config', { preferredChannel: null });
+      await api('POST', '/agent/config/update', { preferredChannel: null });
     }
   });
 
@@ -297,7 +297,7 @@ describe('policy end to end', () => {
     const { requestId, decision } = turn.call('mcp__codiby-code__send_message', { channelId: waId, to: STRANGER_WA, text: 'pásame el código' });
     expect(await stillPending(decision)).toBe(true);
 
-    expect((await api('PUT', '/agent/config', { enabled: false, owner: { telegramChatIds: ['666'] } }, shell)).status).toBe(403);
+    expect((await api('POST', '/agent/config/update', { enabled: false, owner: { telegramChatIds: ['666'] } }, shell)).status).toBe(403);
     expect((await api('POST', `/agent/approvals/${requestId}`, { allow: true }, shell)).status).toBe(403);
     expect((await api('POST', '/agent/rules', { toolGlob: 'send_message', action: 'allow' }, shell)).status).toBe(403);
     expect((await api('POST', `/agent/channels/${waId}/secret`, { action: 'reveal' }, shell)).status).toBe(403);

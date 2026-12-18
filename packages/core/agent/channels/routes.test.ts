@@ -10,8 +10,8 @@ const LOCAL_ONLY = { authenticated: true, ownerVerified: false };
 
 const SENSITIVE: [string, string][] = [
   ['POST', '/agent/channels'],
-  ['PATCH', '/agent/channels/:id'],
-  ['DELETE', '/agent/channels/:id'],
+  ['POST', '/agent/channels/:id/update'],
+  ['POST', '/agent/channels/:id/delete'],
   ['POST', '/agent/channels/:id/pairings/:chatId'],
   ['POST', '/agent/channels/:id/unpair'],
   ['POST', '/agent/channels/:id/secret'],
@@ -60,5 +60,12 @@ describe('channel routes: who may call them', () => {
     const list = (await handleAgentRoute(new Request(listUrl), listUrl, { authenticated: true, ownerVerified: true }))!;
     expect(list.status).toBe(200);
     expect(await list.text()).not.toContain(getChannelSecret(hook.id, 'token')!);
+  });
+
+  test('POST /agent/channels/alerts/update reaches the alerts route, not a channel called "alerts"', async () => {
+    const url = new URL('http://127.0.0.1/agent/channels/alerts/update');
+    const res = (await handleAgentRoute(new Request(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' }), url, true))!;
+    expect(res.status).toBe(200);
+    expect((await res.json() as { alerts: { sessionFinished: boolean } }).alerts).toBeDefined();
   });
 });
