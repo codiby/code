@@ -314,3 +314,28 @@ the hosts is an operations step.
 - Integration: a hub and two hosts in temporary homes (`startTestBridge`):
   enroll, link, proxy `GET /sessions` and a `/ws` stream, drop a host and see
   it go offline.
+
+## Memory
+
+The hub keeps one memory for all the owner's agents (`hub/memory.ts`, tables
+`hub_memory` and `hub_memory_projects`): short notes, general or about one
+project.
+
+- **Projects** are repositories, not folders. A host names one by its git
+  remote (`projects/identity.ts`), so clones on different machines share their
+  memories. The remote is an alias of the project; aliases can be edited and
+  projects merged. A repository without a remote is a project of that machine.
+- **Agents** on every linked host get `memory_save`, `memory_search`,
+  `memory_update`, `memory_delete` and `memory_projects` in the codiby-code MCP
+  (`mcp/hub-memory.ts`). Only deleting asks for approval.
+- **Sessions** start with the general memories and their project's in the
+  prompt, pinned ones first, from a copy each host refreshes every minute
+  (`<CODIBY_DIR>/hub-memory.json`). It keeps working while the hub is away;
+  saving and searching do not. The "share memory" setting turns it off.
+- **REST**: `GET /memories` (filters, `q`, paging, trash), `POST /memories`,
+  `/memories/:id/{update,delete,restore,erase}`, and `/memory-projects` with
+  `update`, `merge` and `delete`. Any enrolled device may use it; for a panel or
+  a script, `POST /devices/api-keys` gives a revocable key. `GET /events` sends
+  a `memory` event on every change.
+
+Text that looks like a password, key or card number is refused.

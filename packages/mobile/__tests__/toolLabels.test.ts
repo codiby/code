@@ -32,3 +32,8 @@ test('WhatsApp and Slack read in plain words too', () => {
     detail: 'Llego en 20',
   });
 });
+
+test('memory reads in plain words', () => {
+  expect(describeToolUse('mcp__codiby-code__memory_search', { query: 'x' })).toBe('Checking memory');
+  expect(describeApproval('mcp__codiby-code__memory_delete', { id: 'm1', what: 'Deploys are manual' })).toEqual({ title: 'Forget this?', detail: 'Deploys are manual' });
+});

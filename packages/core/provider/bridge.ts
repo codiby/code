@@ -27,15 +27,17 @@ import { HUB_AGENT_AUTO_APPROVE, isHubAgent } from './hub-agent';
 import { PHONE_AUTO_APPROVE_TOOLS } from '../mcp/phone-tools';
 import { COMMS_READ_TOOLS } from '../integrations/comms';
 import { isHubCommsRead } from '../mcp/hub-comms';
+import { HUB_MEMORY_AUTO_APPROVE } from '../mcp/hub-memory';
 
 /**
  * `mcp__codiby-code__phone_timer_set` → whether it skips the approval card:
- * the harmless phone tools, and reading WhatsApp or Slack (here or on the hub).
+ * the harmless phone tools, reading WhatsApp or Slack (here or on the hub), and
+ * the shared memory except forgetting.
  */
 function isAutoApprovedPhoneTool(name: string): boolean {
   if (!name.startsWith('mcp__codiby-code__')) return false;
   const bare = name.slice('mcp__codiby-code__'.length);
-  return PHONE_AUTO_APPROVE_TOOLS.has(bare) || COMMS_READ_TOOLS.has(bare) || isHubCommsRead(bare);
+  return PHONE_AUTO_APPROVE_TOOLS.has(bare) || COMMS_READ_TOOLS.has(bare) || isHubCommsRead(bare) || HUB_MEMORY_AUTO_APPROVE.has(bare);
 }
 
 export type BridgeDeps = {

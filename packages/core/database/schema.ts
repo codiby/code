@@ -459,6 +459,40 @@ export const hubAudit = sqliteTable('hub_audit', {
   index('hub_audit_host_at_idx').on(table.hostId, table.at),
 ]);
 
+/** The owner's shared memory (hub/memory.ts). */
+export const hubMemory = sqliteTable('hub_memory', {
+  id: text('id').primaryKey(),
+  /** `hub_memory_projects.id`; null for a general memory. */
+  projectId: text('project_id'),
+  /** preference | fact | decision | howto | person | note */
+  kind: text('kind').notNull(),
+  content: text('content').notNull(),
+  /** Space-separated. */
+  tags: text('tags').notNull().default(''),
+  pinned: integer('pinned', { mode: 'boolean' }).notNull().default(false),
+  /** JSON `{host, session, provider}`, as the writer said. */
+  source: text('source').notNull().default('{}'),
+  createdBy: text('created_by').notNull(),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+  deletedAt: integer('deleted_at'),
+}, (table) => [
+  index('hub_memory_project_idx').on(table.projectId),
+]);
+
+/** What a memory can be about: a repository, under every name hosts know it by. */
+export const hubMemoryProjects = sqliteTable('hub_memory_projects', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** JSON list of lowercase keys, e.g. `github.com/owner/repo`. */
+  aliases: text('aliases').notNull().default('[]'),
+  createdAt: integer('created_at').notNull(),
+  updatedAt: integer('updated_at').notNull(),
+});
+
+export type HubMemoryRecord = typeof hubMemory.$inferSelect;
+export type HubMemoryProjectRecord = typeof hubMemoryProjects.$inferSelect;
+
 /**
  * Orders for hosts that were offline (docs/hub.md, "Offline queue"), sent as
  * requests over the link when the host comes back.

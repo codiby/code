@@ -68,10 +68,11 @@ export const HUB_AGENT_SYSTEM_PROMPT = [
  * prompt (no preset, environment or git sections) and nothing loaded from
  * disk. Each turn then carries the steering and the tool list, little else.
  */
-export function hubAgentSdkOptions(now = new Date()) {
+export function hubAgentSdkOptions(memory: string | null = null, now = new Date()) {
   return {
-    // The preset carried the date; nothing else from it is missed here.
-    systemPrompt: `${HUB_AGENT_SYSTEM_PROMPT}\n\nToday is ${now.toISOString().slice(0, 10)}.`,
+    // The preset carried the date; nothing else from it is missed here. The
+    // owner's shared memory (mcp/hub-memory.ts) is the one thing added.
+    systemPrompt: [HUB_AGENT_SYSTEM_PROMPT, memory, `Today is ${now.toISOString().slice(0, 10)}.`].filter(Boolean).join('\n\n'),
     settingSources: [] as [],
     skills: [] as string[],
     strictMcpConfig: true,

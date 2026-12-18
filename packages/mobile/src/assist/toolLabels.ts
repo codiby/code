@@ -51,6 +51,14 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return 'Reading a web page';
     case 'TodoWrite':
       return 'Planning the steps';
+    case 'memory_save':
+    case 'memory_update':
+      return 'Saving to memory';
+    case 'memory_search':
+    case 'memory_projects':
+      return 'Checking memory';
+    case 'memory_delete':
+      return 'Forgetting a memory';
     case 'whatsapp_status':
       return 'Checking WhatsApp';
     case 'whatsapp_chats':
@@ -110,6 +118,8 @@ export function describeApproval(name: string, input: Record<string, unknown> | 
       return { title: `Cancel an order waiting for ${host}?`, detail: null };
     case 'route_request':
       return { title: 'Decide where this request goes?', detail: null };
+    case 'memory_delete':
+      return { title: 'Forget this?', detail: str(args.what) ?? null };
     case 'whatsapp_send':
       return { title: `Send a WhatsApp message to ${str(args.name) ?? str(args.jid) ?? 'someone'}?`, detail: text ? clip(text, 200) : null };
     case 'slack_send':

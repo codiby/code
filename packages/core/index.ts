@@ -112,6 +112,7 @@ import { createCommsRouter } from './api/routes/comms';
 import { createHubLinkRouter } from './api/routes/hub-link';
 import { scopeLookup } from './api/scope';
 import { startHubLink } from './link/manager';
+import { startHubMemory } from './mcp/hub-memory';
 import { onHubRemotesChange, startHubRemotes } from './network/hub-remotes';
 import { sessionsChanged as hubSessionsChanged, setSessionsSource } from './link/events';
 import { enabledProviders } from './config/node';
@@ -1647,6 +1648,7 @@ startHubRemotes();
 // Link to the hub when config.json names one (docs/hub.md). The hub's
 // requests run through this same app and WebSocket handlers, checked against
 // the scopes of the routes registered above.
+startHubMemory();
 startHubLink({
   fetch: (req, env) => app.fetch(req, env),
   websocket: websocketHandlers,

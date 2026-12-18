@@ -18,6 +18,8 @@ import {
   userMemoryPath,
   type MemoryProvider,
 } from '../handlers/memory';
+import { hubMemoryPrompt } from '../mcp/hub-memory';
+import { isHubAgent } from './hub-agent';
 
 /** Per-file cap so one runaway file can't eat the context window. */
 const MAX_FILE_CHARS = 16_000;
@@ -79,8 +81,12 @@ export function buildSharedMemoryPrompt(provider: string, cwd: string, home = ho
   ].join('\n');
 }
 
-/** Spawn-time entry point; honours the user's on/off preference. */
+/**
+ * Spawn-time entry point; honours the user's on/off preference. The hub's
+ * memory goes first: it is the one shared by every machine.
+ */
 export function sharedMemoryPrompt(provider: string, cwd: string): string | null {
-  if (!shareMemoryEnabled() || !existsSync(cwd)) return null;
-  return buildSharedMemoryPrompt(provider, cwd);
+  if (!shareMemoryEnabled()) return null;
+  const local = existsSync(cwd) ? buildSharedMemoryPrompt(provider, cwd) : null;
+  return [hubMemoryPrompt(isHubAgent() ? null : cwd), local].filter(Boolean).join('\n\n') || null;
 }

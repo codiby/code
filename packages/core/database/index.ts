@@ -198,6 +198,16 @@ sqlite.exec(`
     host_id TEXT, action TEXT NOT NULL, detail TEXT
   );
   CREATE INDEX IF NOT EXISTS hub_audit_host_at_idx ON hub_audit (host_id, at);
+  CREATE TABLE IF NOT EXISTS hub_memory (
+    id TEXT PRIMARY KEY NOT NULL, project_id TEXT, kind TEXT NOT NULL, content TEXT NOT NULL,
+    tags TEXT NOT NULL DEFAULT '', pinned INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT '{}',
+    created_by TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, deleted_at INTEGER
+  );
+  CREATE INDEX IF NOT EXISTS hub_memory_project_idx ON hub_memory (project_id);
+  CREATE TABLE IF NOT EXISTS hub_memory_projects (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, aliases TEXT NOT NULL DEFAULT '[]',
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS hub_queue (
     id TEXT PRIMARY KEY NOT NULL, host_id TEXT NOT NULL, kind TEXT NOT NULL,
     path TEXT NOT NULL, body TEXT NOT NULL, summary TEXT NOT NULL, status TEXT NOT NULL,

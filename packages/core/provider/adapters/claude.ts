@@ -36,6 +36,7 @@ import { ProviderSessionBase } from '../session';
 import { CLAUDE_BIN } from '../../config/config';
 import { log } from '../../lib/logger';
 import { HUB_AGENT_BUILTIN_TOOLS, hubAgentSdkOptions, isHubAgent } from '../hub-agent';
+import { sharedMemoryPrompt } from '../shared-memory';
 import { codibySystemPrompt } from '../system-prompt';
 
 const PROVIDER_NAME = 'claude';
@@ -219,7 +220,7 @@ export class ClaudeSession extends ProviderSessionBase {
       // The hub's agent answers as fast as it can: only its own steering and
       // its tools, without Claude Code's preset, settings, CLAUDE.md, skills,
       // plugins or MCP servers from disk (provider/hub-agent.ts).
-      ...(isHubAgent() ? hubAgentSdkOptions() : {}),
+      ...(isHubAgent() ? hubAgentSdkOptions(sharedMemoryPrompt('claude', opts.cwd)) : {}),
     };
     if (opts.model) sdkOptions.model = opts.model;
     if (opts.additionalDirectories?.length) sdkOptions.additionalDirectories = opts.additionalDirectories;

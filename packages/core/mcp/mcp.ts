@@ -18,6 +18,7 @@ import { hasKnownPhone } from '../integrations/phone';
 import { executePhoneTool, isPhoneTool, PHONE_TOOLS } from './phone-tools';
 import { isCommsToolName, localCommsTools, runCommsTool } from '../integrations/comms';
 import { callHubCommsTool, hubCommsTools } from './hub-comms';
+import { hubMemoryTools, isHubMemoryTool, runHubMemoryTool } from './hub-memory';
 import { HUB_AGENT_MCP_TOOLS, isHubAgent } from '../provider/hub-agent';
 import { executeAgentTool, isAgentTool, listAgentToolsFor } from '../agent/tools';
 import { sessionNotesTool } from '../handlers/session-notes';
@@ -331,7 +332,7 @@ const AUTOMATION_FIELDS = {
 
 /** On the hub's agent bridge only its conductor tools are listed (provider/hub-agent.ts). */
 function hubAgentTools<T extends { name: string }>(tools: T[]): T[] {
-  return isHubAgent() ? tools.filter(t => HUB_AGENT_MCP_TOOLS.has(t.name) || isCommsToolName(t.name)) : tools;
+  return isHubAgent() ? tools.filter(t => HUB_AGENT_MCP_TOOLS.has(t.name) || isCommsToolName(t.name) || isHubMemoryTool(t.name)) : tools;
 }
 
 /** This bridge's own WhatsApp and Slack tools, or else the hub's (mcp/hub-comms.ts). */
@@ -355,6 +356,8 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
     ...(hasKnownPhone() ? PHONE_TOOLS : []),
     // WhatsApp and Slack: run here on the hub's agent, from the hub everywhere else.
     ...(await commsTools()),
+    // The shared memory on the hub, once this machine is linked to one.
+    ...hubMemoryTools(),
     // Codiby Agent tools (packages/core/agent): most are agent-session only.
     ...listAgentToolsFor(uiSessionId),
     { name: 'ui_list_hosts', description: 'Discover hosts configured on this Bun server and their MCP coordination permissions. Works without Electron. Remote sessions are addressed by host_id plus session_id. Disabled or unreachable hosts are reported individually.', inputSchema: { type: 'object' as const, properties: {} } },
@@ -991,6 +994,10 @@ export async function executeLocalMcpTool(
       return localCommsTools().some(t => t.name === name)
         ? await runCommsTool(name, args ?? {})
         : await callHubCommsTool(name, args ?? {});
+    }
+    if (isHubMemoryTool(name)) {
+      const session = sessions.get(uiSessionId);
+      return await runHubMemoryTool(name, args ?? {}, { cwd: session?.cwd, sessionName: session?.name, provider: session?.provider });
     }
     if (isPhoneTool(name)) {
       return await executePhoneTool(name, args ?? {}, {

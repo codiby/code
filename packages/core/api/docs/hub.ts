@@ -12,6 +12,33 @@ export const hostPermissions = z.object({
   exec: z.boolean().describe('Arbitrary commands; needs a signed approval (phase 4).'),
 });
 
+const memoryKind = z.enum(['preference', 'fact', 'decision', 'howto', 'person', 'note']);
+const memory = z.object({
+  id: z.string(),
+  scope: z.enum(['general', 'project']),
+  projectId: z.string().nullable(),
+  projectName: z.string().nullable(),
+  kind: memoryKind,
+  content: z.string(),
+  tags: z.array(z.string()),
+  pinned: z.boolean().describe('Always in the agents\' prompt, first.'),
+  source: z.object({ host: z.string().optional(), session: z.string().optional(), provider: z.string().optional() }),
+  createdAt: z.number(),
+  updatedAt: z.number(),
+  deletedAt: z.number().nullable(),
+});
+const memoryFields = {
+  kind: memoryKind.optional(),
+  tags: z.union([z.array(z.string()), z.string()]).optional(),
+  pinned: z.boolean().optional(),
+  projectKey: z.string().optional().describe('A host\'s key for the project (its git remote, `github.com/owner/repo`); the project is created on first use.'),
+  projectName: z.string().optional().describe('Name for a project `projectKey` creates.'),
+};
+const memoryProject = z.object({
+  id: z.string(), name: z.string(), aliases: z.array(z.string()).describe('Git remotes and other keys hosts know it by.'),
+  memories: z.number().describe('Live memories.'), createdAt: z.number(), updatedAt: z.number(),
+});
+
 const code = z.string().describe('8 characters as `ABCD-EFGH`; case and separators are ignored.');
 
 const trustedDevice = z.object({ id: z.string(), name: z.string(), publicKey: z.string().describe('Raw Ed25519, base64url.') });
@@ -283,6 +310,72 @@ export const hubDocs: RouteDocs = {
     description: 'Devices dictate straight to Deepgram with it; null when the hub has no `CODIBY_DEEPGRAM_API_KEY`.',
     response: z.object({ deepgram: z.object({ apiKey: z.string(), model: z.string(), language: z.string() }).nullable() }),
   },
+  'GET /memories': {
+    tags: ['Hub memory'],
+    summary: 'The shared memory: list, filter and search',
+    description: 'Pinned first, then the latest changed; with `q`, the best match first (any of its words, accents and case ignored).',
+    query: z.object({
+      q: z.string().optional(),
+      scope: z.enum(['general', 'project']).optional(),
+      project: z.string().optional().describe('Id, name or alias; 404 when there is none.'),
+      projectKey: z.string().optional().describe('Like `project`, but an unknown one just has no memories.'),
+      includeGeneral: z.string().optional().describe('`true`: with a project, the general memories too.'),
+      kind: memoryKind.optional(),
+      tag: z.string().optional(),
+      pinned: z.string().optional().describe('`true` or `false`.'),
+      deleted: z.enum(['no', 'only', 'any']).optional().describe('Default `no`; `only` is the trash.'),
+      updatedSince: z.string().optional().describe('Changed at or after this time (ms). With `deleted=any`, what a copy needs to catch up.'),
+      limit: z.string().optional().describe('Default 50, at most 1000.'),
+      offset: z.string().optional(),
+    }),
+    response: z.object({ memories: z.array(memory), total: z.number() }),
+  },
+  'POST /memories': {
+    tags: ['Hub memory'],
+    summary: 'Save a memory, general or about a project',
+    description: 'General without `project` or `projectKey`. One that already says the same in the same place is refreshed (`existed: true`). Passwords, keys and card numbers are refused with 422.',
+    body: z.object({
+      content: z.string().describe('At most 2000 characters.'),
+      project: z.string().optional().describe('An existing project: id, name or alias.'),
+      source: z.object({ host: z.string().optional(), session: z.string().optional(), provider: z.string().optional() }).optional(),
+      ...memoryFields,
+    }),
+    response: z.object({ memory, existed: z.boolean() }),
+    status: 201,
+  },
+  'GET /memories/:id': { tags: ['Hub memory'], summary: 'One memory, deleted or not', response: memory },
+  'POST /memories/:id/update': {
+    tags: ['Hub memory'],
+    summary: 'Change a memory',
+    description: 'Only the fields given change. `project: null` makes it general. 409 while it is deleted.',
+    body: z.object({ content: z.string().optional(), project: z.string().nullable().optional(), ...memoryFields }),
+    response: memory,
+  },
+  'POST /memories/:id/delete': { tags: ['Hub memory'], summary: 'Delete a memory (it can be restored)', response: memory },
+  'POST /memories/:id/restore': { tags: ['Hub memory'], summary: 'Bring a deleted memory back', response: memory },
+  'POST /memories/:id/erase': { tags: ['Hub memory'], summary: 'Erase a deleted memory for good', description: '409 unless it is deleted already.', response: ok },
+  'GET /memory-projects': { tags: ['Hub memory'], summary: 'The projects that memories are about', response: z.object({ projects: z.array(memoryProject) }) },
+  'POST /memory-projects': {
+    tags: ['Hub memory'],
+    summary: 'Create a project by hand',
+    description: 'Seldom needed: saving with `projectKey` creates it. 409 when the name or an alias is taken.',
+    body: z.object({ name: z.string(), aliases: z.array(z.string()).optional() }),
+    response: memoryProject,
+    status: 201,
+  },
+  'POST /memory-projects/:id/update': {
+    tags: ['Hub memory'],
+    summary: 'Rename a project or set its aliases',
+    body: z.object({ name: z.string().optional(), aliases: z.array(z.string()).optional() }),
+    response: memoryProject,
+  },
+  'POST /memory-projects/:id/merge': {
+    tags: ['Hub memory'],
+    summary: 'Move a project\'s memories and aliases into another',
+    body: z.object({ into: z.string().describe('The project that stays: id, name or alias.') }),
+    response: memoryProject,
+  },
+  'POST /memory-projects/:id/delete': { tags: ['Hub memory'], summary: 'Delete a project that holds no memories', response: ok },
   'GET /hub/push': {
     tags: ['Hub push'],
     summary: 'Whether the hub can push, and to how many devices',
