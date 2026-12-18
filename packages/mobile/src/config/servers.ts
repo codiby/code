@@ -1,27 +1,28 @@
-import { DEFAULT_HOST, DEFAULT_PORT } from '../api/client';
-
-/** Por dónde está entrando la app a un servidor ahora mismo. */
-export type RoutePath = 'local' | 'remote';
+import { hostBaseUrl, type HostStatus, type HubConfig, type HubHost } from './hub';
 
 /**
- * Qué ruta usar. `auto` prueba la local y cae a la de internet; las otras dos
- * existen para cuando la heurística estorba — por ejemplo, forzar el respaldo
- * mientras depuras el Funnel aunque la local responda.
+ * Por dónde se llega a un host. Desde que todo pasa por el hub (docs/hub.md)
+ * hay una sola ruta; el tipo queda para las pantallas que pintan el punto.
  */
-export type RouteMode = 'auto' | RoutePath;
+export type RoutePath = 'hub';
 
+/**
+ * Un host enlazado al hub. Los da `GET /hosts` del hub; ya no se configuran a
+ * mano en la app.
+ */
 export interface ServerEntry {
+  /** El `hostId` que el hub le asignó. */
   readonly id: string;
   readonly name: string;
-  /** Dirección en la red local. Acepta `ip:puerto` o una URL completa. */
-  readonly localUrl: string;
-  /** Dirección alcanzable desde fuera. Vacía = sin respaldo. */
-  readonly remoteUrl: string;
-  /** Token del bridge; es el mismo para las dos rutas. */
-  readonly token: string;
   /** Nombre de color de la paleta, para la etiqueta de cada fila. */
   readonly color: ServerColor;
-  readonly mode: RouteMode;
+  readonly status: HostStatus;
+  /** `<hub>/hosts/<id>/api`: la API del host a través del hub. */
+  readonly baseUrl: string;
+  /** Token del dispositivo en el hub; vale para todos los hosts. */
+  readonly token: string;
+  /** Agentes que el host ofrece (`codiby --setup`); vacío si no lo dijo. */
+  readonly providers: readonly string[];
 }
 
 export const SERVER_COLORS = [
@@ -62,38 +63,20 @@ export const ROUTE_DOT = {
 
 export type RouteDotKey = keyof typeof ROUTE_DOT;
 
-/** Traduce el estado de una ruta a la clave del punto y a su etiqueta. */
+/** Traduce el estado de un host a la clave del punto y a su etiqueta. */
 export function routeState(
   hasUrl: boolean,
-  path: RoutePath | null,
+  _path: RoutePath | null,
   isProbing: boolean,
+  status?: HostStatus,
 ): { readonly dot: RouteDotKey; readonly label: string } {
+  if (status === 'needs_update') {
+    return { dot: 'remote', label: 'update' };
+  }
   if (!hasUrl) {
-    return { dot: 'down', label: isProbing ? 'probing' : 'down' };
+    return { dot: 'down', label: isProbing ? 'connecting' : 'offline' };
   }
-  return path === 'remote'
-    ? { dot: 'remote', label: 'internet' }
-    : { dot: 'local', label: 'local' };
-}
-
-/**
- * Normaliza lo que escribiste a una URL utilizable.
- *
- * `192.168.3.40:3111` y `https://algo.ts.net:10000` son ambas válidas: la
- * primera se completa con `http://`, la segunda se respeta tal cual porque el
- * Funnel publica en 443 con certificado y el esquema no es negociable.
- */
-export function normalizeUrl(value: string, fallbackPort = DEFAULT_PORT): string {
-  const trimmed = value.trim().replace(/\/+$/, '');
-  if (trimmed.length === 0) {
-    return '';
-  }
-  if (/^https?:\/\//i.test(trimmed)) {
-    return trimmed;
-  }
-  return /:\d+$/.test(trimmed)
-    ? `http://${trimmed}`
-    : `http://${trimmed}:${fallbackPort}`;
+  return { dot: 'local', label: 'online' };
 }
 
 /** Para la línea de resumen: `ryzen9…ts.net:10000` en vez de la URL entera. */
@@ -104,58 +87,57 @@ export function shortUrl(url: string): string {
     : withoutScheme;
 }
 
-let counter = 0;
-
-/**
- * `crypto.randomUUID` no existe en Hermes y no vale la pena un polyfill para
- * esto: el id solo tiene que ser único dentro de la lista guardada.
- */
-export function newServerId(): string {
-  counter += 1;
-  return `srv_${Date.now().toString(36)}_${counter.toString(36)}`;
+/** Color estable por host: el mismo id siempre cae en el mismo tono. */
+export function colorFor(id: string): ServerColor {
+  let hash = 0;
+  for (let i = 0; i < id.length; i++) {
+    // eslint-disable-next-line no-bitwise -- keep the hash a 32-bit integer
+    hash = (hash * 31 + id.charCodeAt(i)) | 0;
+  }
+  return SERVER_COLORS[Math.abs(hash) % SERVER_COLORS.length]!;
 }
 
-export function emptyServer(index: number): ServerEntry {
-  return {
-    id: newServerId(),
-    name: '',
-    localUrl: '',
-    remoteUrl: '',
-    token: '',
-    color: SERVER_COLORS[index % SERVER_COLORS.length]!,
-    mode: 'auto',
-  };
+/** Los hosts del hub como servidores de la app, por nombre. */
+export function serversFromHosts(hub: Pick<HubConfig, 'url' | 'token'>, hosts: readonly HubHost[]): ServerEntry[] {
+  return [...hosts]
+    .sort((a, b) => a.name.localeCompare(b.name))
+    .map(host => ({
+      id: host.id,
+      name: host.name,
+      color: colorFor(host.id),
+      status: host.status,
+      baseUrl: hostBaseUrl(hub.url, host.id),
+      token: hub.token,
+      providers: host.providers,
+    }));
 }
 
-function asString(source: Record<string, unknown>, key: string): string {
-  const value = source[key];
-  return typeof value === 'string' ? value : '';
-}
-
-function parseServer(value: unknown, index: number): ServerEntry | null {
+function parseServer(value: unknown): ServerEntry | null {
   if (typeof value !== 'object' || value === null) {
     return null;
   }
   const raw = value as Record<string, unknown>;
-  const id = asString(raw, 'id');
-  if (id.length === 0) {
+  if (typeof raw.id !== 'string' || raw.id.length === 0 || typeof raw.baseUrl !== 'string') {
     return null;
   }
-  const mode = asString(raw, 'mode');
-  const color = asString(raw, 'color');
+  const color = typeof raw.color === 'string' ? raw.color : '';
+  const status = raw.status === 'online' || raw.status === 'needs_update' ? raw.status : 'offline';
   return {
-    id,
-    name: asString(raw, 'name'),
-    localUrl: asString(raw, 'localUrl'),
-    remoteUrl: asString(raw, 'remoteUrl'),
-    token: asString(raw, 'token'),
-    color: (SERVER_COLORS as readonly string[]).includes(color)
-      ? (color as ServerColor)
-      : SERVER_COLORS[index % SERVER_COLORS.length]!,
-    mode: mode === 'local' || mode === 'remote' ? mode : 'auto',
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : '',
+    color: (SERVER_COLORS as readonly string[]).includes(color) ? (color as ServerColor) : colorFor(raw.id),
+    status,
+    baseUrl: raw.baseUrl,
+    token: typeof raw.token === 'string' ? raw.token : '',
+    providers: Array.isArray(raw.providers) ? raw.providers.filter((p): p is string => typeof p === 'string') : [],
   };
 }
 
+/**
+ * La copia de los hosts que se guarda para quien corre sin la app abierta
+ * (las respuestas desde una notificación). Se guarda sin token: ese vive en el
+ * Keychain.
+ */
 export function parseServers(raw: string | null): ServerEntry[] | null {
   if (raw === null) {
     return null;
@@ -165,59 +147,12 @@ export function parseServers(raw: string | null): ServerEntry[] | null {
     if (!Array.isArray(parsed)) {
       return null;
     }
-    const servers = parsed
-      .map((item, index) => parseServer(item, index))
-      .filter((item): item is ServerEntry => item !== null);
-    return servers.length > 0 ? servers : null;
+    return parsed.map(parseServer).filter((item): item is ServerEntry => item !== null);
   } catch {
     return null;
   }
 }
 
-/**
- * Convierte la config vieja de un solo servidor en la lista nueva.
- *
- * Sin esto, actualizar la app dejaría la pantalla vacía y habría que volver a
- * teclear la IP y los 64 caracteres del token en el celular.
- */
-export function migrateLegacy(raw: string | null): ServerEntry[] | null {
-  if (raw === null) {
-    return null;
-  }
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (typeof parsed !== 'object' || parsed === null) {
-      return null;
-    }
-    const { host, port, token } = parsed as Record<string, unknown>;
-    if (typeof host !== 'string' || host.length === 0) {
-      return null;
-    }
-    const resolvedPort = typeof port === 'number' ? port : DEFAULT_PORT;
-    return [
-      {
-        id: newServerId(),
-        name: host.replace(/^https?:\/\//, '').split(/[.:]/)[0] || 'Server',
-        localUrl: normalizeUrl(host, resolvedPort),
-        remoteUrl: '',
-        token: typeof token === 'string' ? token : '',
-        color: 'green',
-        mode: 'auto',
-      },
-    ];
-  } catch {
-    return null;
-  }
+export function serializeServers(servers: readonly ServerEntry[]): string {
+  return JSON.stringify(servers.map(server => ({ ...server, token: '' })));
 }
-
-export const DEFAULT_SERVERS: ServerEntry[] = [
-  {
-    id: newServerId(),
-    name: 'Local',
-    localUrl: normalizeUrl(DEFAULT_HOST, DEFAULT_PORT),
-    remoteUrl: '',
-    token: '',
-    color: 'green',
-    mode: 'auto',
-  },
-];

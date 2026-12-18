@@ -163,6 +163,15 @@ export function NewSessionSheet({
   );
 
   const route = routes[serverId];
+  // Only the agents the host enabled (codiby --setup); all of them when it didn't say.
+  const offered = route?.server.providers ?? [];
+  const agents = PROVIDERS.filter(p => offered.length === 0 || offered.includes(p));
+  const firstAgent = agents[0];
+  useEffect(() => {
+    if (firstAgent && !agents.includes(provider)) {
+      setProvider(firstAgent);
+    }
+  }, [agents, firstAgent, provider]);
   const baseUrl = route?.baseUrl ?? '';
   const token = route?.token ?? '';
 
@@ -520,7 +529,7 @@ export function NewSessionSheet({
             showsHorizontalScrollIndicator={false}
             contentContainerClassName="gap-2 px-5"
           >
-            {PROVIDERS.map(item => (
+            {agents.map(item => (
               <Option
                 key={item}
                 label={item}

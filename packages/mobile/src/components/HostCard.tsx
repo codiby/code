@@ -18,19 +18,20 @@ export function HostCard({
   const isUp = Boolean(route?.baseUrl);
   const isProbing = !isUp && route?.isProbing;
   const name = server.name.trim() || 'Untitled';
-  const status = isUp ? 'Online' : isProbing ? 'Connecting' : 'Offline';
-  const address = isUp ? route!.baseUrl : server.localUrl || server.remoteUrl;
-  const path = isUp
-    ? route?.path === 'remote'
-      ? 'Internet'
-      : 'Local'
-    : 'Host';
+  const status =
+    server.status === 'needs_update'
+      ? 'Needs update'
+      : isUp
+        ? 'Online'
+        : isProbing
+          ? 'Connecting'
+          : 'Offline';
 
   return (
     <Pressable
       accessibilityRole="button"
-      accessibilityLabel={`Configure host ${name}`}
-      accessibilityHint={`${status}. Open settings`}
+      accessibilityLabel={`Host ${name}`}
+      accessibilityHint={`${status}. Rename or remove`}
       onPress={onPress}
       className="mb-2 flex-row items-center gap-[11px] rounded-[20px] bg-slate-100 p-3 active:opacity-70"
     >
@@ -61,9 +62,7 @@ export function HostCard({
           {name}
         </Text>
         <Text numberOfLines={1} className="mt-0.5 text-[12px] text-slate-500">
-          {address
-            ? `${path} · ${shortUrl(address)}`
-            : 'No address configured'}
+          {`Through the hub · ${shortUrl(server.baseUrl.replace(/\/hosts\/.*$/, ''))}`}
         </Text>
       </View>
       <View className="items-end gap-1">

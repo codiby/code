@@ -14,15 +14,15 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 const server: ServerEntry = {
   id: 'srv_ryzen',
   name: 'ryzen9',
-  localUrl: 'http://192.168.1.9:3111',
-  remoteUrl: '',
-  token: 'secret-token',
   color: 'green',
-  mode: 'auto',
+  status: 'online',
+  baseUrl: 'https://hub.example.com/hosts/srv_ryzen/api',
+  token: 'secret-token',
+  providers: [],
 };
 const route = {
   server,
-  baseUrl: 'http://192.168.1.9:3111',
+  baseUrl: 'https://hub.example.com/hosts/srv_ryzen/api',
   token: 'secret-token',
 };
 

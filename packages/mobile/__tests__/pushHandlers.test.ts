@@ -5,6 +5,7 @@ import {
   handleNotificationEvent,
   handleRemoteMessage,
 } from '../src/push/handlers';
+import { saveHubConfig } from '../src/config/hub';
 import { saveRegistration } from '../src/push/hosts';
 import { _resetNotificationSetupForTest } from '../src/push/notifications';
 
@@ -47,14 +48,15 @@ async function pairWithRyzen() {
       {
         id: 'srv_ryzen',
         name: 'ryzen9',
-        localUrl: 'http://192.168.1.9:3111',
-        remoteUrl: 'https://ryzen9.ts.net',
-        token: 'secret-token',
         color: 'green',
-        mode: 'auto',
+        status: 'online',
+        baseUrl: 'https://hub.example.com/hosts/srv_ryzen/api',
+        // Saved without the token: it comes from the Keychain.
+        token: '',
       },
     ]),
   );
+  await saveHubConfig({ url: 'https://hub.example.com', deviceId: 'd1', token: 'secret-token', secretKey: 'k' });
   await saveRegistration({
     serverId: 'srv_ryzen',
     host: 'ryzen9',
@@ -165,22 +167,16 @@ test('Approve answers the host that asked, with its token, then clears the notif
   expect(target).toBeNull();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [url, init] = fetchMock.mock.calls[0];
-  expect(url).toBe('http://192.168.1.9:3111/agent/approvals/req-1');
+  expect(url).toBe('https://hub.example.com/hosts/srv_ryzen/api/agent/approvals/req-1');
   expect(init.method).toBe('POST');
   expect(init.headers.Authorization).toBe('Bearer secret-token');
   expect(JSON.parse(init.body)).toEqual({ allow: true, via: 'push' });
   expect(notifee.cancelNotification).toHaveBeenCalledWith('req-1');
 });
 
-test('an unreachable route falls back to the other; a refusal does not', async () => {
+test('an unreachable hub is reported; a refusal from the host is too', async () => {
   await pairWithRyzen();
-  fetchMock
-    .mockRejectedValueOnce(new TypeError('Network request failed'))
-    .mockResolvedValueOnce({
-      ok: true,
-      status: 200,
-      json: async () => ({ ok: true }),
-    });
+  fetchMock.mockRejectedValueOnce(new TypeError('Network request failed'));
   await handleNotificationEvent({
     type: EventType.ACTION_PRESS,
     detail: {
@@ -189,13 +185,9 @@ test('an unreachable route falls back to the other; a refusal does not', async (
     },
   });
   expect(fetchMock.mock.calls.map(c => c[0])).toEqual([
-    'http://192.168.1.9:3111/agent/approvals/req-1',
-    'https://ryzen9.ts.net/agent/approvals/req-1',
+    'https://hub.example.com/hosts/srv_ryzen/api/agent/approvals/req-1',
   ]);
-  expect(JSON.parse(fetchMock.mock.calls[1][1].body)).toEqual({
-    allow: false,
-    via: 'push',
-  });
+  expect((notifee.displayNotification as jest.Mock).mock.calls.at(-1)[0].id).toBe('req-1');
 
   fetchMock.mockReset();
   fetchMock.mockResolvedValue({

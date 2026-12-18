@@ -2,6 +2,8 @@
  * @format
  */
 
+// First: the device key (src/config/hub.ts) needs crypto.getRandomValues.
+import 'react-native-get-random-values';
 import { AppRegistry } from 'react-native';
 import App from './src/App';
 import ShareApp from './src/ShareApp';

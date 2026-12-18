@@ -22,3 +22,22 @@ jest.mock('@react-native-firebase/messaging', () => ({
 }));
 
 jest.mock('react-native-notify-kit', () => require('./jest/notifyKitMock'));
+
+// The hub's device token and key (src/config/hub.ts): an in-memory keychain.
+jest.mock('react-native-keychain', () => {
+  const store = new Map();
+  return {
+    ACCESSIBLE: { AFTER_FIRST_UNLOCK: 'AccessibleAfterFirstUnlock' },
+    setGenericPassword: jest.fn(async (username, password, options) => {
+      store.set(options?.service ?? 'default', { username, password });
+      return { service: options?.service ?? 'default', storage: 'mock' };
+    }),
+    getGenericPassword: jest.fn(async options => store.get(options?.service ?? 'default') ?? false),
+    resetGenericPassword: jest.fn(async options => store.delete(options?.service ?? 'default')),
+  };
+});
+
+jest.mock('react-native-camera-kit', () => ({
+  Camera: () => null,
+  CameraType: { Back: 'back', Front: 'front' },
+}));

@@ -4,7 +4,6 @@ import ReactTestRenderer, { act } from 'react-test-renderer';
 
 import { SocketProvider } from '../src/api/SocketProvider';
 import { isActiveState, useAppActive } from '../src/api/useAppActive';
-import { RECHECK_MS, useServerRoutes } from '../src/api/useServerRoutes';
 import type { ServerEntry } from '../src/config/servers';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
@@ -15,17 +14,17 @@ jest.mock('@react-native-async-storage/async-storage', () => ({
 const mockServer: ServerEntry = {
   id: 'mac',
   name: 'mac',
-  localUrl: 'http://192.168.3.161:3111',
-  remoteUrl: '',
-  token: 't',
   color: 'green',
-  mode: 'local',
+  status: 'online',
+  baseUrl: 'https://hub.example.com/hosts/mac/api',
+  token: 't',
+  providers: [],
 };
 
 jest.mock('../src/config/ServerConfigContext', () => ({
   useServers: () => ({
     routes: {
-      mac: { server: mockServer, baseUrl: mockServer.localUrl, token: 't', path: 'local', latencyMs: 5, isProbing: false },
+      mac: { server: mockServer, baseUrl: mockServer.baseUrl, token: 't', path: 'hub', latencyMs: 5, isProbing: false },
     },
   }),
 }));
@@ -99,50 +98,6 @@ describe('sockets de la interfaz', () => {
     });
     expect(FakeSocket.all).toHaveLength(0);
     await act(async () => tree.unmount());
-  });
-});
-
-describe('sonda de rutas', () => {
-  function Probe({ servers }: { servers: ServerEntry[] }) {
-    useServerRoutes(servers, true);
-    return null;
-  }
-
-  test('solo se repite con la app al frente y vuelve a sondear al regresar', async () => {
-    jest.useFakeTimers();
-    const fetchMock = jest.fn(async () => ({ ok: true }));
-    (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
-    const servers = [mockServer];
-    let tree!: ReactTestRenderer.ReactTestRenderer;
-    try {
-      await act(async () => {
-        tree = ReactTestRenderer.create(<Probe servers={servers} />);
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        jest.advanceTimersByTime(RECHECK_MS);
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-
-      mockActive = false;
-      await act(async () => {
-        tree.update(<Probe servers={servers} />);
-      });
-      await act(async () => {
-        jest.advanceTimersByTime(RECHECK_MS * 4);
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(2);
-
-      mockActive = true;
-      await act(async () => {
-        tree.update(<Probe servers={servers} />);
-      });
-      expect(fetchMock).toHaveBeenCalledTimes(3);
-      await act(async () => tree.unmount());
-    } finally {
-      jest.useRealTimers();
-    }
   });
 });
 

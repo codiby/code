@@ -27,6 +27,7 @@ jest.mock('react-native-reanimated', () => ({
 jest.mock('../src/config/ServerConfigContext', () => ({
   ServerConfigProvider: require('react-native').View,
   useRouteFor: () => ({ baseUrl: '', token: '' }),
+  useServers: () => ({ hub: { url: 'https://hub.example.com', token: 't', deviceId: 'd', secretKey: 'k' }, isLoaded: true }),
 }));
 jest.mock('../src/api/homeSnapshot', () => ({
   findKnownSession: () => null,

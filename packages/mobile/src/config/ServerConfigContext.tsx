@@ -5,82 +5,136 @@ import {
   useContext,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type ReactNode,
 } from 'react';
+import { Linking } from 'react-native';
 
 import { syncShareTargets } from '../lib/shareTargets';
-import { useServerRoutes, type ServerRoutes } from '../api/useServerRoutes';
+import { useAppActive } from '../api/useAppActive';
+import { onNetworkChange } from '../api/network';
+import { routesFor, type ServerRoutes } from '../api/useServerRoutes';
 import {
-  DEFAULT_SERVERS,
-  migrateLegacy,
-  parseServers,
-  type ServerEntry,
-} from './servers';
+  clearHubConfig,
+  createCode,
+  enrollDevice,
+  fetchHosts,
+  loadHubConfig,
+  parseEnrollmentLink,
+  removeHost as removeHubHost,
+  renameHost as renameHubHost,
+  type HubConfig,
+} from './hub';
+import { serializeServers, serversFromHosts, type ServerEntry } from './servers';
 
-const STORAGE_KEY = 'codiby.servers';
-/** Clave de la config de un solo servidor, anterior a la lista. */
-const LEGACY_KEY = 'codiby.server-config';
+/** Copia de los hosts para el código que corre sin la app (push/hosts.ts). */
+export const SERVERS_KEY = 'codiby.servers';
+/** Con la app al frente, cada cuánto se vuelve a preguntar al hub. */
+export const HOSTS_POLL_MS = 15_000;
 
 export interface ServersValue {
+  /** Los hosts enlazados al hub. */
   readonly servers: ServerEntry[];
-  /** Ruta viva de cada servidor, por id. */
+  /** Ruta viva de cada host, por id: vacía si está desconectado. */
   readonly routes: ServerRoutes;
-  /** false mientras se lee lo persistido, para no parpadear el default. */
+  /** false mientras se lee el hub guardado y su primera lista de hosts. */
   readonly isLoaded: boolean;
-  readonly saveServers: (next: ServerEntry[]) => Promise<void>;
-  readonly upsertServer: (server: ServerEntry) => Promise<void>;
-  readonly removeServer: (id: string) => Promise<void>;
-  /** Vuelve a sondear todas las rutas ahora mismo. */
+  /** Vuelve a pedir los hosts al hub ahora mismo. */
   readonly refreshRoutes: () => void;
+  /** El hub con el que está enrolado este teléfono; null si ninguno. */
+  readonly hub: HubConfig | null;
+  /** Por qué falló la última consulta al hub, si falló. */
+  readonly hubError: string | null;
+  readonly enroll: (input: { url: string; code: string; name: string }) => Promise<void>;
+  /** Un enlace `codiby://hub?…` que llegó por intent mientras no hay hub. */
+  readonly pendingLink: { url: string; code: string } | null;
+  readonly clearPendingLink: () => void;
+  readonly signOut: () => Promise<void>;
+  readonly createHostCode: () => Promise<{ code: string; expiresAt: number }>;
+  readonly renameHost: (id: string, name: string) => Promise<void>;
+  readonly removeHost: (id: string) => Promise<void>;
 }
 
 const ServersContext = createContext<ServersValue | null>(null);
 
 export function ServerConfigProvider({ children }: { children: ReactNode }) {
-  const [servers, setServers] = useState<ServerEntry[]>(DEFAULT_SERVERS);
-  const [isLoaded, setIsLoaded] = useState(false);
+  const [hub, setHub] = useState<HubConfig | null>(null);
+  const [hubLoaded, setHubLoaded] = useState(false);
+  const [servers, setServers] = useState<ServerEntry[]>([]);
+  const [hostsLoaded, setHostsLoaded] = useState(false);
+  const [hubError, setHubError] = useState<string | null>(null);
+  const [pendingLink, setPendingLink] = useState<{ url: string; code: string } | null>(null);
+  const active = useAppActive();
+  const generation = useRef(0);
 
   useEffect(() => {
-    let cancelled = false;
-
-    const load = async () => {
-      const raw = await AsyncStorage.getItem(STORAGE_KEY);
-      const stored = parseServers(raw);
-      if (stored !== null) {
-        return stored;
-      }
-      // Solo se mira la config vieja si no hay lista: así una migración ya
-      // hecha no puede resucitar datos que borraste después.
-      const legacy = migrateLegacy(await AsyncStorage.getItem(LEGACY_KEY));
-      if (legacy !== null) {
-        await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(legacy));
-        return legacy;
-      }
-      return null;
-    };
-
-    load()
-      .then(result => {
-        if (!cancelled && result !== null) {
-          setServers(result);
-        }
-      })
-      .catch(() => {
-        // Sin nada usable se queda el default.
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setIsLoaded(true);
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
+    loadHubConfig()
+      .then(setHub)
+      .catch(() => setHub(null))
+      .finally(() => setHubLoaded(true));
   }, []);
 
-  const { routes, refresh: refreshRoutes } = useServerRoutes(servers, isLoaded);
+  // El QR del hub, leído con la cámara del sistema, abre la app con su enlace.
+  useEffect(() => {
+    const take = (url: string | null | undefined) => {
+      const link = url ? parseEnrollmentLink(url) : null;
+      if (link) {
+        setPendingLink(link);
+      }
+    };
+    Linking.getInitialURL().then(take).catch(() => undefined);
+    const sub = Linking.addEventListener('url', event => take(event.url));
+    return () => sub.remove();
+  }, []);
+
+  const refresh = useCallback(async () => {
+    if (hub === null) {
+      return;
+    }
+    const mine = ++generation.current;
+    try {
+      const hosts = await fetchHosts(hub);
+      if (mine !== generation.current) {
+        return;
+      }
+      const next = serversFromHosts(hub, hosts);
+      setServers(next);
+      setHubError(null);
+      AsyncStorage.setItem(SERVERS_KEY, serializeServers(next)).catch(() => undefined);
+    } catch (error) {
+      if (mine === generation.current) {
+        // Sin hub no hay ruta a ningún host: se conservan pero desconectados.
+        setServers(current => current.map(server => ({ ...server, status: 'offline' as const })));
+        setHubError(error instanceof Error ? error.message : 'Could not reach the hub');
+      }
+    } finally {
+      if (mine === generation.current) {
+        setHostsLoaded(true);
+      }
+    }
+  }, [hub]);
+
+  useEffect(() => {
+    if (hub === null || !active) {
+      return;
+    }
+    refresh();
+    const timer = setInterval(refresh, HOSTS_POLL_MS);
+    // A new network (wifi ↔ cellular) gets a fresh answer at once.
+    const unsubscribe = onNetworkChange(transport => {
+      if (transport !== 'none') {
+        refresh();
+      }
+    });
+    return () => {
+      clearInterval(timer);
+      unsubscribe();
+    };
+  }, [hub, active, refresh]);
+
+  const isLoaded = hubLoaded && (hub === null || hostsLoaded);
+  const routes = useMemo(() => routesFor(servers, !hostsLoaded), [servers, hostsLoaded]);
 
   useEffect(() => {
     if (isLoaded) {
@@ -88,47 +142,65 @@ export function ServerConfigProvider({ children }: { children: ReactNode }) {
     }
   }, [servers, routes, isLoaded]);
 
-  const saveServers = useCallback(async (next: ServerEntry[]) => {
-    setServers(next);
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+  const enroll = useCallback(async (input: { url: string; code: string; name: string }) => {
+    const config = await enrollDevice(input);
+    setHostsLoaded(false);
+    setPendingLink(null);
+    setHub(config);
   }, []);
 
-  const upsertServer = useCallback(
-    async (server: ServerEntry) => {
-      const next = servers.some(item => item.id === server.id)
-        ? servers.map(item => (item.id === server.id ? server : item))
-        : [...servers, server];
-      await saveServers(next);
-    },
-    [servers, saveServers],
-  );
+  const signOut = useCallback(async () => {
+    await clearHubConfig();
+    generation.current++;
+    setHub(null);
+    setServers([]);
+    setHostsLoaded(false);
+    await AsyncStorage.removeItem(SERVERS_KEY).catch(() => undefined);
+  }, []);
 
-  const removeServer = useCallback(
-    async (id: string) => {
-      await saveServers(servers.filter(item => item.id !== id));
-    },
-    [servers, saveServers],
-  );
+  const createHostCode = useCallback(async () => {
+    if (hub === null) {
+      throw new Error('Not enrolled with a hub');
+    }
+    return createCode(hub, 'host');
+  }, [hub]);
+
+  const renameHost = useCallback(async (id: string, name: string) => {
+    if (hub !== null) {
+      await renameHubHost(hub, id, name);
+      await refresh();
+    }
+  }, [hub, refresh]);
+
+  const removeHost = useCallback(async (id: string) => {
+    if (hub !== null) {
+      await removeHubHost(hub, id);
+      await refresh();
+    }
+  }, [hub, refresh]);
+
+  const refreshRoutes = useCallback(() => {
+    refresh();
+  }, [refresh]);
+  const clearPendingLink = useCallback(() => setPendingLink(null), []);
 
   const value = useMemo<ServersValue>(
     () => ({
       servers,
       routes,
       isLoaded,
-      saveServers,
-      upsertServer,
-      removeServer,
       refreshRoutes,
+      hub,
+      hubError,
+      enroll,
+      pendingLink,
+      clearPendingLink,
+      signOut,
+      createHostCode,
+      renameHost,
+      removeHost,
     }),
-    [
-      servers,
-      routes,
-      isLoaded,
-      saveServers,
-      upsertServer,
-      removeServer,
-      refreshRoutes,
-    ],
+    [servers, routes, isLoaded, refreshRoutes, hub, hubError, enroll, pendingLink, clearPendingLink, signOut, createHostCode, renameHost, removeHost],
   );
 
   return (
@@ -145,11 +217,11 @@ export function useServers(): ServersValue {
 }
 
 /**
- * Ruta viva de un servidor concreto. Es lo que necesita cualquier pantalla que
- * ya sabe con qué sesión trabaja: la sesión trae su `serverId` y de ahí sale a
+ * Ruta viva de un host concreto. Es lo que necesita cualquier pantalla que ya
+ * sabe con qué sesión trabaja: la sesión trae su `serverId` y de ahí sale a
  * quién hay que pedirle los datos.
  *
- * `baseUrl` vacío significa que esa máquina no responde por ninguna ruta.
+ * `baseUrl` vacío significa que ese host está desconectado del hub.
  */
 export function useRouteFor(serverId: string): {
   baseUrl: string;

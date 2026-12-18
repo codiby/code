@@ -1,6 +1,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Scanning the hub's enrollment QR (screens/EnrollScreen.tsx). -->
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- Phone access: the "agents can use this phone" status notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Phone access reconnects to the hosts as soon as the network is back. -->
@@ -38,6 +40,13 @@
         <intent-filter>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
+        </intent-filter>
+        <!-- The hub's bootstrap QR (codiby://hub?url=…&code=…), read by the system camera. -->
+        <intent-filter>
+            <action android:name="android.intent.action.VIEW" />
+            <category android:name="android.intent.category.DEFAULT" />
+            <category android:name="android.intent.category.BROWSABLE" />
+            <data android:scheme="codiby" android:host="hub" />
         </intent-filter>
       </activity>
       <activity

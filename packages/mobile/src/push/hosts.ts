@@ -10,11 +10,11 @@
 
 import AsyncStorage from '@react-native-async-storage/async-storage';
 
+import { loadHubConfig } from '../config/hub';
 import { parseServers, type ServerEntry } from '../config/servers';
 
 const REGISTRATIONS_KEY = 'codiby.push.registrations';
-/** Written by useServerRoutes: the route that answered last, per server. */
-const LAST_ROUTES_KEY = 'codiby.last-routes';
+/** Written by ServerConfigProvider, without the token (that is in the Keychain). */
 const SERVERS_KEY = 'codiby.servers';
 
 export interface HostRegistration {
@@ -98,9 +98,14 @@ export function removeRegistration(serverId: string): Promise<void> {
   });
 }
 
+/** The hosts the app last saw, with the hub's device token from the Keychain. */
 export async function loadServers(): Promise<ServerEntry[]> {
   try {
-    return parseServers(await AsyncStorage.getItem(SERVERS_KEY)) ?? [];
+    const [servers, hub] = await Promise.all([
+      AsyncStorage.getItem(SERVERS_KEY).then(parseServers),
+      loadHubConfig().catch(() => null),
+    ]);
+    return (servers ?? []).map(server => ({ ...server, token: hub?.token ?? '' }));
   } catch {
     return [];
   }
@@ -128,29 +133,7 @@ export async function serverForHost(host: string): Promise<ServerEntry | null> {
   return servers.find(s => s.id === serverId) ?? null;
 }
 
-/**
- * URLs to try, best first: the forced route if the user pinned one, else the
- * route that answered last, then the other.
- */
+/** Where to reach the host: through the hub, the only route there is. */
 export async function candidateUrls(server: ServerEntry): Promise<string[]> {
-  const local = server.localUrl.trim();
-  const remote = server.remoteUrl.trim();
-  if (server.mode === 'local') {
-    return local ? [local] : [];
-  }
-  if (server.mode === 'remote') {
-    return remote ? [remote] : [];
-  }
-  let last: unknown = null;
-  try {
-    const raw = await AsyncStorage.getItem(LAST_ROUTES_KEY);
-    last =
-      raw === null
-        ? null
-        : (JSON.parse(raw) as Record<string, unknown>)[server.id];
-  } catch {
-    last = null;
-  }
-  const ordered = last === 'remote' ? [remote, local] : [local, remote];
-  return ordered.filter(url => url.length > 0);
+  return server.baseUrl ? [server.baseUrl] : [];
 }

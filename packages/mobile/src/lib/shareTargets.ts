@@ -10,40 +10,12 @@ export function shareTargetsConfig(
 ): string {
   return JSON.stringify({
     version: 1,
+    // Through the hub: one address per host. Offline hosts stay listed;
+    // the native picker reports the error when the hub answers 503.
     servers: servers.flatMap(server => {
-      const candidates =
-        server.mode === 'local'
-          ? [server.localUrl]
-          : server.mode === 'remote'
-          ? [server.remoteUrl]
-          : [server.localUrl, server.remoteUrl];
-      const preferred = routes[server.id]?.baseUrl;
-      if (preferred && candidates.includes(preferred)) {
-        candidates.sort(url => (url === preferred ? -1 : 1));
-      }
-      const urls = [
-        ...new Set(candidates.map(url => url.trim().replace(/\/+$/, ''))),
-      ].filter(value => {
-        try {
-          const url = new URL(value);
-          return (
-            ['http:', 'https:'].includes(url.protocol) &&
-            url.hostname.length > 0
-          );
-        } catch {
-          return false;
-        }
-      });
-      return urls.length
-        ? [
-            {
-              id: server.id,
-              name: server.name,
-              color: server.color,
-              token: server.token.trim(),
-              urls,
-            },
-          ]
+      const url = (routes[server.id]?.baseUrl || server.baseUrl).trim().replace(/\/+$/, '');
+      return /^https?:\/\/[^/]+/.test(url)
+        ? [{ id: server.id, name: server.name, color: server.color, token: server.token.trim(), urls: [url] }]
         : [];
     }),
   });

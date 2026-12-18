@@ -2,7 +2,7 @@
  * @format
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import {
   Alert,
   BackHandler,
@@ -31,10 +31,12 @@ import { GlassTabBar, type TabKey } from './components/GlassTabBar';
 import {
   ServerConfigProvider,
   useRouteFor,
+  useServers,
 } from './config/ServerConfigContext';
 import { loadDrafts, saveDraft, type Drafts } from './lib/drafts';
 import * as PredictiveBack from './lib/predictiveBack';
 import { PushBridge, type PushOpenRequest } from './push';
+import { EnrollScreen } from './screens/EnrollScreen';
 import {
   AgentScreen,
   ChatScreen,
@@ -124,17 +126,31 @@ function App() {
     <GestureHandlerRootView className="flex-1">
       <SafeAreaProvider>
         <ServerConfigProvider>
-          {/* Dentro del de servidores: necesita sus rutas para saber a qué
-              máquinas conectarse. */}
-          <SocketProvider>
-            <ThemedStatusBar />
-            <CacheSync />
-            <AppContent />
-          </SocketProvider>
+          <ThemedStatusBar />
+          <HubGate>
+            {/* Dentro del de servidores: necesita sus rutas para saber a qué
+                máquinas conectarse. */}
+            <SocketProvider>
+              <CacheSync />
+              <AppContent />
+            </SocketProvider>
+          </HubGate>
         </ServerConfigProvider>
       </SafeAreaProvider>
     </GestureHandlerRootView>
   );
+}
+
+/**
+ * Sin hub no hay a quién hablarle: la app entera es la pantalla de
+ * enrolamiento hasta que el teléfono tenga su token.
+ */
+function HubGate({ children }: { children: ReactNode }) {
+  const { hub, isLoaded } = useServers();
+  if (hub === null) {
+    return isLoaded ? <EnrollScreen /> : null;
+  }
+  return <>{children}</>;
 }
 
 function AppContent() {

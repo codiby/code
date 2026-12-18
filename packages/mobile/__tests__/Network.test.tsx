@@ -2,7 +2,6 @@ import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 
 import { SocketProvider } from '../src/api/SocketProvider';
-import { useServerRoutes } from '../src/api/useServerRoutes';
 import type { ServerEntry } from '../src/config/servers';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
@@ -26,17 +25,17 @@ jest.mock('../src/api/network', () => ({
 const mockServer: ServerEntry = {
   id: 'mac',
   name: 'mac',
-  localUrl: 'http://192.168.3.161:3111',
-  remoteUrl: 'https://mac.example.ts.net',
-  token: 't',
   color: 'green',
-  mode: 'auto',
+  status: 'online',
+  baseUrl: 'https://hub.example.com/hosts/mac/api',
+  token: 't',
+  providers: [],
 };
 
 jest.mock('../src/config/ServerConfigContext', () => ({
   useServers: () => ({
     routes: {
-      mac: { server: mockServer, baseUrl: mockServer.localUrl, token: 't', path: 'local', latencyMs: 5, isProbing: false },
+      mac: { server: mockServer, baseUrl: mockServer.baseUrl, token: 't', path: 'hub', latencyMs: 5, isProbing: false },
     },
   }),
 }));
@@ -60,7 +59,6 @@ class FakeSocket {
 }
 
 const realWebSocket = globalThis.WebSocket;
-const realFetch = globalThis.fetch;
 beforeEach(() => {
   FakeSocket.all = [];
   mockTransport = 'wifi';
@@ -69,7 +67,6 @@ beforeEach(() => {
 });
 afterAll(() => {
   globalThis.WebSocket = realWebSocket;
-  globalThis.fetch = realFetch;
 });
 
 describe('isPrivateUrl', () => {
@@ -87,40 +84,6 @@ describe('isPrivateUrl', () => {
 });
 
 describe('cambio de red', () => {
-  function Probe() {
-    useServerRoutes([mockServer], true);
-    return null;
-  }
-
-  test('con datos móviles se prueba solo la ruta remota', async () => {
-    mockTransport = 'cellular';
-    const fetchMock = jest.fn(async () => ({ ok: true }));
-    (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
-    let tree!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      tree = ReactTestRenderer.create(<Probe />);
-    });
-    const urls = (fetchMock.mock.calls as unknown as [string][]).map(([url]) => url);
-    expect(urls).toEqual(['https://mac.example.ts.net/health']);
-    await act(async () => tree.unmount());
-  });
-
-  test('al cambiar de red se vuelve a sondear sin esperar los 30 s', async () => {
-    const fetchMock = jest.fn(async () => ({ ok: true }));
-    (globalThis as unknown as { fetch: unknown }).fetch = fetchMock;
-    let tree!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      tree = ReactTestRenderer.create(<Probe />);
-    });
-    const before = fetchMock.mock.calls.length;
-    mockTransport = 'cellular';
-    await act(async () => {
-      mockNetworkListener?.('cellular');
-    });
-    expect(fetchMock.mock.calls.length).toBeGreaterThan(before);
-    await act(async () => tree.unmount());
-  });
-
   test('los sockets se cierran y se abren de nuevo al cambiar de red', async () => {
     let tree!: ReactTestRenderer.ReactTestRenderer;
     await act(async () => {

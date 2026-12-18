@@ -1,5 +1,6 @@
+import Clipboard from '@react-native-clipboard/clipboard';
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Keyboard, Pressable, Text, View } from 'react-native';
+import { Alert, Pressable, Text, View } from 'react-native';
 
 import { HostCard } from '../components/HostCard';
 import { PhoneAccessSection } from '../components/PhoneAccessSection';
@@ -9,9 +10,13 @@ import {
   type ThemePreference,
 } from '../themePreference';
 import { useServers } from '../config/ServerConfigContext';
-import { emptyServer, normalizeUrl, type ServerEntry } from '../config/servers';
-import { HostEditorSheet } from './HostEditorSheet';
+import { setupCommand } from '../config/hub';
+import type { ServerEntry } from '../config/servers';
 import { ScreenLayout } from './ScreenLayout';
+import { RenameHostSheet } from './RenameHostSheet';
+
+/** Fuera del JSX: un literal ahí dentro dispara `no-inline-styles`. */
+const MONO = { fontFamily: 'monospace' } as const;
 
 const THEMES: [ThemePreference, string][] = [
   ['system', 'System'],
@@ -20,12 +25,20 @@ const THEMES: [ThemePreference, string][] = [
 ];
 
 export function SettingsScreen() {
-  const { servers, routes, upsertServer, removeServer, refreshRoutes } =
-    useServers();
-  const [editing, setEditing] = useState<ServerEntry | null>(null);
+  const {
+    servers,
+    routes,
+    hub,
+    hubError,
+    refreshRoutes,
+    createHostCode,
+    renameHost,
+    removeHost,
+    signOut,
+  } = useServers();
+  const [renaming, setRenaming] = useState<ServerEntry | null>(null);
+  const [hostCode, setHostCode] = useState<{ code: string; expiresAt: number } | null>(null);
   const [isBusy, setIsBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const busy = useRef(false);
   const [theme, setTheme] = useState<ThemePreference>('system');
   useEffect(() => {
     loadThemePreference().then(setTheme);
@@ -34,122 +47,134 @@ export function SettingsScreen() {
     setTheme(value);
     saveThemePreference(value);
   };
+  // The code did its job once its host shows up.
+  const hostCount = servers.length;
+  const seenCount = useRef(hostCount);
+  useEffect(() => {
+    if (hostCount > seenCount.current) {
+      setHostCode(null);
+    }
+    seenCount.current = hostCount;
+  }, [hostCount]);
   const connected = servers.filter(server =>
     Boolean(routes[server.id]?.baseUrl),
   ).length;
-  const isNew =
-    editing !== null && !servers.some(server => server.id === editing.id);
 
-  const openEditor = (server: ServerEntry) => {
-    setError(null);
-    setEditing({ ...server });
-  };
-  const closeEditor = () => {
-    if (!busy.current) {
-      setEditing(null);
-      setError(null);
-    }
-  };
-
-  const save = async () => {
-    if (
-      editing === null ||
-      busy.current ||
-      (!editing.localUrl.trim() && !editing.remoteUrl.trim())
-    ) {
+  const addHost = async () => {
+    if (isBusy) {
       return;
     }
-    busy.current = true;
     setIsBusy(true);
-    setError(null);
-    Keyboard.dismiss();
     try {
-      await upsertServer({
-        ...editing,
-        name: editing.name.trim(),
-        localUrl: normalizeUrl(editing.localUrl),
-        remoteUrl: normalizeUrl(editing.remoteUrl),
-        token: editing.token.trim(),
-      });
-      setEditing(null);
-      refreshRoutes();
-    } catch {
-      setError('Could not save the settings. Try again.');
+      setHostCode(await createHostCode());
+    } catch (error) {
+      Alert.alert('Could not create a code', error instanceof Error ? error.message : 'Try again.');
     } finally {
-      busy.current = false;
       setIsBusy(false);
     }
   };
 
-  const remove = () => {
-    if (editing === null || busy.current || servers.length <= 1 || isNew) {
-      return;
-    }
-    const server = editing;
+  const hostActions = (server: ServerEntry) => {
+    Alert.alert(server.name || 'Host', undefined, [
+      { text: 'Rename', onPress: () => setRenaming(server) },
+      {
+        text: 'Remove',
+        style: 'destructive',
+        onPress: () =>
+          Alert.alert(
+            'Remove host',
+            `${server.name || 'This host'} will be unlinked from the hub. Its conversations stay on the machine; run codiby --setup there to link it again.`,
+            [
+              { text: 'Cancel', style: 'cancel' },
+              {
+                text: 'Remove',
+                style: 'destructive',
+                onPress: () => {
+                  removeHost(server.id).catch(() =>
+                    Alert.alert('Could not remove the host', 'Try again.'),
+                  );
+                },
+              },
+            ],
+          ),
+      },
+      { text: 'Cancel', style: 'cancel' },
+    ]);
+  };
+
+  const confirmSignOut = () => {
     Alert.alert(
-      'Remove host',
-      `${
-        server.name || 'This host'
-      } will be removed from the app. Its conversations stay on the machine.`,
+      'Leave this hub',
+      'This phone forgets the hub and its hosts. To come back you need a new code from the hub or another enrolled device.',
       [
         { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Remove',
-          style: 'destructive',
-          onPress: async () => {
-            if (busy.current) {
-              return;
-            }
-            busy.current = true;
-            setIsBusy(true);
-            setError(null);
-            Keyboard.dismiss();
-            try {
-              await removeServer(server.id);
-              setEditing(null);
-            } catch {
-              setError('Could not remove the host. Try again.');
-            } finally {
-              busy.current = false;
-              setIsBusy(false);
-            }
-          },
-        },
+        { text: 'Leave', style: 'destructive', onPress: () => signOut() },
       ],
     );
   };
+
+  const command = hub && hostCode ? setupCommand(hub.url, hostCode.code) : '';
 
   return (
     <>
       <ScreenLayout title="Settings">
         <Text className="mb-4 text-xs leading-5 text-slate-500">
-          All your machines in one place. Tap a host to configure its
-          connection.
+          Every machine reaches this phone through your hub
+          {hub ? ` (${hub.url.replace(/^https?:\/\//, '')})` : ''}. Hosts link
+          themselves with codiby --setup.
         </Text>
         <View className="mb-2 flex-row items-center justify-between">
           <Text className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">
             Hosts
           </Text>
           <Text className="text-[11px] text-slate-400">
-            {connected} of {servers.length} connected
+            {connected} of {servers.length} online
           </Text>
         </View>
+        {hubError ? (
+          <Text className="mb-2 text-xs text-rose-600">
+            The hub is not answering: {hubError}
+          </Text>
+        ) : null}
         {servers.map(server => (
           <HostCard
             key={server.id}
             server={server}
             route={routes[server.id]}
-            onPress={() => openEditor(server)}
+            onPress={() => hostActions(server)}
           />
         ))}
+        {hostCode ? (
+          <View className="mb-3 rounded-[20px] bg-slate-100 p-4">
+            <Text className="text-[11px] font-semibold uppercase tracking-widest text-slate-500">
+              Host code · valid 10 minutes, once
+            </Text>
+            <Text selectable className="mt-1 text-2xl font-bold tracking-[3px] text-slate-900">
+              {hostCode.code}
+            </Text>
+            <Text className="mt-2 text-xs leading-5 text-slate-500">
+              On the new machine, run:
+            </Text>
+            <Text selectable style={MONO} className="mt-1 text-[11.5px] text-slate-800">
+              {command}
+            </Text>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => Clipboard.setString(command)}
+              className="mt-3 h-9 items-center justify-center rounded-[18px] bg-white active:opacity-70"
+            >
+              <Text className="text-xs font-semibold text-slate-600">Copy command</Text>
+            </Pressable>
+          </View>
+        ) : null}
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Add host"
-          onPress={() => openEditor(emptyServer(servers.length))}
+          onPress={addHost}
           className="mb-3 h-11 items-center justify-center rounded-[22px] border border-dashed border-slate-300 px-3 active:bg-slate-100"
         >
           <Text className="text-xs font-semibold text-slate-600">
-            ＋ Add host
+            {isBusy ? 'Creating code…' : '＋ Add host'}
           </Text>
         </Pressable>
         <Pressable
@@ -158,7 +183,7 @@ export function SettingsScreen() {
           className="h-11 items-center justify-center rounded-[22px] bg-slate-100 px-3 active:opacity-70"
         >
           <Text className="text-xs font-semibold text-slate-600">
-            Test connections
+            Refresh hosts
           </Text>
         </Pressable>
         <Text className="mb-2 mt-7 text-[11px] font-semibold uppercase tracking-widest text-slate-500">
@@ -187,17 +212,23 @@ export function SettingsScreen() {
           ))}
         </View>
         <PhoneAccessSection />
+        <Pressable
+          accessibilityRole="button"
+          onPress={confirmSignOut}
+          className="mt-7 h-11 items-center justify-center rounded-[22px] px-3 active:bg-rose-50"
+        >
+          <Text className="text-xs font-semibold text-rose-600">Leave this hub</Text>
+        </Pressable>
       </ScreenLayout>
-      <HostEditorSheet
-        server={editing}
-        isNew={isNew}
-        isBusy={isBusy}
-        error={error}
-        canRemove={!isNew && servers.length > 1}
-        onChange={setEditing}
-        onSave={save}
-        onClose={closeEditor}
-        onRemove={remove}
+      <RenameHostSheet
+        server={renaming}
+        onClose={() => setRenaming(null)}
+        onSave={async name => {
+          if (renaming) {
+            await renameHost(renaming.id, name);
+          }
+          setRenaming(null);
+        }}
       />
     </>
   );

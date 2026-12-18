@@ -1,36 +1,37 @@
 import React from 'react';
+import { Alert } from 'react-native';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import { SettingsScreen } from '../src/screens/SettingsScreen';
 import { HostCard } from '../src/components/HostCard';
-import { HostEditorSheet } from '../src/screens/HostEditorSheet';
+import { RenameHostSheet } from '../src/screens/RenameHostSheet';
 import type { ServerEntry } from '../src/config/servers';
 import { saveThemePreference } from '../src/themePreference';
 
 const mockServer: ServerEntry = {
   id: 'studio',
   name: 'Mac Studio',
-  localUrl: 'http://192.168.1.2:3111',
-  remoteUrl: '',
-  token: 'existing-token',
   color: 'green',
-  mode: 'auto',
+  status: 'online',
+  baseUrl: 'https://hub.example.com/hosts/studio/api',
+  token: 'device-token',
+  providers: [],
 };
-const mockUpsert = jest.fn();
+const mockRename = jest.fn();
 const mockRemove = jest.fn();
-const mockRefresh = jest.fn();
+const mockCode = jest.fn();
+const mockSignOut = jest.fn();
 jest.mock('../src/config/ServerConfigContext', () => ({
   useServers: () => ({
     servers: [mockServer],
-    upsertServer: mockUpsert,
-    removeServer: mockRemove,
-    refreshRoutes: mockRefresh,
+    hub: { url: 'https://hub.example.com', token: 'device-token', deviceId: 'd1', secretKey: 'k' },
+    hubError: null,
+    refreshRoutes: jest.fn(),
+    createHostCode: mockCode,
+    renameHost: mockRename,
+    removeHost: mockRemove,
+    signOut: mockSignOut,
     routes: {
-      studio: {
-        baseUrl: mockServer.localUrl,
-        path: 'local',
-        latencyMs: 12,
-        isProbing: false,
-      },
+      studio: { server: mockServer, baseUrl: mockServer.baseUrl, token: 'device-token', path: 'hub', latencyMs: null, isProbing: false },
     },
   }),
 }));
@@ -42,100 +43,58 @@ jest.mock('../src/themePreference', () => ({
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
+jest.mock('@react-native-clipboard/clipboard', () => ({ setString: jest.fn() }));
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockUpsert.mockResolvedValue(undefined);
+  mockRename.mockResolvedValue(undefined);
+  mockRemove.mockResolvedValue(undefined);
 });
 
-test('la tarjeta abre una edición aislada; cancelar conserva la configuración', async () => {
+function texts(tree: ReactTestRenderer.ReactTestRenderer): string {
+  return tree.root
+    .findAll(n => typeof n.props.children === 'string')
+    .map(n => n.props.children as string)
+    .join('\n');
+}
+
+test('añadir un host muestra el código y el comando para codiby --setup', async () => {
+  mockCode.mockResolvedValue({ code: 'ABCD-EFGH', expiresAt: Date.now() + 600_000 });
   let tree!: ReactTestRenderer.ReactTestRenderer;
   await act(async () => {
     tree = ReactTestRenderer.create(<SettingsScreen />);
   });
-  expect(tree.root.findByType(HostEditorSheet).props.server).toBeNull();
+  const add = tree.root.find(n => n.props.accessibilityLabel === 'Add host' && !!n.props.onPress);
+  await act(async () => {
+    await add.props.onPress();
+  });
+  expect(mockCode).toHaveBeenCalledTimes(1);
+  expect(texts(tree)).toContain('ABCD-EFGH');
+  expect(texts(tree)).toContain('codiby --setup --role host --hub https://hub.example.com --code ABCD-EFGH');
+  await act(async () => tree.unmount());
+});
+
+test('renombrar un host pasa por el hub', async () => {
+  const alert = jest.spyOn(Alert, 'alert').mockImplementation((_title, _msg, buttons) => {
+    buttons?.find(b => b.text === 'Rename')?.onPress?.();
+  });
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<SettingsScreen />);
+  });
+  expect(tree.root.findByType(RenameHostSheet).props.server).toBeNull();
   await act(async () => {
     tree.root.findByType(HostCard).props.onPress();
   });
-  const sheet = () => tree.root.findByType(HostEditorSheet);
+  const sheet = () => tree.root.findByType(RenameHostSheet);
   expect(sheet().props.server).toEqual(mockServer);
-  expect(sheet().props.canRemove).toBe(false);
   await act(async () => {
-    sheet().props.onChange({ ...mockServer, name: 'Otro nombre' });
+    await sheet().props.onSave('Studio');
   });
-  await act(async () => {
-    sheet().props.onClose();
-  });
+  expect(mockRename).toHaveBeenCalledWith('studio', 'Studio');
   expect(sheet().props.server).toBeNull();
-  expect(tree.root.findByType(HostCard).props.server.name).toBe('Mac Studio');
-  expect(mockUpsert).not.toHaveBeenCalled();
-  await act(async () => {
-    tree.unmount();
-  });
-});
-
-test('guardar normaliza las direcciones y cierra la hoja después de persistir', async () => {
-  let tree!: ReactTestRenderer.ReactTestRenderer;
-  await act(async () => {
-    tree = ReactTestRenderer.create(<SettingsScreen />);
-  });
-  await act(async () => {
-    tree.root.findByType(HostCard).props.onPress();
-  });
-  const sheet = () => tree.root.findByType(HostEditorSheet);
-  await act(async () => {
-    sheet().props.onChange({
-      ...mockServer,
-      name: ' Studio ',
-      localUrl: '192.168.1.3',
-      token: ' token ',
-    });
-  });
-  await act(async () => {
-    await sheet().props.onSave();
-  });
-  expect(mockUpsert).toHaveBeenCalledWith(
-    expect.objectContaining({
-      id: 'studio',
-      name: 'Studio',
-      localUrl: 'http://192.168.1.3:3111',
-      token: 'token',
-    }),
-  );
-  expect(mockRefresh).toHaveBeenCalledTimes(1);
-  expect(sheet().props.server).toBeNull();
-  await act(async () => {
-    tree.unmount();
-  });
-});
-
-test('un fallo de guardado conserva los campos y permite reintentar', async () => {
-  mockUpsert.mockRejectedValueOnce(new Error('storage unavailable'));
-  let tree!: ReactTestRenderer.ReactTestRenderer;
-  await act(async () => {
-    tree = ReactTestRenderer.create(<SettingsScreen />);
-  });
-  await act(async () => {
-    tree.root.findByType(HostCard).props.onPress();
-  });
-  const sheet = () => tree.root.findByType(HostEditorSheet);
-  await act(async () => {
-    sheet().props.onChange({ ...mockServer, name: 'Mi host' });
-  });
-  await act(async () => {
-    await sheet().props.onSave();
-  });
-  expect(sheet().props.server.name).toBe('Mi host');
-  expect(sheet().props.error).toContain('Could not save');
-  expect(sheet().props.isBusy).toBe(false);
-  await act(async () => {
-    await sheet().props.onSave();
-  });
-  expect(mockUpsert).toHaveBeenCalledTimes(2);
-  expect(sheet().props.server).toBeNull();
-  await act(async () => {
-    tree.unmount();
-  });
+  alert.mockRestore();
+  await act(async () => tree.unmount());
 });
 
 test('el selector de apariencia guarda el tema elegido', async () => {

@@ -12,12 +12,12 @@ const server: ServerEntry = {
   name: 'Mi host',
   token: ' token ',
   color: 'green',
-  mode: 'auto',
-  localUrl: 'http://192.168.1.5:3111/',
-  remoteUrl: 'https://host.example/',
+  status: 'online',
+  baseUrl: 'https://hub.example.com/hosts/host/api/',
+  providers: [],
 };
 
-test('el receptor usa las rutas configuradas y respeta el modo forzado', () => {
+test('el receptor llega a cada host por el hub', () => {
   const read = (entry: ServerEntry) =>
     JSON.parse(shareTargetsConfig([entry])).servers;
   expect(read(server)[0]).toEqual({
@@ -25,22 +25,9 @@ test('el receptor usa las rutas configuradas y respeta el modo forzado', () => {
     name: 'Mi host',
     color: 'green',
     token: 'token',
-    urls: ['http://192.168.1.5:3111', 'https://host.example'],
+    urls: ['https://hub.example.com/hosts/host/api'],
   });
-  expect(read({ ...server, mode: 'remote' })[0].urls).toEqual([
-    'https://host.example',
-  ]);
-  expect(read({ ...server, mode: 'local' })[0].urls).toEqual([
-    'http://192.168.1.5:3111',
-  ]);
-  expect(read({ ...server, mode: 'remote', remoteUrl: '' })).toEqual([]);
-  expect(
-    read({
-      ...server,
-      localUrl: 'file:///private',
-      remoteUrl: 'ftp://host.example',
-    }),
-  ).toEqual([]);
+  expect(read({ ...server, baseUrl: 'file:///private' })).toEqual([]);
 });
 
 test('eliminar hosts también elimina el acceso de los receptores nativos', async () => {

@@ -12,7 +12,7 @@ export interface ServerSheetProps {
 }
 
 /**
- * Hoja de servidores: dice por dónde entra cada uno y deja reintentar.
+ * Hoja de hosts: dice cuáles están conectados al hub y deja refrescar.
  *
  * No filtra la lista a propósito. Si al tocar un servidor se ocultaran los
  * demás, volveríamos a los chips — que es justo lo que se quitó para poder
@@ -42,20 +42,18 @@ export function ServerSheet({ visible, onClose, onRetry }: ServerSheetProps) {
       >
         <View className="mx-auto mb-3 h-1 w-9 rounded-full bg-slate-300" />
         <Text className="px-5 text-[15px] font-bold text-slate-900">
-          Servers
+          Hosts
         </Text>
         <Text className="px-5 pb-3 pt-1 text-[11.5px] leading-4 text-slate-500">
-          All of them are queried at once. This only shows how each one is
-          reached; the list is not filtered.
+          Every host is reached through your hub. An offline host comes back on
+          its own when its bridge reconnects; the list is not filtered.
         </Text>
 
         {servers.map(server => {
           const route = routes[server.id];
           const isUp = route !== undefined && route.baseUrl.length > 0;
-          const state = routeState(isUp, route?.path ?? null, route?.isProbing ?? false);
-          // En la hoja se dice «respaldo» en vez de «internet»: aquí se está
-          // hablando de la configuración, no de por dónde sale el tráfico.
-          const label = state.dot === 'remote' ? 'fallback' : state.label;
+          const state = routeState(isUp, route?.path ?? null, route?.isProbing ?? false, server.status);
+          const label = state.label;
           return (
             <View
               key={server.id}
@@ -70,11 +68,11 @@ export function ServerSheet({ visible, onClose, onRetry }: ServerSheetProps) {
                   {server.name.length > 0 ? server.name : 'Untitled'}
                 </Text>
                 <Text numberOfLines={1} className="mt-0.5 text-[10.5px] text-slate-400">
-                  {isUp
-                    ? `${shortUrl(route!.baseUrl)}${
-                        route!.latencyMs !== null ? ` · ${route!.latencyMs} ms` : ''
-                      }`
-                    : 'no route responds'}
+                  {server.status === 'needs_update'
+                    ? 'needs an update before the hub can reach it'
+                    : isUp
+                      ? `through ${shortUrl(route!.baseUrl.replace(/\/hosts\/.*$/, ''))}`
+                      : 'not connected to the hub'}
                 </Text>
               </View>
               <Text
@@ -98,7 +96,7 @@ export function ServerSheet({ visible, onClose, onRetry }: ServerSheetProps) {
           className="mt-1 border-t border-slate-100 px-5 py-3 active:bg-slate-50"
         >
           <Text className="text-[13px] font-semibold text-slate-600">
-            Retry all routes
+            Refresh hosts
           </Text>
         </Pressable>
       </View>
