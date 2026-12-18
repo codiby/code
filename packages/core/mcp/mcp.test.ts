@@ -203,3 +203,27 @@ describe('owningUiSessionId', () => {
     expect(owningUiSessionId(req)).toBe('query-session');
   });
 });
+
+test('the hub agent lists only its conductor tools and steers as one', async () => {
+  const { HUB_AGENT_MCP_TOOLS, HUB_AGENT_SYSTEM_PROMPT } = await import('../provider/hub-agent');
+  const { codibySystemPrompt } = await import('../provider/system-prompt');
+  const previous = process.env.CODIBY_HUB_AGENT;
+  process.env.CODIBY_HUB_AGENT = '1';
+  const server = Bun.serve({ hostname: '127.0.0.1', port: 0, fetch: handleMcpRequest });
+  const client = new Client({ name: 'hub-agent-test', version: '1' });
+  try {
+    await client.connect(new StreamableHTTPClientTransport(new URL('/mcp', server.url)));
+    const { tools } = await client.listTools();
+    for (const tool of tools) expect(HUB_AGENT_MCP_TOOLS.has(tool.name)).toBe(true);
+    const names = tools.map(t => t.name);
+    for (const gone of ['rename_session', 'host_exec', 'checklist_plan', 'browser_open', 'spawn_terminal']) {
+      expect(names).not.toContain(gone);
+    }
+    expect(codibySystemPrompt(null)).toBe(HUB_AGENT_SYSTEM_PROMPT);
+  } finally {
+    await client.close();
+    server.stop(true);
+    if (previous === undefined) delete process.env.CODIBY_HUB_AGENT;
+    else process.env.CODIBY_HUB_AGENT = previous;
+  }
+});

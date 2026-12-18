@@ -35,6 +35,7 @@ import { AsyncQueue } from '../async-queue';
 import { ProviderSessionBase } from '../session';
 import { CLAUDE_BIN } from '../../config/config';
 import { log } from '../../lib/logger';
+import { HUB_AGENT_BUILTIN_TOOLS, isHubAgent } from '../hub-agent';
 import { codibySystemPrompt } from '../system-prompt';
 
 const PROVIDER_NAME = 'claude';
@@ -190,6 +191,9 @@ export class ClaudeSession extends ProviderSessionBase {
       permissionMode: toSdkPermissionMode(opts.permissionMode),
       // Use Codiby's HTTP MCP plan tools so every provider follows one flow.
       disallowedTools: ['EnterPlanMode', 'ExitPlanMode'],
+      // The hub's agent has no shell or files: machine work goes to sessions
+      // on the hosts (provider/hub-agent.ts).
+      ...(isHubAgent() ? { tools: HUB_AGENT_BUILTIN_TOOLS } : {}),
       mcpServers: toSdkMcpServers(opts.mcpServers),
       pathToClaudeCodeExecutable: CLAUDE_BIN,
       // Force Claude to expose its reasoning summaries on every supported

@@ -16,6 +16,7 @@ import { log } from '../lib/logger';
 import { sessions, sessionToJSON, saveSessions } from '../session/sessions';
 import { hasKnownPhone } from '../integrations/phone';
 import { executePhoneTool, isPhoneTool, PHONE_TOOLS } from './phone-tools';
+import { HUB_AGENT_MCP_TOOLS, isHubAgent } from '../provider/hub-agent';
 import { executeAgentTool, isAgentTool, listAgentToolsFor } from '../agent/tools';
 import { sessionNotesTool } from '../handlers/session-notes';
 import {
@@ -326,6 +327,11 @@ const AUTOMATION_FIELDS = {
   enabled: { type: 'boolean', description: 'Whether it is active. Defaults to true. A paused automation is neither scheduled nor reachable by webhook.' },
 } as const;
 
+/** On the hub's agent bridge only its conductor tools are listed (provider/hub-agent.ts). */
+function hubAgentTools<T extends { name: string }>(tools: T[]): T[] {
+  return isHubAgent() ? tools.filter(t => HUB_AGENT_MCP_TOOLS.has(t.name)) : tools;
+}
+
 function createMcpServer(uiSessionId: string) {
   const mcpServer = new Server(
     { name: 'codiby-code', version: '1.0.0' },
@@ -334,7 +340,7 @@ function createMcpServer(uiSessionId: string) {
 
 // Register tools
 mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
-  tools: [
+  tools: hubAgentTools([
     // Only once a phone has dialled in: nobody without the Android app should
     // pay for six more tools in every session's context.
     ...(hasKnownPhone() ? PHONE_TOOLS : []),
@@ -942,7 +948,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['id'],
       },
     },
-  ],
+  ]),
 }));
 
 mcpServer.setRequestHandler(CallToolRequestSchema, async (request, extra) => {

@@ -21,6 +21,7 @@
 import { mkdirSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import { CODIBY_DIR } from '../config/config';
+import { HUB_AGENT_SYSTEM_PROMPT, isHubAgent } from './hub-agent';
 
 /**
  * Steering *added to* whatever system prompt the provider already has — never
@@ -133,7 +134,9 @@ export const CODIBY_CODE_SYSTEM_PROMPT_APPEND = [
  * session and so can't be baked into the constant).
  */
 export function codibySystemPrompt(extra?: string | null): string {
-  return [CODIBY_CODE_SYSTEM_PROMPT_APPEND, extra].filter(Boolean).join('\n\n');
+  // The hub's agent conducts instead of working on a machine (hub-agent.ts).
+  const base = isHubAgent() ? HUB_AGENT_SYSTEM_PROMPT : CODIBY_CODE_SYSTEM_PROMPT_APPEND;
+  return [base, extra].filter(Boolean).join('\n\n');
 }
 
 const OPENCODE_INSTRUCTIONS_DIR = join(CODIBY_DIR, 'opencode-instructions');
