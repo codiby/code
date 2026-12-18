@@ -1,3 +1,4 @@
+import { speakable } from '../src/voice/speakable';
 import { describeApproval, describeToolUse } from '../src/assist/toolLabels';
 
 test('a tool call reads as what the agent is doing', () => {
@@ -15,4 +16,10 @@ test('an approval asks in plain words, with the message as detail', () => {
     title: 'Send a message to a session on w9?',
     detail: 'sigue',
   });
+});
+
+test('a reply is read aloud without its markdown', () => {
+  expect(speakable('## Listo\n\n- Puse **una alarma** a las `7:00`\n- Ver [la sesión](codiby-session:abc)\n\n```js\nx()\n```')).toBe(
+    'Listo. Puse una alarma a las 7:00. Ver la sesión.',
+  );
 });

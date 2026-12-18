@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Pressable, Text, TextInput, View } from 'react-native';
+import { Pressable, Switch, Text, TextInput, View } from 'react-native';
 
 import {
   loadVoiceSettings,
@@ -63,6 +63,19 @@ export function VoiceSection() {
         placeholderTextColor="#94a3b8"
       />
       <Text className="mt-2 text-xs leading-5 text-slate-500">For example es-MX or en-US.</Text>
+      <View className="mt-3 flex-row items-center gap-3">
+        <View className="flex-1">
+          <Text className="text-sm font-semibold text-slate-800">Read replies aloud</Text>
+          <Text className="mt-0.5 text-xs leading-5 text-slate-500">
+            When you speak to the assistant panel, it answers out loud too.
+          </Text>
+        </View>
+        <Switch
+          accessibilityLabel="Read replies aloud"
+          value={settings.speak}
+          onValueChange={value => update({ ...settings, speak: value })}
+        />
+      </View>
     </>
   );
 }

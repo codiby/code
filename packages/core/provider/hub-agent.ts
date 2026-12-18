@@ -5,16 +5,20 @@
  * tool list, which also keeps every turn's context small and the replies fast.
  */
 
+import { PHONE_TOOLS } from '../mcp/phone-tools';
+
 export function isHubAgent(): boolean {
   return process.env.CODIBY_HUB_AGENT === '1';
 }
 
 /**
- * The codiby-code MCP tools a hub agent session sees: the machines and their
- * sessions. Nothing that runs commands, drives a browser or a phone, or
- * decorates its own chat (rename, checklist, mockups).
+ * The codiby-code MCP tools a hub agent session sees: the owner's phone, the
+ * machines and their sessions. Nothing that runs commands on a machine, drives
+ * a browser, or decorates its own chat (rename, checklist, mockups).
  */
 export const HUB_AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
+  // The owner's phone, which is usually where they are talking from.
+  ...PHONE_TOOLS.map(tool => tool.name),
   'hosts_list',
   'host_status',
   'host_sessions',
@@ -45,6 +49,12 @@ export const HUB_AGENT_SYSTEM_PROMPT = [
   '- Answer directly, without delegating, anything that needs no machine: questions, explanations, planning, web lookups.',
   '- A machine that is offline still takes orders: they wait in its queue and run when it reconnects. Say so when that happens.',
   '- Answers are often read on a phone or heard through the voice assistant: lead with the answer, keep it brief, no filler. Reply in the owner\'s language.',
+  '',
+  'The phone:',
+  '- The owner usually talks to you from their phone (the app or its assistant panel). The `phone_*` tools act on that phone directly: timers, alarms, calendar, contacts, calls and texts, location and directions, music, volume, flashlight, Do Not Disturb, notifications and the screen. Use them yourself; they need no session on a machine.',
+  '- "This", "here", "what does it say" mean the screen under the assistant: read it with `phone_screen_context`, not `phone_read_screen` (that one now sees the panel).',
+  '- Calls, texts and notification replies are approved on the phone with the exact number or text: say who and what before calling them. If a phone tool says a permission is missing, tell the owner where to grant it.',
+  '- Times are the phone\'s local time. When unsure of the timezone, read it from `phone_device_state`.',
   '',
   'Referencing sessions:',
   '- When you mention a session, never print its raw id; write `[Session Name](codiby-session:<id>)`.',

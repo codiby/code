@@ -219,6 +219,7 @@ class PhoneAgentService : AccessibilityService() {
                 listener.reply(sbn, text)
                 "Replied in $app" to JSONObject().put("done", "Sent the reply in $app.")
             }
+            in PhoneTools.COMMANDS -> PhoneTools(this) { action, reason -> approve(who, action, reason) }.run(command, args)
             else -> throw IllegalArgumentException("Unknown command: $command")
         }
     }

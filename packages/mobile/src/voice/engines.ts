@@ -20,30 +20,38 @@ import {
 } from 'react-native';
 
 import { requestJson } from '../api/client';
+import { speakable } from './speakable';
+
+export { speakable };
 import type { HubConfig } from '../config/hub';
 
 export type VoiceEngine = 'android' | 'deepgram';
 export const VOICE_ENGINE_KEY = 'codiby.voice-engine';
 export const VOICE_LANGUAGE_KEY = 'codiby.voice-language';
+export const VOICE_SPEAK_KEY = 'codiby.voice-speak';
 const SAMPLE_RATE = 16_000;
 
 export interface VoiceSettings {
   readonly engine: VoiceEngine;
   /** BCP-47, e.g. `es-MX`. Empty: the phone's language (Android) or Deepgram's `multi`. */
   readonly language: string;
+  /** Read the agent's reply aloud when the question was spoken. */
+  readonly speak: boolean;
 }
 
 export async function loadVoiceSettings(): Promise<VoiceSettings> {
-  const [engine, language] = await Promise.all([
+  const [engine, language, speak] = await Promise.all([
     AsyncStorage.getItem(VOICE_ENGINE_KEY).catch(() => null),
     AsyncStorage.getItem(VOICE_LANGUAGE_KEY).catch(() => null),
+    AsyncStorage.getItem(VOICE_SPEAK_KEY).catch(() => null),
   ]);
-  return { engine: engine === 'deepgram' ? 'deepgram' : 'android', language: language ?? '' };
+  return { engine: engine === 'deepgram' ? 'deepgram' : 'android', language: language ?? '', speak: speak !== '0' };
 }
 
 export async function saveVoiceSettings(settings: VoiceSettings): Promise<void> {
   await AsyncStorage.setItem(VOICE_ENGINE_KEY, settings.engine);
   await AsyncStorage.setItem(VOICE_LANGUAGE_KEY, settings.language);
+  await AsyncStorage.setItem(VOICE_SPEAK_KEY, settings.speak ? '1' : '0');
 }
 
 export interface ListenCallbacks {
@@ -300,4 +308,25 @@ async function listenDeepgram(settings: VoiceSettings, hub: HubConfig | null, cb
       ws.close();
     },
   };
+}
+
+// ---------------------------------------------------------------------------
+// Reading replies aloud
+// ---------------------------------------------------------------------------
+
+const tts = NativeModules.CodibyTts as
+  | { speak(text: string, language: string | null): Promise<boolean>; stop(): void }
+  | undefined;
+
+/** Resolves when it was read to the end (true) or stopped (false). */
+export function speak(text: string, language: string): Promise<boolean> {
+  const said = speakable(text);
+  if (!tts || !said) {
+    return Promise.resolve(false);
+  }
+  return tts.speak(said, language || null).catch(() => false);
+}
+
+export function stopSpeaking(): void {
+  tts?.stop();
 }

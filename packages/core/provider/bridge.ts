@@ -24,6 +24,12 @@ import { handleAgentProviderError, handleAgentTurnComplete } from '../agent/disp
 import { applyTaskEvent, pruneTasks, seedFromSnapshot, settleRunningTasks } from '../session/tasks';
 import type { PermissionDecision, PermissionRequestDetail, ProviderEvents, TurnCompleteInfo } from './types';
 import { HUB_AGENT_AUTO_APPROVE, isHubAgent } from './hub-agent';
+import { PHONE_AUTO_APPROVE_TOOLS } from '../mcp/phone-tools';
+
+/** `mcp__codiby-code__phone_timer_set` → whether it skips the approval card. */
+function isAutoApprovedPhoneTool(name: string): boolean {
+  return name.startsWith('mcp__codiby-code__phone_') && PHONE_AUTO_APPROVE_TOOLS.has(name.slice('mcp__codiby-code__'.length));
+}
 
 export type BridgeDeps = {
   broadcastToSession: (sessionId: string, msg: object) => void;
@@ -280,6 +286,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
         ? policyPreview.action === 'allow'
         : ALWAYS_AUTO_APPROVE_TOOLS.has(tool.name) ||
           HOST_READ_TOOLS.has(tool.name) ||
+          isAutoApprovedPhoneTool(tool.name) ||
           (isHubAgent() && HUB_AGENT_AUTO_APPROVE.has(tool.name)) ||
           isGrantedRead(session, tool.name, toolInput) ||
           (!USER_INTERACTION_TOOLS.has(tool.name) && (
@@ -420,6 +427,7 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       const shouldAutoAccept =
         ALWAYS_AUTO_APPROVE_TOOLS.has(req.toolName) ||
         HOST_READ_TOOLS.has(req.toolName) ||
+        isAutoApprovedPhoneTool(req.toolName) ||
         (isHubAgent() && HUB_AGENT_AUTO_APPROVE.has(req.toolName)) ||
         isGrantedRead(session, req.toolName, inputRecord) ||
         isWorkspaceRead(session, req.toolName, inputRecord) ||

@@ -5,6 +5,17 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <!-- Voice input in the assistant panel and the chat (src/voice/). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Phone tools for agents (agent/PhoneTools.kt): clock, agenda, people,
+         places and controls. Runtime ones are granted from Settings → Phone tools. -->
+    <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
+    <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <uses-permission android:name="android.permission.WRITE_CALENDAR" />
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
+    <uses-permission android:name="android.permission.SEND_SMS" />
+    <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION" />
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Phone access: the "agents can use this phone" status notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Phone access reconnects to the hosts as soon as the network is back. -->
@@ -20,6 +31,14 @@
         <action android:name="android.intent.action.MAIN" />
         <category android:name="android.intent.category.LAUNCHER" />
       </intent>
+      <!-- Phone tools: the clock, maps and dialer they hand off to. -->
+      <intent><action android:name="android.intent.action.SET_TIMER" /></intent>
+      <intent><action android:name="android.intent.action.SET_ALARM" /></intent>
+      <intent><action android:name="android.intent.action.DISMISS_ALARM" /></intent>
+      <intent><action android:name="android.intent.action.SNOOZE_ALARM" /></intent>
+      <intent><action android:name="android.intent.action.CALL" /><data android:scheme="tel" /></intent>
+      <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="geo" /></intent>
+      <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="google.navigation" /></intent>
     </queries>
 
     <application

@@ -43,6 +43,8 @@ import {
   joinTranscript,
   listen,
   loadVoiceSettings,
+  speak,
+  stopSpeaking,
   type Listening,
 } from '../voice/engines';
 
@@ -112,6 +114,10 @@ export function AssistPanel() {
   const listening = useRef<Listening | null>(null);
   /** false once the panel is gone: a late engine start is cancelled. */
   const alive = useRef(true);
+  /** The last question was spoken: its answer is read aloud (Settings → Read replies aloud). */
+  const spoken = useRef(false);
+  const replyRef = useRef('');
+  replyRef.current = reply;
   const level = useRef(new Animated.Value(0)).current;
   const enter = useRef(new Animated.Value(0)).current;
   const agent = servers.find(s => s.agent);
@@ -202,6 +208,7 @@ export function AssistPanel() {
   );
 
   const startListening = useCallback(async () => {
+    stopSpeaking();
     setError('');
     setPartial('');
     setHeard('');
@@ -244,6 +251,7 @@ export function AssistPanel() {
             return;
           }
           setHeard(said);
+          spoken.current = true;
           ask(said).catch(e => {
             setError(e instanceof Error ? e.message : String(e));
             setPhase('error');
@@ -298,6 +306,7 @@ export function AssistPanel() {
     () => () => {
       alive.current = false;
       listening.current?.cancel();
+      stopSpeaking();
     },
     [],
   );
@@ -329,6 +338,14 @@ export function AssistPanel() {
       setResponding(false);
     },
     onStatus: status => {
+      if (status === 'turn_complete' && spoken.current && replyRef.current.trim()) {
+        const said = replyRef.current;
+        loadVoiceSettings().then(settings => {
+          if (settings.speak && alive.current) {
+            speak(said, settings.language);
+          }
+        });
+      }
       if (status === 'turn_complete' || status === 'interrupted') {
         setActivity('');
         setPhase(current => (current === 'answering' ? 'done' : current));
@@ -374,6 +391,7 @@ export function AssistPanel() {
     setTyped('');
     setError('');
     setHeard(text);
+    spoken.current = false;
     ask(text).catch(e => {
       setError(e instanceof Error ? e.message : String(e));
       setPhase('error');

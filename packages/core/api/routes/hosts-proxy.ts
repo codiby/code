@@ -61,6 +61,14 @@ export function createHostsProxyRouter(): Router {
     if (blocked) return blocked;
     return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/dictation/ws', query: forwardedQuery(new URL(c.req.url)) });
   });
+  // Phone access: the phone dials each host so its agents can read and drive
+  // it (integrations/phone.ts).
+  router.get('/hosts/:id/api/phone/ws', (c) => {
+    const hostId = c.req.param('id');
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/phone/ws', query: '' });
+  });
 
   const proxy = async (c: Ctx) => {
     const hostId = c.req.param('id')!;

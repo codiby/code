@@ -4,4 +4,4 @@
     android:sessionService="com.codiby.code.assist.CodibyVoiceSessionService"
     android:recognitionService="com.codiby.code.assist.CodibyRecognitionService"
     android:supportsAssist="true"
-    android:supportsLaunchVoiceAssistFromKeyguard="false" />
+    android:supportsLaunchVoiceAssistFromKeyguard="true" />

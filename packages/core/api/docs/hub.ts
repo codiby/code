@@ -318,6 +318,12 @@ export const hubDocs: RouteDocs = {
     description: 'Same protocol as the host\'s `/dictation/ws` (`?sample_rate=`). Needs the host\'s read permission and Deepgram configured on it.',
     websocket: true,
   },
+  'GET /hosts/:id/api/phone/ws': {
+    tags: ['Hub proxy'],
+    summary: 'Phone access on the host (WebSocket): the phone takes commands from the host\'s agents',
+    description: 'Same protocol as the host\'s `/phone/ws` (integrations/phone.ts): the phone sends `hello` with its capabilities and answers `command` frames with `result`.',
+    websocket: true,
+  },
   'GET /hub/ice': {
     tags: ['Hub P2P'],
     summary: 'ICE servers for a direct channel: STUN, and TURN with one-day credentials when the hub has coturn',

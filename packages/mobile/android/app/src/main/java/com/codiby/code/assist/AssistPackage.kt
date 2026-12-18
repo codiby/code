@@ -32,6 +32,13 @@ class AssistModule(private val context: ReactApplicationContext) : ReactContextB
     promise.resolve(null)
   }
 
+  /** Whether Codiby may change Do Not Disturb (Settings → Phone tools). */
+  @ReactMethod
+  fun dndAllowed(promise: Promise) {
+    val notifications = context.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+    promise.resolve(notifications.isNotificationPolicyAccessGranted)
+  }
+
   @ReactMethod
   fun isLocked(promise: Promise) {
     val keyguard = context.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
@@ -80,7 +87,7 @@ class AssistModule(private val context: ReactApplicationContext) : ReactContextB
 
 class AssistPackage : ReactPackage {
   override fun createNativeModules(context: ReactApplicationContext): List<NativeModule> =
-      listOf(SpeechModule(context), MicModule(context), AssistModule(context))
+      listOf(SpeechModule(context), MicModule(context), AssistModule(context), TtsModule(context))
 
   override fun createViewManagers(context: ReactApplicationContext): List<ViewManager<*, *>> = emptyList()
 }

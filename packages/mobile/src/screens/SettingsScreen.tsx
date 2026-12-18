@@ -6,6 +6,7 @@ import { ExecApprovals } from '../components/ExecApprovals';
 import { HostCard } from '../components/HostCard';
 import { PhoneAccessSection } from '../components/PhoneAccessSection';
 import { AssistLockSetting } from '../components/AssistLockSetting';
+import { PhoneToolsSection } from '../components/PhoneToolsSection';
 import { VoiceSection } from '../components/VoiceSection';
 import {
   loadThemePreference,
@@ -242,6 +243,7 @@ export function SettingsScreen() {
             </Pressable>
             <AssistLockSetting />
             <VoiceSection />
+            <PhoneToolsSection />
           </>
         ) : null}
         <Pressable

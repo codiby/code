@@ -102,7 +102,235 @@ export const PHONE_TOOLS = [
       required: ['key', 'text', 'reason'],
     },
   },
+  // -------------------------------------------------------------- assistant
+  {
+    name: 'phone_screen_context',
+    description:
+      "What was on the phone's screen when the user opened Codiby's assistant (the side key): the app and its text, and optionally a screenshot. Use it when they say \"this\", \"here\" or \"what does it say\" — the panel itself covers the screen now, so phone_read_screen would only see Codiby.",
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        screenshot: { type: 'boolean', description: 'Also attach the screenshot taken when the assistant opened. Default false.' },
+        ...DEVICE_PROP,
+      },
+    },
+  },
+  // ---------------------------------------------------------- clock and agenda
+  {
+    name: 'phone_timer_set',
+    description: "Start a countdown timer in the phone's clock app.",
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        seconds: { type: 'number', description: 'Length in seconds (1 to 86400).' },
+        label: { type: 'string' },
+        ...DEVICE_PROP,
+      },
+      required: ['seconds'],
+    },
+  },
+  {
+    name: 'phone_alarm_set',
+    description: "Set an alarm in the phone's clock app, once or on repeating days. Times are the phone's local time.",
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        hour: { type: 'number', description: '0-23' },
+        minutes: { type: 'number', description: '0-59' },
+        days: {
+          type: 'array',
+          items: { type: 'string', enum: ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] },
+          description: 'Days it repeats on. Omit for a one-time alarm.',
+        },
+        label: { type: 'string' },
+        vibrate: { type: 'boolean', description: 'Default true.' },
+        ...DEVICE_PROP,
+      },
+      required: ['hour', 'minutes'],
+    },
+  },
+  {
+    name: 'phone_alarm_next',
+    description: 'When the next alarm on the phone goes off. Android does not let apps list every alarm, only the next one.',
+    inputSchema: { type: 'object' as const, properties: { ...DEVICE_PROP } },
+  },
+  {
+    name: 'phone_alarm_dismiss',
+    description: 'Turn off an alarm: the next one by default, or the one at `hour`:`minutes`, or the one with `label`. Snooze instead with snooze:true (only works while it rings).',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        hour: { type: 'number' },
+        minutes: { type: 'number' },
+        label: { type: 'string' },
+        snooze: { type: 'boolean' },
+        ...DEVICE_PROP,
+      },
+    },
+  },
+  {
+    name: 'phone_calendar_events',
+    description: "The events in the phone's calendars between `from` and `to` (ISO-8601; default: now to the end of tomorrow).",
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        from: { type: 'string' },
+        to: { type: 'string' },
+        query: { type: 'string', description: 'Only events whose title or place contains this.' },
+        ...DEVICE_PROP,
+      },
+    },
+  },
+  {
+    name: 'phone_calendar_add',
+    description: "Add an event (or a reminder: an event with an alert) to the phone's main calendar.",
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        title: { type: 'string' },
+        start: { type: 'string', description: 'ISO-8601 with offset, e.g. 2026-12-19T09:00:00-07:00.' },
+        end: { type: 'string', description: 'ISO-8601. Default: one hour after start (all day: the end of that day).' },
+        allDay: { type: 'boolean' },
+        location: { type: 'string' },
+        notes: { type: 'string' },
+        alertMinutes: { type: 'number', description: 'Minutes before start for a notification. Default 10; -1 for none.' },
+        ...DEVICE_PROP,
+      },
+      required: ['title', 'start'],
+    },
+  },
+  // ------------------------------------------------------ people and places
+  {
+    name: 'phone_contacts_search',
+    description: "Find people in the phone's contacts by name: names and phone numbers, to call or text them.",
+    inputSchema: {
+      type: 'object' as const,
+      properties: { query: { type: 'string' }, ...DEVICE_PROP },
+      required: ['query'],
+    },
+  },
+  {
+    name: 'phone_call',
+    description: 'Call a phone number. The user always approves the call on the phone first.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { number: { type: 'string' }, name: { type: 'string', description: 'Who it is, shown in the approval.' }, ...REASON_PROP, ...DEVICE_PROP },
+      required: ['number', 'reason'],
+    },
+  },
+  {
+    name: 'phone_sms_send',
+    description: 'Send a text message (SMS). The user always approves the exact text on the phone first.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        number: { type: 'string' },
+        name: { type: 'string', description: 'Who it is, shown in the approval.' },
+        text: { type: 'string' },
+        ...REASON_PROP,
+        ...DEVICE_PROP,
+      },
+      required: ['number', 'text', 'reason'],
+    },
+  },
+  {
+    name: 'phone_location',
+    description: "Where the phone is now: coordinates, accuracy and, when it can be looked up, the street address.",
+    inputSchema: { type: 'object' as const, properties: { ...DEVICE_PROP } },
+  },
+  {
+    name: 'phone_navigate',
+    description: 'Open directions to a place in the phone\'s maps app.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        destination: { type: 'string', description: 'Address, place name or "lat,lng".' },
+        mode: { type: 'string', enum: ['driving', 'walking', 'transit', 'bicycling'] },
+        ...DEVICE_PROP,
+      },
+      required: ['destination'],
+    },
+  },
+  // ------------------------------------------------------------- controls
+  {
+    name: 'phone_media',
+    description: 'Control what is playing on the phone (music, podcasts, video): play, pause, next, previous, or just say what is playing.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { action: { type: 'string', enum: ['play', 'pause', 'toggle', 'next', 'previous', 'status'] }, ...DEVICE_PROP },
+      required: ['action'],
+    },
+  },
+  {
+    name: 'phone_volume',
+    description: "Set or read the phone's volume for media, ringtone, alarm or notifications, or the ringer mode.",
+    inputSchema: {
+      type: 'object' as const,
+      properties: {
+        stream: { type: 'string', enum: ['media', 'ring', 'alarm', 'notification'], description: 'Default media.' },
+        percent: { type: 'number', description: '0-100. Omit to read the current level.' },
+        ringer: { type: 'string', enum: ['normal', 'vibrate', 'silent'] },
+        ...DEVICE_PROP,
+      },
+    },
+  },
+  {
+    name: 'phone_flashlight',
+    description: 'Turn the phone\'s flashlight on or off.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { on: { type: 'boolean' }, ...DEVICE_PROP },
+      required: ['on'],
+    },
+  },
+  {
+    name: 'phone_dnd',
+    description: 'Turn Do Not Disturb on (all but alarms, priority only, or total silence) or off.',
+    inputSchema: {
+      type: 'object' as const,
+      properties: { mode: { type: 'string', enum: ['off', 'priority', 'alarms', 'silence'] }, ...DEVICE_PROP },
+      required: ['mode'],
+    },
+  },
+  {
+    name: 'phone_device_state',
+    description: 'Battery level and charging, network (Wi-Fi or mobile), whether the screen is on or locked, ringer mode and Do Not Disturb.',
+    inputSchema: { type: 'object' as const, properties: { ...DEVICE_PROP } },
+  },
 ];
+
+/**
+ * Phone tools that run without an approval card: reads, the clock, and
+ * controls the user can undo with one tap. Calls, texts, notification
+ * replies and acting on the screen are approved on the phone itself, and
+ * calendar entries and Do Not Disturb go through the normal approval.
+ */
+export const PHONE_AUTO_APPROVE_TOOLS: ReadonlySet<string> = new Set([
+  'phone_status',
+  'phone_read_screen',
+  'phone_screen_context',
+  'phone_list_apps',
+  'phone_notifications',
+  'phone_timer_set',
+  'phone_alarm_set',
+  'phone_alarm_next',
+  'phone_alarm_dismiss',
+  'phone_calendar_events',
+  'phone_contacts_search',
+  'phone_location',
+  'phone_navigate',
+  'phone_media',
+  'phone_volume',
+  'phone_flashlight',
+  'phone_device_state',
+  // Approved on the phone itself (ConfirmOverlay), with the exact number or text.
+  'phone_call',
+  'phone_sms_send',
+  'phone_reply_notification',
+]);
+
+/** What the phone reads back from other apps and people: it carries the untrusted banner. */
+const UNTRUSTED_RESULTS = new Set(['phone_calendar_events', 'phone_contacts_search', 'phone_media', 'phone_location']);
 
 const NAMES = new Set(PHONE_TOOLS.map(tool => tool.name));
 
@@ -251,8 +479,27 @@ export async function executePhoneTool(
           ].join('\n'),
         );
       }
-      default:
-        return textResult(((result ?? {}) as { done?: string }).done || 'Done.');
+      case 'phone_screen_context': {
+        const context = (result ?? {}) as { app?: string; package?: string; text?: string; capturedAt?: number; screenshot?: { mime?: string; data?: string } };
+        const age = typeof context.capturedAt === 'number' ? Math.round((Date.now() - context.capturedAt) / 1000) : null;
+        const text = [
+          UNTRUSTED,
+          '',
+          `Screen under the assistant on ${phoneName}: ${context.app ?? 'unknown app'}${context.package ? ` (${context.package})` : ''}${age !== null ? ` · captured ${age}s ago` : ''}`,
+          '',
+          context.text?.trim() || '(no text on that screen)',
+        ].join('\n');
+        const content: CallToolResult['content'] = [{ type: 'text', text }];
+        if (args.screenshot === true && context.screenshot?.data) {
+          content.push({ type: 'image', data: context.screenshot.data, mimeType: context.screenshot.mime || 'image/jpeg' });
+        }
+        return { content };
+      }
+      default: {
+        const outcome = (result ?? {}) as { done?: string; text?: string };
+        const text = outcome.text ?? outcome.done ?? 'Done.';
+        return textResult(UNTRUSTED_RESULTS.has(name) ? [UNTRUSTED, '', text].join('\n') : text);
+      }
     }
   } catch (error) {
     return textResult(error instanceof Error ? error.message : String(error), true);
