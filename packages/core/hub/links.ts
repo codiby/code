@@ -12,6 +12,7 @@ import {
   decodeFrame, encodeFrame, verifyAuth, wsDataFrames, type Frame, type FrameOf,
 } from '../link/protocol';
 import { log } from '../lib/logger';
+import { deliverQueue, requeueInterrupted } from './queue';
 import { audit, hostPublicKey, recordHello, setHostPermissions, setHostStatus } from './store';
 
 /** What the link needs of a WebSocket (Bun's ServerWebSocket, or a test double). */
@@ -250,6 +251,8 @@ export function linkMessage(socket: LinkSocket, state: LinkSocketState, raw: str
     link.send({ t: 'welcome', hostId, ...(needsUpdate ? { needsUpdate: true } : {}) });
     audit(`host:${hostId}`, 'link.up', hostId, { version: frame.version });
     log(`[hub] host ${hostId} linked (${frame.version})`);
+    // What waited for this host goes out now (not to an outdated one).
+    if (!needsUpdate) void deliverQueue(link).catch((err) => log(`[hub] queue delivery to ${hostId} failed: ${err}`));
     return;
   }
   if (state.stage === 'ready') state.link!.handle(frame);
@@ -264,6 +267,7 @@ export function linkClosed(state: LinkSocketState): void {
   if (links.get(link.hostId) === link) {
     links.delete(link.hostId);
     setHostStatus(link.hostId, 'offline');
+    requeueInterrupted(link.hostId);
     audit(`host:${link.hostId}`, 'link.down', link.hostId);
     log(`[hub] host ${link.hostId} offline`);
   }

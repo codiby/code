@@ -8,6 +8,7 @@
 
 import { corsHeaders } from '../../config/config';
 import { getLink } from '../../hub/links';
+import { enqueue } from '../../hub/queue';
 import { getHost } from '../../hub/store';
 import { requestHeaders } from '../../link/protocol';
 import { upgradeWebSocket } from '../http';
@@ -45,11 +46,23 @@ export function createHostsProxyRouter(): Router {
 
   const proxy = async (c: Ctx) => {
     const hostId = c.req.param('id')!;
-    const blocked = unavailable(hostId);
-    if (blocked) return blocked;
     const url = new URL(c.req.url);
     const prefix = `/hosts/${hostId}/api`;
     const path = url.pathname.slice(prefix.length) || '/';
+    const blocked = unavailable(hostId);
+    if (blocked) {
+      // A message to an offline host waits in its queue instead of failing.
+      const message = c.req.method === 'POST' && blocked.status === 503 && path.match(/^\/sessions\/([^/]+)\/messages$/);
+      if (!message) return blocked;
+      const body = await c.req.json().catch(() => null) as { text?: string; images?: { media_type: string; data: string }[] } | null;
+      if (!body) return blocked;
+      try {
+        const item = enqueue(hostId, { kind: 'message', sessionId: decodeURIComponent(message[1]!), text: body.text, images: body.images }, `device:${c.get('device')?.id ?? 'unknown'}`);
+        return Response.json({ ok: true, queued: true, item }, { status: 202, headers: corsHeaders });
+      } catch {
+        return blocked;
+      }
+    }
     const body = c.req.method === 'POST' ? new Uint8Array(await c.req.arrayBuffer()) : undefined;
     const res = await getLink(hostId)!.request({
       method: c.req.method, path, query: forwardedQuery(url), headers: requestHeaders(c.req.raw.headers), body,

@@ -166,6 +166,30 @@ describe('hub', () => {
     expect(await closed).toBe(4503);
   });
 
+  test('an order cut off mid-delivery goes again, with the same id', async () => {
+    const queued = await (await post(`/hosts/${hostId}/queue`, { kind: 'message', sessionId: 's1', text: 'otra vez' })).json() as any;
+    expect(queued.status).toBe('queued');
+    // First link: takes the order and drops before answering.
+    const seen: string[] = [];
+    const first = await scriptedHost(hostId, hostKey, (req) => {
+      seen.push(req.headers['x-codiby-command-id']!);
+      first.ws.close();
+    });
+    await Bun.sleep(200);
+    // Second link: answers it.
+    const second = await scriptedHost(hostId, hostKey, (req, send) => {
+      seen.push(req.headers['x-codiby-command-id']!);
+      send({ t: 'http.response', id: req.id, status: 200, headers: { 'content-type': 'application/json' } });
+      send({ t: 'http.chunk', id: req.id, data: Buffer.from('{"ok":true}').toString('base64'), end: true });
+    });
+    await Bun.sleep(200);
+    expect(seen).toEqual([queued.id, queued.id]);
+    const { items } = await (await get(`/hosts/${hostId}/queue`)).json() as any;
+    expect(items.find((i: any) => i.id === queued.id).status).toBe('delivered');
+    second.ws.close();
+    await Bun.sleep(50);
+  });
+
   test('a revoked device is refused at once', async () => {
     const { code } = await (await post('/hub/codes', { kind: 'device' })).json() as any;
     const second = await (await post('/hub/devices/enroll', { code, name: 'tablet', kind: 'android' }, false)).json() as any;

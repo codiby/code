@@ -198,6 +198,13 @@ sqlite.exec(`
     host_id TEXT, action TEXT NOT NULL, detail TEXT
   );
   CREATE INDEX IF NOT EXISTS hub_audit_host_at_idx ON hub_audit (host_id, at);
+  CREATE TABLE IF NOT EXISTS hub_queue (
+    id TEXT PRIMARY KEY NOT NULL, host_id TEXT NOT NULL, kind TEXT NOT NULL,
+    path TEXT NOT NULL, body TEXT NOT NULL, summary TEXT NOT NULL, status TEXT NOT NULL,
+    created_by TEXT NOT NULL, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL,
+    delivered_at INTEGER, result TEXT, attempts INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS hub_queue_host_status_idx ON hub_queue (host_id, status, created_at);
 `);
 // Its own exec, after everything else: a SQLite built without FTS5 fails on
 // it, and inside the block above that error stopped every later table from

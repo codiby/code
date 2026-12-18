@@ -451,6 +451,34 @@ export const hubAudit = sqliteTable('hub_audit', {
   index('hub_audit_host_at_idx').on(table.hostId, table.at),
 ]);
 
+/**
+ * Orders for hosts that were offline (docs/hub.md, "Offline queue"), sent as
+ * requests over the link when the host comes back.
+ */
+export const hubQueue = sqliteTable('hub_queue', {
+  id: text('id').primaryKey(),
+  hostId: text('host_id').notNull(),
+  /** 'message' | 'session.create' | 'update' */
+  kind: text('kind').notNull(),
+  /** The host route it becomes: POST <path> with <body>. */
+  path: text('path').notNull(),
+  body: text('body').notNull(),
+  /** Short human description for the app's queue view. */
+  summary: text('summary').notNull(),
+  /** 'queued' | 'delivering' | 'delivered' | 'failed' | 'expired' | 'cancelled' */
+  status: text('status').notNull(),
+  createdBy: text('created_by').notNull(),
+  createdAt: integer('created_at').notNull(),
+  expiresAt: integer('expires_at').notNull(),
+  deliveredAt: integer('delivered_at'),
+  /** JSON `{ status, body }` of the host's answer, or `{ reason }`. */
+  result: text('result'),
+  attempts: integer('attempts').notNull().default(0),
+}, (table) => [
+  index('hub_queue_host_status_idx').on(table.hostId, table.status, table.createdAt),
+]);
+
+export type HubQueueRecord = typeof hubQueue.$inferSelect;
 export type HubHostRecord = typeof hubHosts.$inferSelect;
 export type HubDeviceRecord = typeof hubDevices.$inferSelect;
 

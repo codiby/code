@@ -42,10 +42,25 @@ const hubDevice = z.object({
   revokedAt: z.number().nullable(),
 });
 
+const queueItem = z.object({
+  id: z.string(),
+  hostId: z.string(),
+  kind: z.enum(['message', 'session.create', 'update']),
+  summary: z.string(),
+  status: z.enum(['queued', 'delivering', 'delivered', 'failed', 'expired', 'cancelled']),
+  createdBy: z.string(),
+  createdAt: z.number(),
+  expiresAt: z.number(),
+  deliveredAt: z.number().nullable(),
+  result: z.unknown().describe('The host\'s answer `{ status, body }`, or `{ reason }`.'),
+  sessionId: z.string().optional(),
+});
+
 const proxyDescription = [
   'Runs `<path>` on the host over its link, as the host\'s own route, and streams the answer back.',
   'The host checks the route\'s scope (`x-codiby-scope`) against the permissions it grants the hub and answers 403 when it does not.',
-  'Answers 503 `{ offline: true }` while the host has no link (phase 1 has no queue), 404 for an unknown host.',
+  'Answers 503 `{ offline: true }` while the host has no link, 404 for an unknown host.',
+  'Exception: `POST /sessions/{sid}/messages` to an offline host is queued and answers 202 `{ ok, queued, item }`.',
   'Request bodies are limited to 512 KB.',
 ].join(' ');
 
@@ -106,6 +121,28 @@ export const hubDocs: RouteDocs = {
     summary: 'The host\'s `/ws`, through its link (WebSocket)',
     description: 'Same frames as the host\'s `/ws`. Messages that change something need the host\'s `write` permission; terminals need `exec`. Closes with 4503 when the host goes offline.',
     websocket: true,
+  },
+  'GET /hosts/:id/queue': {
+    tags: ['Hub queue'],
+    summary: 'What waits for a host, and the last orders settled',
+    response: z.object({ items: z.array(queueItem) }),
+  },
+  'POST /hosts/:id/queue': {
+    tags: ['Hub queue'],
+    summary: 'Queue an order for a host',
+    description: 'Delivered at once if the host is online, else when it reconnects, oldest first. A message is valid 24 h and fails if its session is gone; a new session waits until cancelled (7 days); the latest update replaces older ones.',
+    body: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('message'), sessionId: z.string(), text: z.string().optional(), images: z.array(z.object({ media_type: z.string(), data: z.string() })).optional() }),
+      z.object({ kind: z.literal('session.create'), session: z.record(z.string(), z.unknown()).describe('The body of the host\'s `POST /sessions`.') }),
+      z.object({ kind: z.literal('update') }),
+    ]),
+    response: queueItem,
+    status: 202,
+  },
+  'POST /hosts/:id/queue/:qid/cancel': {
+    tags: ['Hub queue'],
+    summary: 'Cancel an order that is still waiting',
+    response: queueItem,
   },
   'GET /hosts/:id/api/ws': {
     tags: ['Hub proxy'],

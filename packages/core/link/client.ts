@@ -20,6 +20,9 @@ import {
   encodeFrame, responseHeaders, signAuth, wsDataFrames, type Frame, type FrameOf,
 } from './protocol';
 import { frontendMessageScope } from './ws-scope';
+import { commandAnswer, recordCommand } from './commands';
+
+const COMMAND_HEADER = 'x-codiby-command-id';
 
 /** What the link needs from the bridge it serves (index.ts). */
 export interface LinkedBridge {
@@ -223,6 +226,17 @@ export class HubLinkClient {
     if (!scope) return this.respond(f.id, 404, { error: 'Not found' });
     if (!hostAllows(this.options.permissions, scope)) return this.respond(f.id, 403, { error: this.refusal(scope), scope });
 
+    // An order from the hub's queue runs once: a retry gets the first answer.
+    const commandId = f.headers[COMMAND_HEADER];
+    if (commandId) {
+      const done = commandAnswer(commandId);
+      if (done) {
+        this.send({ t: 'http.response', id: f.id, status: done.status, headers: done.headers });
+        this.send({ t: 'http.chunk', id: f.id, data: Buffer.from(done.body).toString('base64'), end: true });
+        return;
+      }
+    }
+
     const req = new Request(`http://hub.link${f.path}${f.query}`, {
       method: f.method,
       headers: f.headers,
@@ -231,6 +245,15 @@ export class HubLinkClient {
     let res: Response;
     try { res = await this.bridge.fetch(req, { viaHub: true }); } catch (err) {
       return this.respond(f.id, 500, { error: err instanceof Error ? err.message : String(err) });
+    }
+    if (commandId) {
+      // Orders answer small JSON: kept whole, so a retry can be answered from the record.
+      const body = await res.text().catch(() => '');
+      const answer = { status: res.status, headers: responseHeaders(res.headers), body };
+      recordCommand(commandId, answer);
+      this.send({ t: 'http.response', id: f.id, status: answer.status, headers: answer.headers });
+      this.send({ t: 'http.chunk', id: f.id, data: Buffer.from(body).toString('base64'), end: true });
+      return;
     }
     this.send({ t: 'http.response', id: f.id, status: res.status, headers: responseHeaders(res.headers) });
     if (!res.body) return this.send({ t: 'http.chunk', id: f.id, data: '', end: true });

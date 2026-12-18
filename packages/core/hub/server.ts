@@ -18,6 +18,7 @@ import type { BridgeEnv } from '../api/http';
 import { routeDocs } from '../api/route-docs';
 import { createHostsProxyRouter } from '../api/routes/hosts-proxy';
 import { createHubPublicRouter, createHubRouter } from '../api/routes/hub';
+import { createHubQueueRouter } from '../api/routes/hub-queue';
 import { createDocsApp } from '../api/swagger';
 import { withSchemas } from '../api/validate';
 import { CODIBY_DIR, HOST, PORT, corsHeaders } from '../config/config';
@@ -25,6 +26,7 @@ import { APP_VERSION } from '../config/version';
 import { log, logError } from '../lib/logger';
 import { printBootstrapIfNeeded } from './enrollment';
 import { getLink, linkClosed, linkMessage, linkOpened, onlineHostIds, startLinkHeartbeat, type LinkSocketState } from './links';
+import { requeueInterrupted, startQueueSweeper } from './queue';
 import { markAllHostsOffline } from './store';
 
 interface ProxySocketState {
@@ -50,6 +52,7 @@ export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
 
   app.use('*', deviceOnly);
   app.route('/', createHubRouter());
+  app.route('/', createHubQueueRouter());
   app.route('/', createHostsProxyRouter());
 
   app.notFound(() => Response.json({ error: 'Not found' }, { status: 404, headers: corsHeaders }));
@@ -63,6 +66,7 @@ export function createHubApp(getPort: () => number): Hono<BridgeEnv> {
 
 export function startHub(): void {
   markAllHostsOffline();
+  requeueInterrupted();
   const app = createHubApp(() => server.port!);
 
   const server = Bun.serve<SocketState>({
@@ -99,6 +103,7 @@ export function startHub(): void {
   });
 
   startLinkHeartbeat();
+  startQueueSweeper();
   log(`[hub] Codiby hub ${APP_VERSION} listening on ${HOST}:${server.port}`);
 
   const portFile = process.env.CODIBY_CODE_PORT_FILE || join(CODIBY_DIR, 'server.port');
