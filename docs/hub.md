@@ -1,7 +1,8 @@
 # Codiby Hub
 
-Status: **design, not implemented.** This is the reference plan for the hub;
-update it as decisions change.
+Status: **phase 1 implemented** (hub role, enrollment, signed link, proxy,
+`codiby --setup`, Docker image, Android over the hub); phases 2–6 are design.
+This is the reference plan for the hub; update it as decisions change.
 
 ## Goal
 
@@ -35,7 +36,10 @@ Android ──────► Hub (VPS, role=hub) ◄────── Mac brid
 | `exec` | Allowed only with a prior approval signed on the phone. |
 | Offline hosts | Orders are queued and delivered on reconnect, if still valid. Defaults: 24 h for queued messages, 1 h for `exec` approvals. |
 | P2P | WebRTC (data channels), hub as signalling, Google STUN, coturn on the VPS as TURN, hub relay as last resort. |
-| Installer | Interactive (`codiby setup`, built on `@clack/prompts`), with flags for unattended installs. |
+| Installer | Interactive (`codiby --setup`, built on `@clack/prompts`), with flags for unattended installs. |
+| Hub in phase 1 | Serves only `/health`, `/docs`, `/hub/*`, `/hosts/*` and `/devices`: no sessions or agents of its own until phase 3. |
+| Android | Talks only to the hub from phase 1: the manual host list is gone (moved up from phase 6). Enrollment by QR (`react-native-camera-kit`), the `codiby://hub` link, or typing the code. |
+| Device key | Generated on the phone at enrollment (`@noble/curves`), kept with the token in the Keychain; only the public key reaches the hub. Used for signed `exec` in phase 4. |
 
 ## Identities
 
@@ -43,9 +47,12 @@ Android ──────► Hub (VPS, role=hub) ◄────── Mac brid
 |---|---|---|
 | Owner | — | The first hub start prints a one-time bootstrap code (and QR). |
 | Device (Android, native app) | Device token + Ed25519 key pair | The first device redeems the bootstrap code; later devices are added from an enrolled one. |
-| Host (each bridge) | Ed25519 key pair; the hub stores the public key | `codiby setup` (or `codiby link <code>`) redeems a host code; the hub assigns a `hostId`. |
+| Host (each bridge) | Ed25519 key pair (`~/.codiby/hub-key.pem`); the hub stores the public key | `codiby --setup` redeems a host code; the hub assigns a `hostId`. |
 
-Codes are 8 characters, single-use, valid 10 minutes, stored hashed.
+Codes are 8 characters shown as `ABCD-EFGH` (no 0/O/1/I/L), single-use, valid
+10 minutes, stored hashed. The bootstrap QR holds
+`codiby://hub?url=<hub>&code=<code>`; the hub prints one at every start while
+no device is enrolled, and `codiby --setup` on the hub prints a fresh one.
 Revoking a device token or a host key takes effect immediately.
 
 ## Host permissions
@@ -59,9 +66,14 @@ Each host decides what the hub may do; the hub cannot override it.
 | `control` | Update / restart the bridge | on |
 | `exec` | Arbitrary commands | with prior approval only |
 
-Every route gets a `scope` in its `RouteDoc` (read / write / control), so a
-request arriving through the hub is checked against the host's permissions
-from the same metadata that already drives validation and the OpenAPI spec.
+Every route gets a `scope` in its `RouteDoc` (read / write / control / exec /
+local), so a request arriving through the hub is checked against the host's
+permissions from the same metadata that already drives validation and the
+OpenAPI spec (`x-codiby-scope`). GET defaults to `read` and the rest to
+`write`; `local` routes (pairing, tunnels, the vault, the hub link itself,
+anything behind `local-ui` or `loopback`) are never reachable through the hub.
+On the proxied `/ws`, each message type has its own scope
+(`link/ws-scope.ts`): terminals are `exec`, so they stay off until phase 4.
 
 ### Signed `exec`
 
@@ -89,7 +101,9 @@ chunked):
 |---|---|---|
 | `http.request` | `id, method, path, query, headers` (allowlist), `body?` | hub → host |
 | `http.response`, `http.chunk` | `id, status, headers` / `id, data, end` | host → hub |
-| `ws.open`, `ws.data`, `ws.close` | `ch, path, query` / `ch, data, binary` / `ch, code` | both |
+| `http.cancel` | `id`: the device left; the host stops streaming | hub → host |
+| `ws.open`, `ws.data`, `ws.close` | `ch, path, query` / `ch, data, binary, b64?, more?` / `ch, code` | both |
+| `permissions` | the host changed what it grants | host → hub |
 | `credit` | `ch, bytes` (256 KB window per channel) | both |
 | `event` | session state, permission requests, turns finished | host → hub |
 | `command`, `command.result` | control / exec actions, idempotent `commandId` | hub → host → hub |
@@ -124,11 +138,11 @@ gate (`Authorization: Bearer <device token>`).
 |---|---|
 | Hosts | `GET /hosts`, `GET /hosts/:id`, `POST /hosts/:id/rename`, `/remove`, `/update`, `/restart` |
 | Queue | `GET /hosts/:id/queue`, `POST /hosts/:id/queue/:qid/cancel` |
-| Proxy | `GET\|POST /hosts/:id/api/*`, `WS /hosts/:id/ws` (503 `{offline:true}` while offline in phase 1) |
+| Proxy | `GET\|POST /hosts/:id/api/*`, `WS /hosts/:id/ws` (also `/hosts/:id/api/ws`) (503 `{offline:true}` while offline in phase 1; request bodies up to 512 KB) |
 | Aggregates | `GET /sessions` (every host, with `hostId`), `GET /inbox`, `GET /search`, `GET /events` (SSE) |
 | Approvals | `GET /approvals`, `POST /approvals/:id/approve` (with signature), `/deny` |
 | Devices | `GET /devices`, `POST /hub/devices/enroll`, `POST /devices/:id/revoke` |
-| Enrollment | `POST /hub/codes`, `POST /hub/enroll` (used by hosts), `WS /hub/link` |
+| Enrollment | `POST /hub/codes`, `POST /hub/enroll` (used by hosts), `WS /hub/link`, `POST /hub/bootstrap` (loopback only) |
 | Audit | `GET /audit?hostId=&since=` |
 
 On each host bridge: `GET /hub` (link status), `POST /hub/link` (redeem a
@@ -169,7 +183,7 @@ Libraries: `react-native-webrtc` on Android; `node-datachannel`
 (libdatachannel) in the bridge — **needs a spike to confirm it runs under Bun**
 on macOS, Linux and WSL.
 
-## Installer (`codiby setup`)
+## Installer (`codiby --setup`)
 
 `install.sh` prepares Bun and runs `bun scripts/setup.ts`:
 
@@ -184,9 +198,10 @@ on macOS, Linux and WSL.
 5. Service: launchd/systemd on hosts (Dokploy runs the hub), then a health and
    link check.
 
-`codiby setup` re-runs it; `codiby providers` shows the agents. Every answer
-has a flag for unattended installs, e.g.
-`install.sh --yes --role host --providers claude,codex --hub https://hub… --code ABCD-1234`.
+`codiby --setup` re-runs it. `install.sh` runs it on a first install or when
+given setup flags (`--skip-setup` to never), and `--check` after restarting
+the service. Every answer has a flag for unattended installs, e.g.
+`install.sh --yes --role host --providers claude,codex --hub https://hub… --code ABCD-EFGH --permissions read,write,control`.
 Without a TTY it never prompts.
 
 ## Hub deployment (Dokploy)
@@ -197,16 +212,22 @@ Without a TTY it never prompts.
 - Env: `CODIBY_ROLE=hub`, `CLAUDE_UI_HOST=0.0.0.0`; healthcheck on `/health`.
 - Traefik terminates TLS for the hub's domain on Cloudflare DNS (enable
   WebSockets if the record is proxied).
-- First run: open the container terminal in Dokploy and run `codiby setup`.
+- `CODIBY_HUB_URL` is the public address that goes into the bootstrap QR.
+- First run: read the bootstrap code and QR in the logs, or open the container
+  terminal in Dokploy and run `codiby --setup`.
 - Phase 5 adds a `coturn` service next to it.
 
 ## Code layout
 
 | Path | Contents |
 |---|---|
-| `packages/core/hub/` | Hub role: store, enrollment, link server, proxy, `/hosts`, `/devices`, `/hub/*` routers |
-| `packages/core/link/` | Host side: link client, reconnection, local execution of hub requests |
-| `packages/core/config/node.ts` | `~/.codiby/config.json`: `{ role, providers, hub: { url, hostId }, permissions }` |
+| `packages/core/main.ts` | Entry of the bundle: the hub (`hub/server.ts`) or the host bridge (`index.ts`) |
+| `packages/core/hub/` | Hub role: store, enrollment, link registry and proxy transport, the hub process |
+| `packages/core/api/routes/hub.ts`, `hosts-proxy.ts`, `hub-link.ts` | The hub's routers, and the host's `/hub` routes |
+| `packages/core/link/` | Shared protocol and keys; host side: link client, reconnection, local execution of hub requests |
+| `packages/core/api/scope.ts` | Route scopes against a host's permissions |
+| `packages/core/config/node.ts` | `~/.codiby/config.json`: `{ role, providers, hub: { url, hostId }, permissions, publicUrl }` |
+| `packages/mobile/src/config/hub.ts` | Android: enrollment, device key, Keychain, hub API |
 | `scripts/setup.ts` | The interactive installer |
 | `docker/hub/` | `Dockerfile` and an example `compose.yaml` for Dokploy |
 
