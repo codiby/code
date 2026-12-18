@@ -38,6 +38,12 @@ class NetworkEventsModule(private val context: ReactApplicationContext) : ReactC
     @ReactMethod
     fun current(promise: Promise) = promise.resolve(name(NetworkWatcher.state))
 
+    @ReactMethod
+    fun evictIdleConnections(promise: Promise) {
+        MobileHttpClient.evictIdle()
+        promise.resolve(null)
+    }
+
     // Required by NativeEventEmitter; the listeners live on the JS side.
     @ReactMethod
     fun addListener(eventName: String) = Unit

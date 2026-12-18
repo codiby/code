@@ -79,6 +79,14 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   const sockets = useRef(new Map<string, WebSocket>());
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
   const attempts = useRef(new Map<string, number>());
+  /** serverId → `${baseUrl}|${token}` currently wired on that socket. */
+  const wiredKeys = useRef(new Map<string, string>());
+  const latestTargets = useRef(
+    new Map<string, { readonly baseUrl: string; readonly token: string }>(),
+  );
+  /** Incremented whenever the provider suspends or unmounts to ignore stale callbacks. */
+  const lifecycleEpoch = useRef(0);
+  const networkDown = useRef(false);
   /** serverId → sesiones que hay que (re)suscribir en cuanto abra. */
   const subscriptions = useRef(new Map<string, Set<string>>());
   const listeners = useRef(new Set<FrameListener>());
@@ -87,48 +95,46 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
   const bump = useCallback(() => setRevision(value => value + 1), []);
 
-  // Las rutas cambian de identidad en cada render del proveedor; solo su
-  // contenido debe provocar reconexión.
-  const wiring = Object.values(routes)
-    .filter(route => route.baseUrl.length > 0)
-    .map(route => `${route.server.id}|${route.baseUrl}|${route.token}`)
-    .sort()
-    .join(';');
-
-  useEffect(() => {
-    const openSockets = sockets.current;
-    const openTimers = timers.current;
-    const openAttempts = attempts.current;
-    let disposed = false;
-    if (!active) {
-      return;
-    }
-
-    const targets = new Map(
-      wiring
-        .split(';')
-        .filter(chunk => chunk.length > 0)
-        .map(chunk => {
-          const [id, baseUrl, token] = chunk.split('|');
-          return [id ?? '', { baseUrl: baseUrl ?? '', token: token ?? '' }] as const;
-        }),
-    );
-
-    const setStatus = (serverId: string, status: SocketStatus) => {
+  const setStatus = useCallback(
+    (serverId: string, status: SocketStatus) => {
       statuses.current.set(serverId, status);
       bump();
-    };
+    },
+    [bump],
+  );
 
-    const connect = (serverId: string, baseUrl: string, token: string) => {
-      if (disposed) {
+  const drop = useCallback((serverId: string) => {
+    const timer = timers.current.get(serverId);
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timers.current.delete(serverId);
+    }
+    const socket = sockets.current.get(serverId);
+    if (socket !== undefined) {
+      socket.onopen = null;
+      socket.onmessage = null;
+      socket.onclose = null;
+      socket.onerror = null;
+      socket.close();
+      sockets.current.delete(serverId);
+    }
+    wiredKeys.current.delete(serverId);
+    statuses.current.delete(serverId);
+  }, []);
+
+  const connect = useCallback(
+    (serverId: string, baseUrl: string, token: string, epoch: number) => {
+      if (epoch !== lifecycleEpoch.current) {
         return;
       }
+      const key = `${baseUrl}|${token}`;
+      wiredKeys.current.set(serverId, key);
       const socket = new WebSocket(toSocketUrl(baseUrl, token));
-      openSockets.set(serverId, socket);
+      sockets.current.set(serverId, socket);
       setStatus(serverId, 'connecting');
 
       socket.onopen = () => {
-        if (disposed) {
+        if (epoch !== lifecycleEpoch.current || sockets.current.get(serverId) !== socket) {
           return;
         }
         attempts.current.set(serverId, 0);
@@ -162,67 +168,60 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       };
 
       socket.onclose = () => {
-        if (disposed) {
+        if (epoch !== lifecycleEpoch.current || sockets.current.get(serverId) !== socket) {
           return;
         }
         setStatus(serverId, 'closed');
         const attempt = attempts.current.get(serverId) ?? 0;
         attempts.current.set(serverId, attempt + 1);
-        openTimers.set(
+        timers.current.set(
           serverId,
           setTimeout(
-            () => connect(serverId, baseUrl, token),
+            () => connect(serverId, baseUrl, token, epoch),
             Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS),
           ),
         );
       };
       socket.onerror = () => socket.close();
-    };
+    },
+    [setStatus],
+  );
 
-    const drop = (serverId: string) => {
-      const timer = openTimers.get(serverId);
-      if (timer !== undefined) {
-        clearTimeout(timer);
-        openTimers.delete(serverId);
-      }
-      const socket = openSockets.get(serverId);
-      if (socket !== undefined) {
-        socket.onopen = null;
-        socket.onmessage = null;
-        socket.onclose = null;
-        socket.onerror = null;
-        socket.close();
-        openSockets.delete(serverId);
-      }
-      statuses.current.delete(serverId);
-    };
+  // Las rutas cambian de identidad en cada render del proveedor; solo su
+  // contenido debe provocar reconexión.
+  const wiring = Object.values(routes)
+    .filter(route => route.baseUrl.length > 0)
+    .map(route => `${route.server.id}|${route.baseUrl}|${route.token}`)
+    .sort()
+    .join(';');
 
-    // Solo se toca lo que cambió: un servidor cuya URL sigue igual conserva su
-    // conexión, que es justo lo que evita el parpadeo al recargar la lista.
-    for (const serverId of [...openSockets.keys()]) {
-      if (!targets.has(serverId)) {
-        drop(serverId);
-      }
+  // Lifecycle effect: only tears down all sockets on background / unmount, and
+  // listens for OS network changes while active.
+  useEffect(() => {
+    const openSockets = sockets.current;
+    const openTimers = timers.current;
+    const openAttempts = attempts.current;
+    const openWired = wiredKeys.current;
+    if (!active) {
+      return;
     }
-    for (const [serverId, target] of targets) {
-      if (!openSockets.has(serverId)) {
-        connect(serverId, target.baseUrl, target.token);
-      }
-    }
+    const epoch = ++lifecycleEpoch.current;
+    networkDown.current = false;
 
     // Al cambiar de red los sockets viajan por la anterior y pueden tardar en
     // darse cuenta de que murieron: se abren de nuevo al momento. Si además
-    // cambia la ruta (local ↔ remota), el sondeo la corrige y este efecto
-    // vuelve a correr con la nueva.
+    // cambia la ruta (local ↔ remota), el sondeo la corrige y el efecto de
+    // reconciliación reconecta solo ese host.
     const offNetwork = onNetworkChange(transport => {
-      if (disposed) {
+      if (epoch !== lifecycleEpoch.current) {
         return;
       }
-      for (const [serverId, target] of targets) {
+      networkDown.current = transport === 'none';
+      for (const [serverId, target] of latestTargets.current) {
         drop(serverId);
-        attempts.current.set(serverId, 0);
+        openAttempts.set(serverId, 0);
         if (transport !== 'none') {
-          connect(serverId, target.baseUrl, target.token);
+          connect(serverId, target.baseUrl, target.token, epoch);
         }
       }
     });
@@ -232,14 +231,63 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     // el `onopen`. Eso también cubre lo que antes resolvía un reinicio al
     // volver: Android deja sockets medio abiertos al bloquear la pantalla.
     return () => {
-      disposed = true;
+      lifecycleEpoch.current += 1;
       offNetwork();
-      for (const serverId of [...openSockets.keys()]) {
+      const ids = new Set([
+        ...openSockets.keys(),
+        ...openTimers.keys(),
+        ...openWired.keys(),
+      ]);
+      for (const serverId of ids) {
         drop(serverId);
         openAttempts.set(serverId, 0);
       }
     };
-  }, [wiring, bump, active]);
+  }, [active, drop, connect]);
+
+  // Reconciliation effect: only touches hosts whose route or token changed, so
+  // another host going online/offline never drops stable sockets.
+  useEffect(() => {
+    if (!active) {
+      return;
+    }
+    const epoch = lifecycleEpoch.current;
+    const targets = new Map(
+      wiring
+        .split(';')
+        .filter(chunk => chunk.length > 0)
+        .map(chunk => {
+          const [id, baseUrl, token] = chunk.split('|');
+          return [id ?? '', { baseUrl: baseUrl ?? '', token: token ?? '' }] as const;
+        }),
+    );
+    latestTargets.current = targets;
+
+    const existingIds = new Set([
+      ...sockets.current.keys(),
+      ...timers.current.keys(),
+      ...wiredKeys.current.keys(),
+    ]);
+    for (const serverId of existingIds) {
+      const target = targets.get(serverId);
+      const nextKey = target ? `${target.baseUrl}|${target.token}` : undefined;
+      if (nextKey === undefined || wiredKeys.current.get(serverId) !== nextKey) {
+        drop(serverId);
+        attempts.current.set(serverId, 0);
+      }
+    }
+
+    if (networkDown.current) {
+      return;
+    }
+
+    for (const [serverId, target] of targets) {
+      const nextKey = `${target.baseUrl}|${target.token}`;
+      if (wiredKeys.current.get(serverId) !== nextKey) {
+        connect(serverId, target.baseUrl, target.token, epoch);
+      }
+    }
+  }, [wiring, active, drop, connect]);
 
   const subscribe = useCallback(
     /**

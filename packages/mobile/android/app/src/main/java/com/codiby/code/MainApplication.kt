@@ -27,6 +27,7 @@ class MainApplication : Application(), ReactApplication {
 
   override fun onCreate() {
     super.onCreate()
+    MobileHttpClient.install(applicationContext)
     loadReactNative(this)
   }
 }

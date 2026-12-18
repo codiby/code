@@ -6,6 +6,7 @@ import com.facebook.react.defaults.DefaultNewArchitectureEntryPoint.fabricEnable
 import com.facebook.react.defaults.DefaultReactActivityDelegate
 
 class MainActivity : ReactActivity() {
+  private var wasPaused = false
 
   /**
    * Returns the name of the main component registered from JavaScript. This is used to schedule
@@ -20,12 +21,24 @@ class MainActivity : ReactActivity() {
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       DefaultReactActivityDelegate(this, mainComponentName, fabricEnabled)
 
+  override fun onPause() {
+    wasPaused = true
+    super.onPause()
+  }
+
   /**
    * In the front is where Android always lets Phone access take the
    * foreground; after a reboot the service could not do it on its own.
+   *
+   * Also evicts idle pooled HTTP sockets after returning from background/Doze
+   * so the first probe never reuses a NAT-dropped HTTP/2 connection.
    */
   override fun onResume() {
     super.onResume()
+    if (wasPaused) {
+      wasPaused = false
+      MobileHttpClient.evictIdle()
+    }
     com.codiby.code.agent.PhoneAgentService.instance?.ensureKeepAlive()
   }
 }

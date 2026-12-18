@@ -5,6 +5,7 @@ export type Transport = 'wifi' | 'cellular' | 'other' | 'none' | 'unknown';
 
 interface NativeNetworkEvents {
   current(): Promise<string>;
+  evictIdleConnections?(): Promise<void>;
   addListener(eventName: string): void;
   removeListeners(count: number): void;
 }
@@ -43,6 +44,22 @@ export async function currentTransport(): Promise<Transport> {
     return asTransport(await native()?.current());
   } catch {
     return 'unknown';
+  }
+}
+
+/**
+ * Drops idle pooled HTTP sockets on Android (OkHttp).
+ *
+ * On 5G cellular behind Cloudflare (HTTP/2), carrier NAT can silently drop an
+ * idle TCP flow; aborting a `fetch` only sends HTTP/2 `RST_STREAM` and leaves
+ * the dead connection in the pool. Evicting idle sockets forces the next probe
+ * onto a fresh TCP connection.
+ */
+export async function evictIdleConnections(): Promise<void> {
+  try {
+    await native()?.evictIdleConnections?.();
+  } catch {
+    // Non-Android or older native build without the method.
   }
 }
 

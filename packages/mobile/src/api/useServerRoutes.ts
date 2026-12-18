@@ -2,7 +2,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 import type { RoutePath, ServerEntry } from '../config/servers';
-import { currentTransport, isPrivateUrl, onNetworkChange, type Transport } from './network';
+import {
+  currentTransport,
+  evictIdleConnections,
+  isPrivateUrl,
+  onNetworkChange,
+  type Transport,
+} from './network';
 import { useAppActive } from './useAppActive';
 
 /** Por dónde entró cada servidor la última vez, para no empezar a ciegas. */
@@ -17,8 +23,14 @@ const LAST_ROUTES_KEY = 'codiby.last-routes';
  */
 const LOCAL_TIMEOUT_MS = 1_500;
 
-/** El respaldo sale a internet, así que merece más paciencia. */
-const REMOTE_TIMEOUT_MS = 6_000;
+/**
+ * Per-attempt timeout for the remote route.
+ *
+ * A healthy Cloudflare / Funnel `/health` answers in ~150–400 ms; 3.5 s gives
+ * plenty of slack on slow cellular while still leaving room to evict a stale
+ * pooled HTTP/2 socket and retry once within ~7 s total.
+ */
+const REMOTE_TIMEOUT_MS = 3_500;
 
 /**
  * Cada cuánto se reintenta la local cuando ya se cayó al respaldo. Solo con la
@@ -44,11 +56,17 @@ export type ServerRoutes = Readonly<Record<string, ServerRoute>>;
  * `/health` es pública, así que sirve de sonda sin arrastrar el token ni las
  * 607 sesiones de `/sessions` solo para saber si la máquina está viva.
  */
-async function probe(url: string, timeoutMs: number): Promise<number | null> {
-  if (url.length === 0) {
+async function probe(
+  url: string,
+  timeoutMs: number,
+  outerSignal?: AbortSignal,
+): Promise<number | null> {
+  if (url.length === 0 || outerSignal?.aborted) {
     return null;
   }
   const controller = new AbortController();
+  const onOuterAbort = () => controller.abort();
+  outerSignal?.addEventListener('abort', onOuterAbort, { once: true });
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const started = Date.now();
   try {
@@ -61,12 +79,39 @@ async function probe(url: string, timeoutMs: number): Promise<number | null> {
     return null;
   } finally {
     clearTimeout(timer);
+    outerSignal?.removeEventListener('abort', onOuterAbort);
   }
+}
+
+/**
+ * Probes a remote URL, evicting idle pooled sockets and retrying once if the
+ * first attempt fails. This recovers from a silently blackholed HTTP/2
+ * connection on cellular NAT instead of dropping the host to Offline.
+ */
+async function probeRemote(
+  url: string,
+  timeoutMs: number,
+  outerSignal?: AbortSignal,
+  shouldRetry: () => boolean = () => true,
+): Promise<number | null> {
+  if (url.length === 0 || outerSignal?.aborted) {
+    return null;
+  }
+  const first = await probe(url, timeoutMs, outerSignal);
+  if (first !== null || outerSignal?.aborted || !shouldRetry()) {
+    return first;
+  }
+  await evictIdleConnections();
+  if (outerSignal?.aborted || !shouldRetry()) {
+    return null;
+  }
+  return probe(url, timeoutMs, outerSignal);
 }
 
 async function resolve(
   server: ServerEntry,
   transport: Transport = 'unknown',
+  outerSignal?: AbortSignal,
 ): Promise<{ baseUrl: string; path: RoutePath | null; latencyMs: number | null }> {
   const local = server.localUrl;
   const remote = server.remoteUrl;
@@ -74,16 +119,16 @@ async function resolve(
   // Con datos móviles una IP de la LAN no contesta: esperar su 1,5 s solo
   // retrasaba el respaldo. Si no hay respaldo, se prueba igual.
   if (server.mode === 'auto' && transport === 'cellular' && isPrivateUrl(local) && remote.length > 0) {
-    const ms = await probe(remote, REMOTE_TIMEOUT_MS);
+    const ms = await probeRemote(remote, REMOTE_TIMEOUT_MS, outerSignal);
     return { baseUrl: ms === null ? '' : remote, path: ms === null ? null : 'remote', latencyMs: ms };
   }
 
   if (server.mode === 'local') {
-    const ms = await probe(local, LOCAL_TIMEOUT_MS);
+    const ms = await probe(local, LOCAL_TIMEOUT_MS, outerSignal);
     return { baseUrl: ms === null ? '' : local, path: ms === null ? null : 'local', latencyMs: ms };
   }
   if (server.mode === 'remote') {
-    const ms = await probe(remote, REMOTE_TIMEOUT_MS);
+    const ms = await probeRemote(remote, REMOTE_TIMEOUT_MS, outerSignal);
     return { baseUrl: ms === null ? '' : remote, path: ms === null ? null : 'remote', latencyMs: ms };
   }
 
@@ -91,13 +136,20 @@ async function resolve(
   // completo ANTES de empezar siquiera a preguntar por el respaldo: hasta 7,5 s
   // mirando una pantalla vacía. En paralelo el total es el del más lento de los
   // dos, no la suma.
-  const localPromise = probe(local, LOCAL_TIMEOUT_MS);
-  const remotePromise = probe(remote, REMOTE_TIMEOUT_MS);
+  let localWon = false;
+  const localPromise = probe(local, LOCAL_TIMEOUT_MS, outerSignal);
+  const remotePromise = probeRemote(
+    remote,
+    REMOTE_TIMEOUT_MS,
+    outerSignal,
+    () => !localWon,
+  );
 
   // Se espera a la local antes de mirar la otra, pero ambas ya están en vuelo:
   // cuando la local falla, la respuesta del respaldo suele estar lista.
   const localMs = await localPromise;
   if (localMs !== null) {
+    localWon = true;
     return { baseUrl: local, path: 'local', latencyMs: localMs };
   }
   const remoteMs = await remotePromise;
@@ -141,6 +193,7 @@ export function useServerRoutes(
     }
     let cancelled = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
+    let runController: AbortController | null = null;
     // Un sondeo empezado en la red anterior puede terminar después del nuevo:
     // solo cuenta el último que se lanzó.
     let generation = 0;
@@ -170,7 +223,8 @@ export function useServerRoutes(
       setRoutes(previous => {
         const next: Record<string, ServerRoute> = { ...previous };
         for (const server of serversRef.current) {
-          if (next[server.id]?.baseUrl) {
+          const existing = next[server.id];
+          if (existing?.baseUrl || existing?.isProbing === false) {
             continue;
           }
           const path = server.mode === 'auto' ? remembered[server.id] : server.mode;
@@ -193,6 +247,9 @@ export function useServerRoutes(
 
     const run = async () => {
       const mine = ++generation;
+      runController?.abort();
+      const controller = new AbortController();
+      runController = controller;
       const current = serversRef.current;
 
       setRoutes(previous => {
@@ -211,28 +268,34 @@ export function useServerRoutes(
         return next;
       });
 
-      // En paralelo: un servidor caído tarda 1,5 s en rendirse y en serie
-      // esos tiempos se suman antes de poder pintar nada.
+      // Each host publishes its own result as soon as it answers so an offline
+      // peer waiting out its timeout never holds back healthy hosts.
       const transport = await currentTransport();
+      if (cancelled || mine !== generation) {
+        return;
+      }
       const results = await Promise.all(
-        current.map(async server => ({ server, ...(await resolve(server, transport)) })),
+        current.map(async server => {
+          const resolved = await resolve(server, transport, controller.signal);
+          if (!cancelled && mine === generation) {
+            setRoutes(previous => ({
+              ...previous,
+              [server.id]: {
+                server,
+                baseUrl: resolved.baseUrl,
+                token: server.token,
+                path: resolved.path,
+                latencyMs: resolved.latencyMs,
+                isProbing: false,
+              },
+            }));
+          }
+          return { server, ...resolved };
+        }),
       );
       if (cancelled || mine !== generation) {
         return;
       }
-
-      const next: Record<string, ServerRoute> = {};
-      for (const item of results) {
-        next[item.server.id] = {
-          server: item.server,
-          baseUrl: item.baseUrl,
-          token: item.server.token,
-          path: item.path,
-          latencyMs: item.latencyMs,
-          isProbing: false,
-        };
-      }
-      setRoutes(next);
 
       // Se guarda la ruta ganadora para que el próximo arranque no empiece a
       // ciegas. Solo las que respondieron: recordar un fallo no sirve de nada.
@@ -268,6 +331,7 @@ export function useServerRoutes(
     run();
     return () => {
       cancelled = true;
+      runController?.abort();
       offNetwork();
       if (timer !== null) {
         clearTimeout(timer);
