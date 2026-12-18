@@ -19,8 +19,16 @@ export interface ServerRoute {
 
 export type ServerRoutes = Readonly<Record<string, ServerRoute>>;
 
-/** Rutas a partir de los hosts: solo los que están en línea tienen URL. */
-export function routesFor(servers: readonly ServerEntry[], isLoading: boolean): ServerRoutes {
+/**
+ * Rutas a partir de los hosts: solo los que están en línea tienen URL. Con un
+ * canal directo abierto (p2p/manager.ts) la ruta dice `direct`: la URL es la
+ * misma y la capa de red decide por dónde va.
+ */
+export function routesFor(
+  servers: readonly ServerEntry[],
+  isLoading: boolean,
+  isDirect: (hostId: string) => boolean = () => false,
+): ServerRoutes {
   const routes: Record<string, ServerRoute> = {};
   for (const server of servers) {
     const online = server.status === 'online';
@@ -28,7 +36,7 @@ export function routesFor(servers: readonly ServerEntry[], isLoading: boolean): 
       server,
       baseUrl: online ? server.baseUrl : '',
       token: server.token,
-      path: online ? 'hub' : null,
+      path: online ? (isDirect(server.id) ? 'direct' : 'hub') : null,
       latencyMs: null,
       isProbing: isLoading && !online,
     };

@@ -4,7 +4,7 @@ import { hostBaseUrl, type HostStatus, type HubConfig, type HubHost } from './hu
  * Por dónde se llega a un host. Desde que todo pasa por el hub (docs/hub.md)
  * hay una sola ruta; el tipo queda para las pantallas que pintan el punto.
  */
-export type RoutePath = 'hub';
+export type RoutePath = 'hub' | 'direct';
 
 /**
  * Un host enlazado al hub. Los da `GET /hosts` del hub; ya no se configuran a
@@ -23,6 +23,8 @@ export interface ServerEntry {
   readonly token: string;
   /** Agentes que el host ofrece (`codiby --setup`); vacío si no lo dijo. */
   readonly providers: readonly string[];
+  /** Llave del host, para comprobar su firma en el canal directo. */
+  readonly publicKey?: string;
 }
 
 export const SERVER_COLORS = [
@@ -76,7 +78,7 @@ export function routeState(
   if (!hasUrl) {
     return { dot: 'down', label: isProbing ? 'connecting' : 'offline' };
   }
-  return { dot: 'local', label: 'online' };
+  return { dot: 'local', label: _path === 'direct' ? 'direct' : 'online' };
 }
 
 /** Para la línea de resumen: `ryzen9…ts.net:10000` en vez de la URL entera. */
@@ -109,6 +111,7 @@ export function serversFromHosts(hub: Pick<HubConfig, 'url' | 'token'>, hosts: r
       baseUrl: hostBaseUrl(hub.url, host.id),
       token: hub.token,
       providers: host.providers,
+      publicKey: host.publicKey,
     }));
 }
 

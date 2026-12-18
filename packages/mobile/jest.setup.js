@@ -41,3 +41,10 @@ jest.mock('react-native-camera-kit', () => ({
   Camera: () => null,
   CameraType: { Back: 'back', Front: 'front' },
 }));
+
+// Direct channels (src/p2p/manager.ts): never connect under Jest.
+jest.mock('react-native-webrtc', () => ({
+  RTCPeerConnection: jest.fn(),
+  RTCSessionDescription: jest.fn(),
+  RTCIceCandidate: jest.fn(),
+}));

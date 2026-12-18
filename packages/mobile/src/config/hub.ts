@@ -31,6 +31,8 @@ export interface HubHost {
   readonly version: string | null;
   readonly providers: readonly string[];
   readonly lastSeenAt: number | null;
+  /** The host's key: it signs its end of a direct channel (p2p/manager.ts). */
+  readonly publicKey: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -204,6 +206,7 @@ function parseHost(value: unknown): HubHost | null {
     version: typeof h.version === 'string' ? h.version : null,
     providers: Array.isArray(h.providers) ? h.providers.filter((p): p is string => typeof p === 'string') : [],
     lastSeenAt: typeof h.lastSeenAt === 'number' ? h.lastSeenAt : null,
+    publicKey: typeof h.publicKey === 'string' ? h.publicKey : '',
   };
 }
 

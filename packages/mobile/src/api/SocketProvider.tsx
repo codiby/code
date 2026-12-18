@@ -11,6 +11,7 @@ import {
 import { toSocketUrl } from './client';
 import { onNetworkChange } from './network';
 import { useAppActive } from './useAppActive';
+import { directFor } from '../p2p/manager';
 import { useServers } from '../config/ServerConfigContext';
 
 export type SocketStatus = 'connecting' | 'open' | 'closed';
@@ -82,7 +83,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   /** serverId → `${baseUrl}|${token}` currently wired on that socket. */
   const wiredKeys = useRef(new Map<string, string>());
   const latestTargets = useRef(
-    new Map<string, { readonly baseUrl: string; readonly token: string }>(),
+    new Map<string, { readonly baseUrl: string; readonly token: string; readonly path: string }>(),
   );
   /** Incremented whenever the provider suspends or unmounts to ignore stale callbacks. */
   const lifecycleEpoch = useRef(0);
@@ -123,13 +124,17 @@ export function SocketProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const connect = useCallback(
-    (serverId: string, baseUrl: string, token: string, epoch: number) => {
+    (serverId: string, baseUrl: string, token: string, epoch: number, path = '') => {
       if (epoch !== lifecycleEpoch.current) {
         return;
       }
-      const key = `${baseUrl}|${token}`;
+      const key = `${baseUrl}|${token}|${path}`;
       wiredKeys.current.set(serverId, key);
-      const socket = new WebSocket(toSocketUrl(baseUrl, token));
+      // Over the host's direct channel when it is up, else through the hub.
+      const direct = directFor(baseUrl);
+      const socket = direct !== null
+        ? (direct.openSocket('/ws') as unknown as WebSocket)
+        : new WebSocket(toSocketUrl(baseUrl, token));
       sockets.current.set(serverId, socket);
       setStatus(serverId, 'connecting');
 
@@ -189,9 +194,11 @@ export function SocketProvider({ children }: { children: ReactNode }) {
 
   // Las rutas cambian de identidad en cada render del proveedor; solo su
   // contenido debe provocar reconexión.
+  // The path is part of the key: a direct channel opening (or dropping)
+  // rewires that host's socket onto it (or back onto the hub).
   const wiring = Object.values(routes)
     .filter(route => route.baseUrl.length > 0)
-    .map(route => `${route.server.id}|${route.baseUrl}|${route.token}`)
+    .map(route => `${route.server.id}|${route.baseUrl}|${route.token}|${route.path ?? ''}`)
     .sort()
     .join(';');
 
@@ -221,7 +228,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         drop(serverId);
         openAttempts.set(serverId, 0);
         if (transport !== 'none') {
-          connect(serverId, target.baseUrl, target.token, epoch);
+          connect(serverId, target.baseUrl, target.token, epoch, target.path);
         }
       }
     });
@@ -257,8 +264,8 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         .split(';')
         .filter(chunk => chunk.length > 0)
         .map(chunk => {
-          const [id, baseUrl, token] = chunk.split('|');
-          return [id ?? '', { baseUrl: baseUrl ?? '', token: token ?? '' }] as const;
+          const [id, baseUrl, token, path] = chunk.split('|');
+          return [id ?? '', { baseUrl: baseUrl ?? '', token: token ?? '', path: path ?? '' }] as const;
         }),
     );
     latestTargets.current = targets;
@@ -270,7 +277,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     ]);
     for (const serverId of existingIds) {
       const target = targets.get(serverId);
-      const nextKey = target ? `${target.baseUrl}|${target.token}` : undefined;
+      const nextKey = target ? `${target.baseUrl}|${target.token}|${target.path}` : undefined;
       if (nextKey === undefined || wiredKeys.current.get(serverId) !== nextKey) {
         drop(serverId);
         attempts.current.set(serverId, 0);
@@ -282,9 +289,9 @@ export function SocketProvider({ children }: { children: ReactNode }) {
     }
 
     for (const [serverId, target] of targets) {
-      const nextKey = `${target.baseUrl}|${target.token}`;
+      const nextKey = `${target.baseUrl}|${target.token}|${target.path}`;
       if (wiredKeys.current.get(serverId) !== nextKey) {
-        connect(serverId, target.baseUrl, target.token, epoch);
+        connect(serverId, target.baseUrl, target.token, epoch, target.path);
       }
     }
   }, [wiring, active, drop, connect]);

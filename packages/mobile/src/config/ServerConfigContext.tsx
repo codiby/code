@@ -15,6 +15,7 @@ import { syncShareTargets } from '../lib/shareTargets';
 import { useAppActive } from '../api/useAppActive';
 import { onNetworkChange } from '../api/network';
 import { routesFor, type ServerRoutes } from '../api/useServerRoutes';
+import { closeAllDirect, closeDirect, directState, ensureDirect, onDirectChange, setDirectHub } from '../p2p/manager';
 import {
   clearHubConfig,
   createCode,
@@ -32,6 +33,8 @@ import { serializeServers, serversFromHosts, type ServerEntry } from './servers'
 export const SERVERS_KEY = 'codiby.servers';
 /** Con la app al frente, cada cuánto se vuelve a preguntar al hub. */
 export const HOSTS_POLL_MS = 15_000;
+/** A host whose direct channel failed is tried again after this long. */
+const DIRECT_RETRY_MS = 60_000;
 
 export interface ServersValue {
   /** Los hosts enlazados al hub. */
@@ -133,8 +136,42 @@ export function ServerConfigProvider({ children }: { children: ReactNode }) {
     };
   }, [hub, active, refresh]);
 
+  // Direct channels (docs/hub.md, "P2P"): tried with every online host while
+  // the app is in front; requests fall back to the hub whenever one is down.
+  const [directRevision, setDirectRevision] = useState(0);
+  useEffect(() => onDirectChange(() => setDirectRevision(v => v + 1)), []);
+  const lastTry = useRef(new Map<string, number>());
+  useEffect(() => {
+    setDirectHub(hub?.url ?? '');
+    if (hub === null || !active) {
+      closeAllDirect();
+      return;
+    }
+    const now = Date.now();
+    for (const server of servers) {
+      if (server.status !== 'online') {
+        closeDirect(server.id);
+        continue;
+      }
+      const state = directState(server.id);
+      if (state === 'direct' || state === 'connecting') {
+        continue;
+      }
+      if (now - (lastTry.current.get(server.id) ?? 0) < DIRECT_RETRY_MS) {
+        continue;
+      }
+      lastTry.current.set(server.id, now);
+      ensureDirect(hub, server);
+    }
+  }, [hub, active, servers, directRevision]);
+
   const isLoaded = hubLoaded && (hub === null || hostsLoaded);
-  const routes = useMemo(() => routesFor(servers, !hostsLoaded), [servers, hostsLoaded]);
+  const routes = useMemo(
+    () => routesFor(servers, !hostsLoaded, id => directState(id) === 'direct'),
+    // directRevision: a channel opened or closed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [servers, hostsLoaded, directRevision],
+  );
 
   useEffect(() => {
     if (isLoaded) {
