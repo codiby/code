@@ -7,12 +7,10 @@ import android.os.Build
 import android.os.Bundle
 import android.service.voice.VoiceInteractionSession
 import android.service.voice.VoiceInteractionSessionService
-import com.codiby.code.MainActivity
 
 /**
- * The assist gesture (long-press home or power, "Hey…" hardware buttons)
- * opens Codiby on its direct chat with the hub's agent: `codiby://assist`
- * reaches JavaScript as a Linking URL (App.tsx).
+ * The assist gesture (side key, long-press home) opens Codiby's panel over
+ * the current app (AssistActivity): listen, send to the hub's agent, answer.
  */
 class CodibyVoiceSessionService : VoiceInteractionSessionService() {
   override fun onNewSession(args: Bundle?): VoiceInteractionSession = AssistSession(this)
@@ -20,10 +18,11 @@ class CodibyVoiceSessionService : VoiceInteractionSessionService() {
   private class AssistSession(context: Context) : VoiceInteractionSession(context) {
     override fun onShow(args: Bundle?, showFlags: Int) {
       super.onShow(args, showFlags)
-      val intent = Intent(context, MainActivity::class.java).apply {
+      // The panel over the current app (AssistActivity), not the full app.
+      val intent = Intent(context, AssistActivity::class.java).apply {
         action = Intent.ACTION_VIEW
         data = Uri.parse("codiby://assist")
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
       }
       if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
         startAssistantActivity(intent)

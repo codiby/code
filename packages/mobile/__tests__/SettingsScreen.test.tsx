@@ -44,6 +44,7 @@ jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
 }));
 jest.mock('@react-native-clipboard/clipboard', () => ({ setString: jest.fn() }));
+jest.mock('../src/components/VoiceSection', () => ({ VoiceSection: () => null }));
 
 beforeEach(() => {
   jest.clearAllMocks();

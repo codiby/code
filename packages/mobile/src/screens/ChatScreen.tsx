@@ -27,6 +27,7 @@ import { invalidateHome } from '../api/home';
 import { LATEST_SEQ, fetchMessages, sendMessage } from '../api/messages';
 import { readMessages, writeMessages } from '../api/messageStore';
 import { fetchProviderModels, PROVIDERS, type ProviderModel, type ProviderName } from '../api/providers';
+import { DIRECT_MODEL_KEY, DIRECT_PROVIDER_KEY, savedDirectChoice } from '../api/directChoice';
 import {
   createSession,
   deleteSession,
@@ -57,18 +58,6 @@ interface ChatScreenProps {
   readonly onBack: () => void;
 }
 
-const DIRECT_PROVIDER_KEY = 'codiby.direct-provider';
-const DIRECT_MODEL_KEY = 'codiby.direct-model';
-
-/** The direct chat's agent: Claude unless the user picked another. */
-async function savedDirectChoice(): Promise<{ provider: ProviderName; model: string | null }> {
-  const [provider, model] = await Promise.all([
-    AsyncStorage.getItem(DIRECT_PROVIDER_KEY).catch(() => null),
-    AsyncStorage.getItem(DIRECT_MODEL_KEY).catch(() => null),
-  ]);
-  const p = PROVIDERS.find(x => x === provider) ?? 'claude';
-  return { provider: p, model: p === provider ? model || null : null };
-}
 
 async function savedProvider() {
   return (await savedDirectChoice()).provider;

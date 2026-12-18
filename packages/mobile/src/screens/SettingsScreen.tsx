@@ -5,6 +5,7 @@ import { Alert, Linking, Platform, Pressable, Text, View } from 'react-native';
 import { ExecApprovals } from '../components/ExecApprovals';
 import { HostCard } from '../components/HostCard';
 import { PhoneAccessSection } from '../components/PhoneAccessSection';
+import { VoiceSection } from '../components/VoiceSection';
 import {
   loadThemePreference,
   saveThemePreference,
@@ -223,9 +224,9 @@ export function SettingsScreen() {
               Phone assistant
             </Text>
             <Text className="mb-3 text-xs leading-5 text-slate-500">
-              Make Codiby your digital assistant: holding the home or power
-              button opens the direct chat with your hub's agent. Pick Codiby
-              under Digital assistant app.
+              Make Codiby your digital assistant: holding the side key opens a
+              voice panel over any app that talks to your hub's agent. Pick
+              Codiby under Digital assistant app.
             </Text>
             <Pressable
               accessibilityRole="button"
@@ -238,6 +239,7 @@ export function SettingsScreen() {
             >
               <Text className="text-xs font-semibold text-slate-600">Choose the assistant app</Text>
             </Pressable>
+            <VoiceSection />
           </>
         ) : null}
         <Pressable

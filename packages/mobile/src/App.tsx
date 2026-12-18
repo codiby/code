@@ -319,6 +319,41 @@ function AppContent() {
     [openSession, openSessionAnimated],
   );
 
+  // "Open in app" from the voice panel: codiby://open?host=…&session=…. The
+  // host's route may not be known yet right after launch, so it waits for it.
+  const { routes } = useServers();
+  const [linkedOpen, setLinkedOpen] = useState<{ serverId: string; sessionId: string } | null>(null);
+  useEffect(() => {
+    const go = (url: string | null | undefined) => {
+      const match = url?.match(/^codiby:\/\/open\?(.*)$/);
+      if (!match) {
+        return;
+      }
+      const params = new Map(
+        match[1]!.split('&').map(pair => {
+          const [k, v = ''] = pair.split('=');
+          return [k!, decodeURIComponent(v)] as const;
+        }),
+      );
+      const serverId = params.get('host');
+      const sessionId = params.get('session');
+      if (serverId && sessionId) {
+        setLinkedOpen({ serverId, sessionId });
+      }
+    };
+    Linking.getInitialURL().then(go).catch(() => undefined);
+    const sub = Linking.addEventListener('url', event => go(event.url));
+    return () => sub.remove();
+  }, []);
+  useEffect(() => {
+    const route = linkedOpen ? routes[linkedOpen.serverId] : undefined;
+    if (!linkedOpen || !route?.baseUrl) {
+      return;
+    }
+    setLinkedOpen(null);
+    openOnServer({ ...linkedOpen, baseUrl: route.baseUrl, token: route.token });
+  }, [linkedOpen, routes, openOnServer]);
+
   /** Se dispara cuando la conversación ya existe y está medida. */
   const startEnterAnimation = useCallback(() => {
     if (progress.value === 0) {

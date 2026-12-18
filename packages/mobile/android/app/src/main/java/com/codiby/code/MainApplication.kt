@@ -21,6 +21,7 @@ class MainApplication : Application(), ReactApplication {
           add(ShareTargetsPackage())
           add(com.codiby.code.agent.PhoneAgentPackage())
           add(NetworkEventsPackage())
+          add(com.codiby.code.assist.AssistPackage())
         },
     )
   }

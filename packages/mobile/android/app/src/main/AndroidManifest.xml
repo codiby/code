@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Scanning the hub's enrollment QR (screens/EnrollScreen.tsx). -->
     <uses-permission android:name="android.permission.CAMERA" />
+    <!-- Voice input in the assistant panel and the chat (src/voice/). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- Phone access: the "agents can use this phone" status notification. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Phone access reconnects to the hosts as soon as the network is back. -->
@@ -41,11 +43,6 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent-filter>
-        <!-- Opened as the phone's assistant (assist/), and by older assist gestures. -->
-        <intent-filter>
-            <action android:name="android.intent.action.ASSIST" />
-            <category android:name="android.intent.category.DEFAULT" />
-        </intent-filter>
         <intent-filter>
             <action android:name="android.intent.action.VIEW" />
             <category android:name="android.intent.category.DEFAULT" />
@@ -76,6 +73,22 @@
           <action android:name="android.intent.action.SEND_MULTIPLE" />
           <category android:name="android.intent.category.DEFAULT" />
           <data android:mimeType="image/*" />
+        </intent-filter>
+      </activity>
+
+      <!-- The assistant panel over the current app (assist/AssistActivity.kt). -->
+      <activity
+        android:name=".assist.AssistActivity"
+        android:theme="@style/AssistTheme"
+        android:taskAffinity="com.codiby.code.assist"
+        android:launchMode="singleTask"
+        android:excludeFromRecents="true"
+        android:configChanges="keyboard|keyboardHidden|orientation|screenLayout|screenSize|smallestScreenSize|uiMode"
+        android:windowSoftInputMode="adjustResize"
+        android:exported="true">
+        <intent-filter>
+          <action android:name="android.intent.action.ASSIST" />
+          <category android:name="android.intent.category.DEFAULT" />
         </intent-filter>
       </activity>
 
