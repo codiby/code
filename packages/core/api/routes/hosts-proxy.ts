@@ -54,6 +54,13 @@ export function createHostsProxyRouter(): Router {
   router.get('/hub/ice', (c) => Response.json({ iceServers: iceServersFor(c.get('device')!.id) }, { headers: corsHeaders }));
   // Clients that build `${base}/ws` from a host's API base land here.
   router.get('/hosts/:id/api/ws', socket);
+  // Composer dictation on the host (Deepgram, integrations/dictation.ts).
+  router.get('/hosts/:id/api/dictation/ws', (c) => {
+    const hostId = c.req.param('id');
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/dictation/ws', query: forwardedQuery(new URL(c.req.url)) });
+  });
 
   const proxy = async (c: Ctx) => {
     const hostId = c.req.param('id')!;

@@ -306,6 +306,12 @@ export const hubDocs: RouteDocs = {
     description: 'The hub first sends `{t:"session", sid, hostId}`. The device then sends `{t:"offer", sdp, sig}` (sig: its Ed25519 signature of `codiby-rtc:v1\\n<hostId>\\n<sid>\\n<fingerprint>`… with the session id the hub assigns; see link/dc-codec.ts) and `{t:"candidate", candidate, mid}`; it gets `answer` (signed by the host key), `candidate`, `error` and `close`. The data channel then carries link frames.',
     websocket: true,
   },
+  'GET /hosts/:id/api/dictation/ws': {
+    tags: ['Hub proxy'],
+    summary: 'The host\'s composer dictation (WebSocket): PCM16 in, live transcript out',
+    description: 'Same protocol as the host\'s `/dictation/ws` (`?sample_rate=`). Needs the host\'s read permission and Deepgram configured on it.',
+    websocket: true,
+  },
   'GET /hub/ice': {
     tags: ['Hub P2P'],
     summary: 'ICE servers for a direct channel: STUN, and TURN with one-day credentials when the hub has coturn',

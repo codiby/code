@@ -101,6 +101,19 @@ describe('hub link, end to end', () => {
     ws.close();
   });
 
+  test('the host\'s dictation socket opens through the hub', async () => {
+    const ws = new WebSocket(`${hub.base.replace('http', 'ws')}/hosts/${ids.mac}/api/dictation/ws?sample_rate=16000&t=${token}`);
+    const first = await new Promise<any>((resolve, reject) => {
+      ws.onmessage = (e) => resolve(JSON.parse(String(e.data)));
+      ws.onerror = () => reject(new Error('ws failed'));
+      setTimeout(() => reject(new Error('no answer')), 5000);
+    });
+    // The test host has no Deepgram key: the host itself answers that.
+    expect(first).toMatchObject({ type: 'error' });
+    expect(first.message).toContain('Deepgram');
+    ws.close();
+  });
+
   test('a host that takes away write refuses writes from the hub', async () => {
     expect((await hostPost(win, '/hub/permissions/update', { write: false })).status).toBe(200);
     const res = await hubPost(`/hosts/${ids.win}/api/sessions/nope/stop`);

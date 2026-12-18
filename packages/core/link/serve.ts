@@ -13,6 +13,7 @@ import type { WebSocketHandler } from 'bun';
 import type { HostScope } from '../api/openapi';
 import { hostAllows, type HostPermissions, type ScopeLookup } from '../api/scope';
 import { describeClientOrigin } from '../network/client-origin';
+import { parseSampleRate } from '../integrations/dictation';
 import {
   CHUNK_BYTES, CreditReceiver, CreditSender, WsReassembler, responseHeaders, wsDataFrames, type Frame, type FrameOf,
 } from './protocol';
@@ -188,17 +189,28 @@ export class FrameServer {
     }
   }
 
+  /**
+   * The WebSockets a device may open on this host through the hub or a
+   * direct channel: the app's `/ws`, and composer dictation (PCM16 in, live
+   * transcript out, integrations/dictation.ts).
+   */
+  private socketData(path: string, query: string): Record<string, unknown> | null {
+    if (path === '/ws') return { type: 'frontend', origin: describeClientOrigin(null, this.opts.via, null), viaHub: true };
+    if (path === '/dictation/ws') return { type: 'dictation', sampleRate: parseSampleRate(new URLSearchParams(query.replace(/^\?/, '')).get('sample_rate')), viaHub: true };
+    return null;
+  }
+
   private openChannel(f: FrameOf<'ws.open'>): void {
-    const scope = f.path === '/ws' ? this.bridge.scopeOf('GET', '/ws') : null;
-    if (!scope || !hostAllows(this.opts.permissions(), scope)) {
+    const data = this.socketData(f.path, f.query);
+    const scope = data ? this.bridge.scopeOf('GET', f.path) : null;
+    if (!data || !scope || !hostAllows(this.opts.permissions(), scope)) {
       this.send({ t: 'ws.close', ch: f.ch, code: 4403, reason: scope ? this.refusal(scope) : 'Not found' });
       return;
     }
     const ch = f.ch;
     const toHub = new CreditSender<FrameOf<'ws.data'>>((frame) => this.send(frame));
     const socket = new LinkedSocket(
-      // The device is somewhere on the internet, as far as this host knows.
-      { type: 'frontend', origin: describeClientOrigin(null, this.opts.via, null), viaHub: true },
+      data,
       (message) => { for (const { frame, bytes } of wsDataFrames(ch, message)) toHub.send(frame, bytes); },
       (code, reason) => {
         if (!this.channels.delete(ch)) return;
