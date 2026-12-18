@@ -50,9 +50,23 @@ loadThemePreference().then(applyThemePreference);
 interface AssistNative {
   close(): void;
   openInApp(url: string): void;
+  isLocked(): Promise<boolean>;
+  /** Fingerprint or PIN over the panel; true once the phone is unlocked. */
+  unlock(): Promise<boolean>;
 }
 
 const native = NativeModules.CodibyAssist as AssistNative | undefined;
+
+/**
+ * Over the lock screen (Settings → Use while locked), whatever acts for the
+ * owner waits for their fingerprint; unlocked, it goes straight through.
+ */
+async function unlockedOrAsk(): Promise<boolean> {
+  if (!native || !(await native.isLocked().catch(() => false))) {
+    return true;
+  }
+  return native.unlock().catch(() => false);
+}
 
 function close() {
   native?.close();
@@ -322,6 +336,9 @@ export function AssistPanel() {
   });
 
   const openInApp = async () => {
+    if (!(await unlockedOrAsk())) {
+      return;
+    }
     listening.current?.cancel();
     const current = chatRef.current;
     const target = routeRef.current;
@@ -434,8 +451,14 @@ export function AssistPanel() {
             request={permission}
             busy={responding}
             dark={dark}
-            onRespond={allow => {
+            onRespond={async allow => {
               setResponding(true);
+              // Allowing from the lock screen takes the fingerprint; denying
+              // gives the agent nothing, so it never asks.
+              if (allow && !(await unlockedOrAsk())) {
+                setResponding(false);
+                return;
+              }
               // The bridge answers with permission_cancelled, which clears it.
               if (!respondPermission(permission.requestId, allow)) {
                 setResponding(false);

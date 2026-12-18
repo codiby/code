@@ -5,6 +5,7 @@ import { Alert, Linking, Platform, Pressable, Text, View } from 'react-native';
 import { ExecApprovals } from '../components/ExecApprovals';
 import { HostCard } from '../components/HostCard';
 import { PhoneAccessSection } from '../components/PhoneAccessSection';
+import { AssistLockSetting } from '../components/AssistLockSetting';
 import { VoiceSection } from '../components/VoiceSection';
 import {
   loadThemePreference,
@@ -239,6 +240,7 @@ export function SettingsScreen() {
             >
               <Text className="text-xs font-semibold text-slate-600">Choose the assistant app</Text>
             </Pressable>
+            <AssistLockSetting />
             <VoiceSection />
           </>
         ) : null}

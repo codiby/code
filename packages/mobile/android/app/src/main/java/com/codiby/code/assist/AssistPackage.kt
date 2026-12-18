@@ -2,14 +2,62 @@ package com.codiby.code.assist
 
 import com.facebook.react.ReactPackage
 import com.facebook.react.bridge.NativeModule
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.uimanager.ViewManager
 
-/** Lets the assistant panel (AssistActivity) close itself from JavaScript. */
+/** Lets the assistant panel (AssistActivity) close itself, leave for the app and unlock. */
 class AssistModule(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
   override fun getName() = "CodibyAssist"
+
+  companion object {
+    private const val PREFS = "codiby_assist"
+    private const val WHEN_LOCKED = "when_locked"
+
+    /** Whether the panel may open over the lock screen. */
+    fun whenLocked(context: android.content.Context): Boolean =
+        context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).getBoolean(WHEN_LOCKED, false)
+  }
+
+  @ReactMethod
+  fun getWhenLocked(promise: Promise) {
+    promise.resolve(whenLocked(context))
+  }
+
+  @ReactMethod
+  fun setWhenLocked(enabled: Boolean, promise: Promise) {
+    context.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE).edit().putBoolean(WHEN_LOCKED, enabled).apply()
+    promise.resolve(null)
+  }
+
+  @ReactMethod
+  fun isLocked(promise: Promise) {
+    val keyguard = context.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+    promise.resolve(keyguard.isKeyguardLocked)
+  }
+
+  /**
+   * Asks for the fingerprint (or PIN) over the panel and resolves whether the
+   * phone was unlocked. Already unlocked resolves true at once.
+   */
+  @ReactMethod
+  fun unlock(promise: Promise) {
+    val activity = context.currentActivity
+    val keyguard = context.getSystemService(android.content.Context.KEYGUARD_SERVICE) as android.app.KeyguardManager
+    if (!keyguard.isKeyguardLocked) return promise.resolve(true)
+    if (activity == null || android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) {
+      return promise.resolve(false)
+    }
+    activity.runOnUiThread {
+      keyguard.requestDismissKeyguard(activity, object : android.app.KeyguardManager.KeyguardDismissCallback() {
+        override fun onDismissSucceeded() { promise.resolve(true) }
+        override fun onDismissCancelled() { promise.resolve(false) }
+        override fun onDismissError() { promise.resolve(false) }
+      })
+    }
+  }
 
   @ReactMethod
   fun close() {

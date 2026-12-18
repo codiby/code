@@ -12,6 +12,18 @@ import com.facebook.react.defaults.DefaultReactActivityDelegate
  */
 class AssistActivity : ReactActivity() {
   override fun getMainComponentName() = "CodibyAssist"
+
+  /**
+   * Over the lock screen only when the owner turned it on (Settings → Phone
+   * assistant). Locked, approvals ask for the fingerprint first
+   * ([AssistModule.unlock]).
+   */
+  override fun onCreate(savedInstanceState: android.os.Bundle?) {
+    super.onCreate(savedInstanceState)
+    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O_MR1) {
+      setShowWhenLocked(AssistModule.whenLocked(this))
+    }
+  }
   override fun createReactActivityDelegate(): ReactActivityDelegate =
       com.codiby.code.SharedHostDelegate(this, mainComponentName, fabricEnabled)
 }
