@@ -9,7 +9,7 @@
 import { emitHostEvent } from '../link/events';
 import { turnTracker } from '../session/checklist';
 import { randomUUID } from 'crypto';
-import { ACCEPT_EDITS_TOOLS, ALWAYS_AUTO_APPROVE_TOOLS, MAIN_SESSION_ID, PLAN_DENY_TOOLS, PLAN_READ_ONLY_TOOLS, touchesProtectedPath, USER_INTERACTION_TOOLS } from '../config/config';
+import { ACCEPT_EDITS_TOOLS, ALWAYS_AUTO_APPROVE_TOOLS, HOST_READ_TOOLS, MAIN_SESSION_ID, PLAN_DENY_TOOLS, PLAN_READ_ONLY_TOOLS, touchesProtectedPath, USER_INTERACTION_TOOLS } from '../config/config';
 import { log, logError } from '../lib/logger';
 import { isGrantedRead } from '../session/granted-paths';
 import { isWorkspaceRead } from '../session/workspace';
@@ -23,6 +23,7 @@ import { emitAgentToolUse, emitApprovalRequested, emitApprovalResolved, evaluate
 import { handleAgentProviderError, handleAgentTurnComplete } from '../agent/dispatch';
 import { applyTaskEvent, pruneTasks, seedFromSnapshot, settleRunningTasks } from '../session/tasks';
 import type { PermissionDecision, PermissionRequestDetail, ProviderEvents, TurnCompleteInfo } from './types';
+import { HUB_AGENT_AUTO_APPROVE, isHubAgent } from './hub-agent';
 
 export type BridgeDeps = {
   broadcastToSession: (sessionId: string, msg: object) => void;
@@ -278,6 +279,8 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       const willAutoApprove = policyPreview
         ? policyPreview.action === 'allow'
         : ALWAYS_AUTO_APPROVE_TOOLS.has(tool.name) ||
+          HOST_READ_TOOLS.has(tool.name) ||
+          (isHubAgent() && HUB_AGENT_AUTO_APPROVE.has(tool.name)) ||
           isGrantedRead(session, tool.name, toolInput) ||
           (!USER_INTERACTION_TOOLS.has(tool.name) && (
             mode === 'bypassPermissions' ||
@@ -416,6 +419,8 @@ export function createBridgeEvents(session: Session, deps: BridgeDeps): Provider
       // pre-approved by the act of sending it.
       const shouldAutoAccept =
         ALWAYS_AUTO_APPROVE_TOOLS.has(req.toolName) ||
+        HOST_READ_TOOLS.has(req.toolName) ||
+        (isHubAgent() && HUB_AGENT_AUTO_APPROVE.has(req.toolName)) ||
         isGrantedRead(session, req.toolName, inputRecord) ||
         isWorkspaceRead(session, req.toolName, inputRecord) ||
         (!USER_INTERACTION_TOOLS.has(req.toolName) && (

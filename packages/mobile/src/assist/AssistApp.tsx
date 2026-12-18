@@ -30,8 +30,9 @@ import { sendMessage } from '../api/messages';
 import { fetchUserHome } from '../api/providers';
 import { createSession, keepSession } from '../api/sessions';
 import { SocketProvider } from '../api/SocketProvider';
-import type { ChatMessage } from '../api/types';
+import type { ChatMessage, PermissionRequest } from '../api/types';
 import { useSessionSocket } from '../api/useSessionSocket';
+import { PermissionCard } from '../components/Chat/PermissionCard';
 import { Markdown } from '../components/Markdown';
 import { ServerConfigProvider, useServers } from '../config/ServerConfigContext';
 import { useIsDark } from '../theme';
@@ -88,6 +89,9 @@ export function AssistPanel() {
   const [error, setError] = useState('');
   const [chat, setChat] = useState<Chat | null>(null);
   const [typed, setTyped] = useState('');
+  /** What the agent waits on the owner to approve, answered here. */
+  const [permission, setPermission] = useState<PermissionRequest | null>(null);
+  const [responding, setResponding] = useState(false);
   const listening = useRef<Listening | null>(null);
   /** false once the panel is gone: a late engine start is cancelled. */
   const alive = useRef(true);
@@ -281,7 +285,7 @@ export function AssistPanel() {
     [],
   );
 
-  useSessionSocket({
+  const { respondPermission } = useSessionSocket({
     serverId: chat?.serverId ?? '',
     sessionId: chat?.sessionId ?? '',
     enabled: chat !== null,
@@ -291,6 +295,10 @@ export function AssistPanel() {
       if (message.role === 'assistant' && !message.toolName && message.content.trim()) {
         setReply(message.content);
       }
+    },
+    onPermission: request => {
+      setPermission(request);
+      setResponding(false);
     },
     onStatus: status => {
       if (status === 'turn_complete' || status === 'interrupted') {
@@ -404,6 +412,21 @@ export function AssistPanel() {
           <Text style={{ color: heard ? muted : text, fontSize: heard ? 15 : 20, marginBottom: 10 }}>
             {joinTranscript(heard ? [heard] : [], partial)}
           </Text>
+        ) : null}
+        {permission ? (
+          <View style={{ marginBottom: 10 }}>
+            <PermissionCard
+              request={permission}
+              isBusy={responding}
+              onRespond={allow => {
+                setResponding(true);
+                // The bridge answers with permission_cancelled, which clears it.
+                if (!respondPermission(permission.requestId, allow)) {
+                  setResponding(false);
+                }
+              }}
+            />
+          </View>
         ) : null}
         {reply ? (
           <ScrollView style={{ flexGrow: 0 }} contentContainerStyle={{ paddingBottom: 6 }}>

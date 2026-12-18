@@ -29,6 +29,9 @@ export const HUB_AGENT_MCP_TOOLS: ReadonlySet<string> = new Set([
   'route_request',
 ]);
 
+/** Its reads of the web need no approval: they touch nothing of the owner's. */
+export const HUB_AGENT_AUTO_APPROVE: ReadonlySet<string> = new Set(['WebSearch', 'WebFetch']);
+
 /** Claude's own tools it keeps: the web and its turn's todo list. No shell, no files. */
 export const HUB_AGENT_BUILTIN_TOOLS = ['WebSearch', 'WebFetch', 'TodoWrite'];
 

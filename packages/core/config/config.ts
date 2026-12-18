@@ -137,6 +137,21 @@ export const ALWAYS_AUTO_APPROVE_TOOLS = new Set([
 ]);
 
 /**
+ * Reads of the hub's machines and their sessions: they change nothing, and
+ * the hub agent looks before every hand-off, so a card for each look left it
+ * waiting on an approval nobody saw. Spawning, sending and stopping still ask.
+ * Kept apart from ALWAYS_AUTO_APPROVE_TOOLS so the agent policy still files
+ * them as reads, not bookkeeping.
+ */
+export const HOST_READ_TOOLS = new Set([
+  'mcp__codiby-code__hosts_list',
+  'mcp__codiby-code__host_status',
+  'mcp__codiby-code__host_sessions',
+  'mcp__codiby-code__host_session_read',
+  'mcp__codiby-code__host_queue',
+]);
+
+/**
  * Paths the agent must never touch through a tool. The requirements database
  * and its signing key are the ledger the agent is being graded against —
  * signature verification catches edits after the fact, this stops the obvious
