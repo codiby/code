@@ -217,6 +217,11 @@ describe('hub', () => {
     await Bun.sleep(50);
   });
 
+  test('voice settings are for devices only', async () => {
+    expect((await fetch(`${hub.base}/hub/voice`)).status).toBe(401);
+    expect(await (await get('/hub/voice')).json()).toEqual({ deepgram: null });
+  });
+
   test('a revoked device is refused at once', async () => {
     const { code } = await (await post('/hub/codes', { kind: 'device' })).json() as any;
     const second = await (await post('/hub/devices/enroll', { code, name: 'tablet', kind: 'android' }, false)).json() as any;

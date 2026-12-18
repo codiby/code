@@ -277,6 +277,12 @@ export const hubDocs: RouteDocs = {
     response: z.record(z.string(), z.unknown()),
   },
   'POST /approvals/:id/deny': { tags: ['Hub exec'], summary: 'Deny a command request', response: z.record(z.string(), z.unknown()) },
+  'GET /hub/voice': {
+    tags: ['Hub'],
+    summary: 'Voice settings for devices: the Deepgram key, model and language',
+    description: 'Devices dictate straight to Deepgram with it; null when the hub has no `CODIBY_DEEPGRAM_API_KEY`.',
+    response: z.object({ deepgram: z.object({ apiKey: z.string(), model: z.string(), language: z.string() }).nullable() }),
+  },
   'GET /hub/push': {
     tags: ['Hub push'],
     summary: 'Whether the hub can push, and to how many devices',

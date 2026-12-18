@@ -25,6 +25,10 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       # Push from the hub: the Firebase service account JSON.
       CODIBY_FIREBASE_SERVICE_ACCOUNT: ${CODIBY_FIREBASE_SERVICE_ACCOUNT:-}
+      # Dictation on the phones goes straight to Deepgram with this key.
+      CODIBY_DEEPGRAM_API_KEY: ${CODIBY_DEEPGRAM_API_KEY:-}
+      CODIBY_DEEPGRAM_MODEL: ${CODIBY_DEEPGRAM_MODEL:-}
+      CODIBY_DEEPGRAM_LANGUAGE: ${CODIBY_DEEPGRAM_LANGUAGE:-}
       # TURN for direct channels (the `turn` service below): the server's
       # public IP (Cloudflare does not proxy UDP) and the shared secret.
       CODIBY_TURN_URLS: ${CODIBY_TURN_URLS:-}
