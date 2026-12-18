@@ -105,6 +105,9 @@ export function createSession(
     token,
     {
       method: 'POST',
+      // Crear arranca el proceso del proveedor; con 8 s un host ocupado daba
+      // la creación por fallida aunque la sesión sí quedaba creada (en blanco).
+      timeoutMs: 30_000,
       body: {
         cwd: draft.cwd,
         // Campos vacíos fuera: el bridge distingue ausente de cadena vacía y

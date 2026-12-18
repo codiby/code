@@ -143,7 +143,11 @@ export function startProviderSession(session: Session, port: number, resumeSessi
   // Watch the session's workspace and stream file/folder changes to the
   // frontend. Idempotent across restarts; skipped for remote sessions (their
   // cwd lives on the remote host, not on this machine).
-  if (!session.remoteId) {
+  // Disposable sessions (Direct chat) run in $HOME: planning watches there
+  // walks thousands of folders synchronously and stalls the bridge for
+  // seconds — long enough for the phone to give the creation up as failed
+  // while the session already exists. Nobody browses their file changes.
+  if (!session.remoteId && !session.disposableTtlMs) {
     startSessionWatcher(session.id, session.cwd, bridgeDeps.broadcastToSession);
   }
 }
