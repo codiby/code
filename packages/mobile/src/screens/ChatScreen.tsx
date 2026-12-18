@@ -17,7 +17,6 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import {
   DIRECT_TTL_MS,
   directHandoff,
-  directPrompt,
   loadDirectContext,
   parseDirectRecommendation,
   type DirectContext,
@@ -311,8 +310,8 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   const [fusing, setFusing] = useState<SessionSummary | null>(null);
   const morph = useRef(new Animated.Value(0)).current;
   const reachable = servers.filter(s => !!routes[s.id]?.baseUrl);
-  // The conversation always runs on the hub's agent bridge; context still
-  // comes from every reachable host.
+  // The conversation always runs on the hub's agent bridge, which reaches
+  // the other hosts with its own tools.
   const agentHost = servers.find(s => s.agent);
   const selected = agentHost && routes[agentHost.id]?.baseUrl ? agentHost : undefined;
   const [provider, setProvider] = useState<ProviderName>('claude');
@@ -370,8 +369,10 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
     try {
       let pending = started.current;
       if (!pending) {
-        setStage('Searching your hosts for context…');
-        const targets = reachable.map(s => ({
+        // The hub's agent finds sessions and hosts with its own tools; only
+        // its own folder is needed to open the session.
+        setStage('Opening your agent…');
+        const targets = [selected].map(s => ({
           id: s.id,
           name: s.name,
           baseUrl: routes[s.id]!.baseUrl,
@@ -405,7 +406,9 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
         route.baseUrl,
         pending.session.id,
         route.token,
-        directPrompt(text, pending.context, pending.session.serverId),
+        // Plain text: the hub agent's own steering (core provider/hub-agent.ts)
+        // decides where the work goes.
+        text,
         images,
       );
       setChat(pending);

@@ -13,6 +13,7 @@ import { hostname } from 'os';
 
 import { remoteViewerHosts, sessionViewerLocation } from './client-origin';
 import type { ViewerLocation } from './client-origin';
+import { isHubAgent } from '../provider/hub-agent';
 
 /**
  * URL a remote viewer should open for a published port. Prefers the hostname
@@ -65,6 +66,8 @@ const briefed = new Map<string, ViewerLocation>();
  * `viewerLocationReminder` diffs against later.
  */
 export function remoteViewerSystemPrompt(sessionId: string): string | null {
+  // The hub's agent runs no servers and has no `ui_forward_port`.
+  if (isHubAgent()) return null;
   const location = sessionViewerLocation(sessionId);
   briefed.set(sessionId, location);
   return location === 'remote' ? guidanceLines().join('\n') : null;
@@ -80,6 +83,7 @@ export function remoteViewerSystemPrompt(sessionId: string): string | null {
  * a momentary reconnect is not a move.
  */
 export function viewerLocationReminder(sessionId: string): string | null {
+  if (isHubAgent()) return null;
   const location = sessionViewerLocation(sessionId);
   if (location === 'none') return null;
   const previous = briefed.get(sessionId);

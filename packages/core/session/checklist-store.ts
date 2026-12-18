@@ -8,6 +8,7 @@
 
 import { runGh } from '../handlers/pr';
 import { log } from '../lib/logger';
+import { isHubAgent } from '../provider/hub-agent';
 import { getPRLinks } from './storage';
 import { notifySessionList, saveSessions, sessions } from './sessions';
 import { getSessionState } from './state';
@@ -124,6 +125,9 @@ function lastAssistantText(sessionId: string): string | null {
 export function onChecklistTurnEnd(sessionId: string, info: { resultText?: string; isError?: boolean }): void {
   const turn = turnTracker.endTurn(sessionId);
   if (!sessions.has(sessionId)) return;
+  // The hub's agent has no checklist or handoff tools (provider/hub-agent.ts):
+  // reminding it to call them would only send it after tools it lacks.
+  if (isHubAgent()) return;
   if (!turn.handoff) {
     const did = fallbackHandoff(info.isError ? null : (info.resultText || lastAssistantText(sessionId)));
     if (did) {
