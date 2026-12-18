@@ -362,6 +362,14 @@ async function setUpHost(flags: SetupFlags, ui: Ui): Promise<void> {
         headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify({ hubUrl, code, name, permissions }),
       });
+      if (res.status === 404) {
+        // A bridge from before the hub (the app's sidecar until it updates):
+        // enroll from here; the new bridge links when it starts.
+        const { linkToHub } = await import('../packages/core/link/manager');
+        const state = await linkToHub({ hubUrl, code, name, permissions });
+        s.stop(`Enrolled as ${state.hostId}. This bridge predates the hub: update or restart Codiby Code and it links on start`);
+        return;
+      }
       const body = await res.json() as { error?: string; hostId?: string };
       if (!res.ok) throw new Error(body.error ?? `The bridge answered ${res.status}`);
       s.stop(`Enrolled as ${body.hostId}`);
@@ -388,7 +396,9 @@ export async function check(timeoutMs = 30_000): Promise<boolean> {
   if (bridge.role === 'hub' || !loadNodeConfig().hub) { s.stop(`${bridge.role === 'hub' ? 'Hub' : 'Bridge'} healthy at ${bridge.base}`); return true; }
   s.message('Waiting for the hub link');
   for (;;) {
-    const state = await fetch(`${bridge.base}/hub`).then((r) => r.json() as Promise<{ connected: boolean; lastError: string | null; hubUrl: string }>).catch(() => null);
+    const res = await fetch(`${bridge.base}/hub`).catch(() => null);
+    if (res?.status === 404) { s.stop('This bridge predates the hub: update or restart Codiby Code to link'); return false; }
+    const state = res ? await (res.json() as Promise<{ connected: boolean; lastError: string | null; hubUrl: string }>).catch(() => null) : null;
     if (state?.connected) { s.stop(`Linked to ${state.hubUrl}`); return true; }
     if (Date.now() > until) { s.stop(`Not linked${state?.lastError ? `: ${state.lastError}` : ''}`); return false; }
     await Bun.sleep(500);

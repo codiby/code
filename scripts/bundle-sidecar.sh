@@ -47,6 +47,13 @@ cd "$PROJECT_DIR"
   --target bun \
   --minify >/dev/null
 
+# `codiby --setup` (scripts/setup.ts) for the installed app: ~/.local/bin/codiby
+# is a copy of scripts/codiby with no repo next to it, so it runs this one.
+"$BUN_PATH" build ./scripts/setup.ts \
+  --outfile "$OUT_DIR/setup.js" \
+  --target bun \
+  --minify >/dev/null
+
 "$BUN_PATH" run scripts/bundle-codex.ts "$OUT_DIR"
 
 # Copy the per-platform ripgrep binary from @vscode/ripgrep so the packaged

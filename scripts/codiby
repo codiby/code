@@ -13,15 +13,27 @@ set -euo pipefail
 
 if [ "${1:-}" = "--setup" ]; then
     shift
-    # The installer next to this script (resolving symlinks), or the one the
-    # hub's Docker image puts in CODIBY_SETUP_SCRIPT.
+    # The installer: CODIBY_SETUP_SCRIPT (the hub's Docker image), the repo's
+    # scripts/setup.ts next to this script (resolving symlinks), or the copy
+    # bundled in the macOS app, whose bridge is the app's own sidecar.
     SELF="$0"
     while [ -L "$SELF" ]; do
         LINK="$(readlink "$SELF")"
         case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
     done
-    SETUP="${CODIBY_SETUP_SCRIPT:-$(cd "$(dirname "$SELF")" && pwd)/setup.ts}"
-    BUN="$(command -v bun || echo "$HOME/.bun/bin/bun")"
+    APP_RES="/Applications/Codiby Code.app/Contents/Resources"
+    SETUP="${CODIBY_SETUP_SCRIPT:-}"
+    for candidate in "$(cd "$(dirname "$SELF")" && pwd)/setup.ts" "$APP_RES/setup.js"; do
+        [ -z "$SETUP" ] && [ -f "$candidate" ] && SETUP="$candidate"
+    done
+    if [ -z "$SETUP" ]; then
+        echo "codiby: setup not found; update Codiby Code or run scripts/setup.ts from the repo" >&2
+        exit 1
+    fi
+    BUN="$(command -v bun || true)"
+    for candidate in "$HOME/.bun/bin/bun" "$APP_RES/bun"; do
+        [ -z "$BUN" ] && [ -x "$candidate" ] && BUN="$candidate"
+    done
     exec "$BUN" "$SETUP" "$@"
 fi
 
