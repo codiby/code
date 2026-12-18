@@ -31,6 +31,30 @@ function utf8Text(binary: string): string {
   }
 }
 
+/**
+ * UTF-8 size of a string: what the host counts for flow control
+ * (Buffer.byteLength). Counting `length` (UTF-16 units) instead under-grants
+ * for every accent or emoji, and the host's window shrinks until it stops.
+ */
+export function utf8Bytes(text: string): number {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c < 0x80) {
+      bytes += 1;
+    } else if (c < 0x800) {
+      bytes += 2;
+    } else if (c >= 0xd800 && c <= 0xdbff) {
+      // A surrogate pair is one 4-byte character.
+      bytes += 4;
+      i++;
+    } else {
+      bytes += 3;
+    }
+  }
+  return bytes;
+}
+
 export interface DirectResponse {
   status: number;
   headers: Record<string, string>;
@@ -215,7 +239,7 @@ export class DirectChannel {
           }
           return;
         }
-        socket.received(data, data.length);
+        socket.received(data, utf8Bytes(data));
         return;
       }
       case 'ws.close': {

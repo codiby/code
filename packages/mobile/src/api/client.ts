@@ -74,15 +74,21 @@ async function directRequest(
   if (direct === null) {
     return null;
   }
+  // A read can go again through the hub after a short wait. A write may
+  // already have reached the host: retrying it would do it twice (a message
+  // sent twice), so it keeps its whole timeout and fails instead.
+  const retriable = method === 'GET';
   try {
-    // Short: a dead channel must leave time to retry through the hub.
     return await Promise.race([
       direct.request(method, path, headers, body),
-      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), Math.min(timeoutMs, DIRECT_TIMEOUT_MS))),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error('timeout')), retriable ? Math.min(timeoutMs, DIRECT_TIMEOUT_MS) : timeoutMs)),
     ]);
   } catch {
-    // Stop using it at once; the hub takes over and the channel is retried later.
+    // Stop using it; the hub takes over and the channel is retried later.
     closeDirectFor(baseUrl);
+    if (!retriable) {
+      throw new ServerError('The host did not answer over the direct connection');
+    }
     return null;
   }
 }

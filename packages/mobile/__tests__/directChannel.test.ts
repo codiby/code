@@ -68,3 +68,25 @@ test('when the channel closes, pending requests fail so callers fall back to the
   await expect(pending).rejects.toThrow('direct channel closed');
   await expect(channel.request('GET', '/x', {})).rejects.toThrow();
 });
+
+test('flow control counts UTF-8 bytes, like the host', () => {
+  const { utf8Bytes } = jest.requireActual('../src/p2p/channel') as typeof import('../src/p2p/channel');
+  expect(utf8Bytes('hola')).toBe(4);
+  expect(utf8Bytes('ñandú')).toBe(7);
+  expect(utf8Bytes('✅')).toBe(3);
+  expect(utf8Bytes('😀')).toBe(4);
+  expect(utf8Bytes('ñ'.repeat(10))).toBe(20);
+});
+
+test('credit goes back for what the host sent, accents included', () => {
+  const { channel, sent, host } = pair();
+  channel.openSocket('/ws');
+  const ch = sent[0].ch;
+  const chunk = '{"t":"x","s":"' + 'ñ'.repeat(30_000) + '"}';
+  for (let i = 0; i < 3; i++) {
+    host({ t: 'ws.data', ch, data: chunk, binary: false });
+  }
+  const granted = sent.filter(f => f.t === 'credit').reduce((n, f) => n + f.bytes, 0);
+  // 3 × ~60 KB of UTF-8: the host must get back at least the first half window.
+  expect(granted).toBeGreaterThanOrEqual(128 * 1024);
+});
