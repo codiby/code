@@ -102,6 +102,11 @@ const ANDROID_ERRORS: Record<number, string> = {
   13: "This language isn't downloaded on the phone",
 };
 
+/** The engine heard nobody, as opposed to something going wrong. */
+export function isSilence(message: string): boolean {
+  return message === ANDROID_ERRORS[6] || message === ANDROID_ERRORS[7];
+}
+
 async function listenAndroid(settings: VoiceSettings, cb: ListenCallbacks): Promise<Listening> {
   const native = NativeModules.CodibySpeech as
     | { start(language: string | null): Promise<void>; stop(): void; cancel(): void }

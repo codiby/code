@@ -51,6 +51,7 @@ import {
 import { describeApproval, describeToolUse } from './toolLabels';
 import {
   ensureMicPermission,
+  isSilence,
   listen,
   loadVoiceSettings,
   speak,
@@ -99,6 +100,9 @@ export default function AssistApp() {
     </SafeAreaProvider>
   );
 }
+
+/** How long a microphone that opened by itself waits for the first word. */
+const FOLLOW_UP_SILENCE_MS = 8_000;
 
 type Phase = 'starting' | 'listening' | 'sending' | 'answering' | 'done' | 'error';
 
@@ -233,7 +237,11 @@ export function AssistPanel() {
     [openChat],
   );
 
-  const startListening = useCallback(async () => {
+  /**
+   * `followUp`: opened on its own after a reply was read aloud. Nobody may be
+   * there to answer, so silence closes the microphone without an error.
+   */
+  const startListening = useCallback(async (followUp = false) => {
     stopSpeaking();
     setSpeaking(false);
     setTyping(false);
@@ -251,10 +259,20 @@ export function AssistPanel() {
       return;
     }
     let finished = false;
+    let silence: ReturnType<typeof setTimeout> | undefined;
+    const giveUp = () => {
+      finished = true;
+      clearTimeout(silence);
+      listening.current = null;
+      level.setValue(0);
+      setPartial('');
+      setPhase('done');
+    };
     try {
       const handle = await listen(settings, hub, {
         onReady: () => setPhase(current => (current === 'starting' ? 'listening' : current)),
         onPartial: text => {
+          clearTimeout(silence);
           setPartial(text);
           setPhase(current => (current === 'starting' ? 'listening' : current));
         },
@@ -268,10 +286,15 @@ export function AssistPanel() {
           if (finished) {
             return;
           }
+          const said = text.trim();
+          if (followUp && !said) {
+            giveUp();
+            return;
+          }
           finished = true;
+          clearTimeout(silence);
           listening.current = null;
           level.setValue(0);
-          const said = text.trim();
           setPartial('');
           if (!said) {
             setError("I didn't catch that.");
@@ -289,7 +312,12 @@ export function AssistPanel() {
           if (finished) {
             return;
           }
+          if (followUp && isSilence(message)) {
+            giveUp();
+            return;
+          }
           finished = true;
+          clearTimeout(silence);
           listening.current = null;
           level.setValue(0);
           setError(message);
@@ -302,12 +330,26 @@ export function AssistPanel() {
         handle.cancel();
         return;
       }
+      if (finished) {
+        return;
+      }
       listening.current = handle;
+      // Deepgram waits for speech forever, Android's recognizer a few seconds.
+      if (followUp) {
+        silence = setTimeout(() => {
+          if (!finished && listening.current === handle) {
+            handle.cancel();
+            giveUp();
+          }
+        }, FOLLOW_UP_SILENCE_MS);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase('error');
     }
   }, [ask, hub, level]);
+  const startListeningRef = useRef(startListening);
+  startListeningRef.current = startListening;
 
   // Listen at once: the phone's recognizer needs nothing from the hub, and
   // Deepgram only the saved hub (for its key), not the host list. The agent
@@ -376,7 +418,17 @@ export function AssistPanel() {
         loadVoiceSettings().then(settings => {
           if (settings.speak && alive.current) {
             setSpeaking(true);
-            speak(said, settings.language).finally(() => alive.current && setSpeaking(false));
+            // Read to the end: the turn is the owner's again. Cut short (the
+            // side key, typing, closing), whoever cut it decides what is next.
+            speak(said, settings.language).then(finished => {
+              if (!alive.current) {
+                return;
+              }
+              setSpeaking(false);
+              if (finished && !listening.current) {
+                startListeningRef.current(true);
+              }
+            });
           }
         });
       }
