@@ -129,7 +129,7 @@ function globToRegex(glob: string): RegExp {
 function secretSentinels(ctx: PathContext): { path: string; kind: PathSensitivity }[] {
   const h = ctx.home;
   const c = ctx.codibyDir;
-  const vault = ['ui-mobile-token', 'database.sqlite', 'requirements.key', 'vault.key', 'ui-telegram.json', 'ui-deepgram.json', 'personal-agent.json', 'host-identity.json', 'ui-remotes.json', join('agent', 'vault.json'), join('agent', 'config.json'), join('agent', 'channels.json')];
+  const vault = ['ui-mobile-token', 'database.sqlite', 'requirements.key', 'vault.key', 'ui-telegram.json', 'ui-deepgram.json', 'personal-agent.json', 'host-identity.json', 'hub-key.pem', 'ui-remotes.json', join('agent', 'vault.json'), join('agent', 'config.json'), join('agent', 'channels.json')];
   return [
     ...vault.flatMap(f => [join(c, f), join(h, '.codiby', f)]).map(path => ({ path, kind: 'agent_vault' as const })),
     { path: join(h, '.config', 'codiby', 'vault.key'), kind: 'agent_vault' },
