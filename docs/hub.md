@@ -1,8 +1,7 @@
 # Codiby Hub
 
-Status: **phases 1 and 2 implemented** (hub role, enrollment, signed link,
-proxy, `codiby --setup`, Docker image, Android over the hub; offline queue,
-host events, aggregates, push from the hub); phases 3–6 are design.
+Status: **phases 1–6 implemented**. What follows is the reference, with the
+"as built" notes where the implementation differs from the first plan.
 This is the reference plan for the hub; update it as decisions change.
 
 ## Goal
@@ -87,6 +86,16 @@ On the proxied `/ws`, each message type has its own scope
 
 A compromised hub can read and write sessions but cannot run commands on a
 host, because it cannot sign as the phone.
+
+As built (phase 4): the signed text is
+`codiby-exec:v1\n<hostId>\n<cwd>\n<expiresAt>\n<nonce>\n<cmd>`; the phone
+builds it from the fields it shows. Requests live in `hub_approvals`
+(`/approvals`), approved ones travel as `exec` queue orders to the host's
+`POST /hub/exec`. A host trusts the device keys the hub listed when it
+enrolled (`config.json` `trustedDevices`); `POST /hub/trust/refresh` on the
+host (owner, local) takes the hub's current ones after a new phone. Nonces are
+single-use. Terminals no longer go through the hub (they run unsigned input),
+so the `exec` permission means signed commands only.
 
 ## Host ↔ hub link (`WS /hub/link`)
 
@@ -181,6 +190,15 @@ code), `POST /hub/unlink`, `POST /hub/permissions/update`.
 
 The host inventory and status are injected into the agent's prompt.
 
+As built (phase 3): with `CODIBY_HUB_AGENT=1` the hub container runs the
+agent in its own bridge on `127.0.0.1:3112` (`docker/hub/start.sh`, data in
+`/data/agent`). On first start it enrolls with the hub as a device (no
+signing key) for the host tools, and as a host so the phone chats with it
+through the hub like with any machine. Tools live in `agent/hosts/`; reads are
+allowed, session work runs without asking, answering another session's
+permission request and `host_update` ask, and `host_exec` only files a
+signed-exec request. `host_restart` is not there: hosts have no restart route.
+
 ## P2P (WebRTC)
 
 1. A device asks the hub to reach host X directly.
@@ -198,8 +216,21 @@ signalling messages, so a compromised hub cannot sit in the middle.
 Attempt order: same LAN → STUN → TURN (coturn) → relay through the hub.
 
 Libraries: `react-native-webrtc` on Android; `node-datachannel`
-(libdatachannel) in the bridge — **needs a spike to confirm it runs under Bun**
-on macOS, Linux and WSL.
+(libdatachannel) in the bridge. The spike confirmed 0.33.7 under Bun 1.4.4 on
+macOS arm64 (call `cleanup()` on exit; prebuilds for linux-x64 glibc ≥ 2.30).
+
+As built (phase 5): devices signal over `WS /hosts/:id/rtc` (the hub first
+sends `{t:"session", sid}`) and the hub relays `rtc.*` frames on the host's
+link; `GET /hub/ice` gives STUN and, with `CODIBY_TURN_URLS` and
+`CODIBY_TURN_SECRET`, TURN credentials (coturn REST, one day). Each side
+signs `codiby-rtc:v1\n<hostId>\n<sid>\n<DTLS fingerprint>`; hosts only accept
+devices they trust. The data channel carries link frames, fragmented to fit
+(`link/dc-codec.ts`), served by the same `FrameServer` as the hub link. The
+app routes a host's requests and `/ws` over the channel while it is up and
+falls back to the hub otherwise. The prebuilt `.node` ships in
+`node_modules/@node-datachannel/<platform>` next to `server.js`. coturn is an
+optional compose service (`COMPOSE_PROFILES=turn`, host network, UDP 3478 and
+49160–49200).
 
 ## Installer (`codiby --setup`)
 
@@ -266,6 +297,16 @@ list.
 | 4. Signed exec | Device keys, signed approvals, host-side verification, audit | An `exec` without a valid phone signature is refused by the host even when it comes from the hub |
 | 5. P2P | Spike (`node-datachannel` in Bun, `react-native-webrtc`), signalling on the hub, direct transport, coturn, automatic fallback | The Android reaches the Mac directly on the same LAN and through STUN/TURN outside it |
 | 6. Cleanup | Native app reaches other hosts through the hub; remove SSH pairing, `/peer/*` and the mobile server list | No host exposes a port to the internet |
+
+As built (phase 6): a linked host asks the hub over its link for a device
+token for its own desktop app (`device.request`, kind `native`, one per
+host). The bridge then lists the hub's other hosts as remotes `hub_<hostId>`
+with write coordination; acquiring one starts a local proxy to the hub, so the
+macOS app, project sync and cross-host MCP tools use them like SSH remotes.
+Bridge-to-bridge calls go to `/hub/peer/projects` and `/hub/peer/tools`. SSH
+pairing and the loopback `/peer/*` routes are gone; plain SSH remotes and WSL
+distros still open, without coordination. Retiring the Cloudflare tunnels on
+the hosts is an operations step.
 
 ## Phase 1 tests
 
