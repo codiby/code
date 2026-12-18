@@ -18,12 +18,20 @@ RUN bun build packages/core/main.ts --outfile /out/server.js --target bun --mini
 
 FROM oven/bun:1.4.4-slim
 ARG INSTALL_CLAUDE=1
+# 1 adds Codex, OpenCode and Antigravity next to Claude Code, for sessions of
+# any agent on the hub. Their logins live in the volumes below.
+ARG INSTALL_AGENTS=1
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ca-certificates curl \
+ && apt-get install -y --no-install-recommends ca-certificates curl git unzip procps \
  && rm -rf /var/lib/apt/lists/*
 # Claude Code for the Codiby Agent (phase 3); its login lives in /root/.claude.
 RUN if [ "$INSTALL_CLAUDE" = 1 ]; then curl -fsSL https://claude.ai/install.sh | bash; fi
-ENV PATH="/root/.local/bin:${PATH}"
+RUN if [ "$INSTALL_AGENTS" = 1 ]; then \
+      bun install -g @openai/codex \
+   && curl -fsSL https://opencode.ai/install | bash \
+   && curl -fsSL https://antigravity.google/cli/install.sh | bash; \
+    fi
+ENV PATH="/root/.local/bin:/root/.bun/bin:/root/.opencode/bin:${PATH}"
 
 WORKDIR /app
 COPY --from=build /out/ /app/
@@ -37,7 +45,7 @@ ENV CODIBY_ROLE=hub \
     CLAUDE_UI_PORT=3111 \
     CODIBY_SWAGGER_DIST=/app/swagger-ui-dist \
     CODIBY_SETUP_SCRIPT=/app/setup.js
-VOLUME ["/data", "/root/.claude"]
+VOLUME ["/data", "/root/.claude", "/root/.codex", "/root/.local/share/opencode", "/root/.antigravity", "/root/.gemini"]
 EXPOSE 3111
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

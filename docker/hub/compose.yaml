@@ -32,6 +32,11 @@ services:
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude
+      # The other agents' logins (codex login, opencode auth login, agy login).
+      - hub-codex:/root/.codex
+      - hub-opencode:/root/.local/share/opencode
+      - hub-antigravity:/root/.antigravity
+      - hub-gemini:/root/.gemini
     expose:
       - "3111"
 
@@ -66,3 +71,7 @@ services:
 volumes:
   hub-data:
   hub-claude:
+  hub-codex:
+  hub-opencode:
+  hub-antigravity:
+  hub-gemini:
