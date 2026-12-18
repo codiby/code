@@ -14,7 +14,7 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { planAutoGroup } from '../api/autoGroup';
-import { fetchHome, invalidateHome } from '../api/home';
+import { fetchArchived, fetchHome, invalidateHome } from '../api/home';
 import {
   loadHomeSnapshot,
   peekHomeSnapshot,
@@ -396,6 +396,10 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
   const [hostByServer, setHostByServer] = useState<
     Record<string, string | null>
   >({});
+  /** Cuántas archivadas tiene cada máquina, sin haberlas traído. */
+  const [archivedByServer, setArchivedByServer] = useState<
+    Record<string, number>
+  >({});
   const [isPickingProject, setIsPickingProject] = useState(false);
   /** Secciones plegadas dentro del proyecto. Solo en memoria. */
   const [collapsed, setCollapsed] = useState<string[]>([]);
@@ -499,6 +503,7 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
     }
     const seq = ++prefsSeq.current;
     const hostIds: Record<string, string | null> = {};
+    const archivedCounts: Record<string, number> = {};
     Promise.all(
       reachable.map(route =>
         // Misma petición que la lista (`fetchHome` la comparte): una sola
@@ -506,6 +511,7 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
         fetchHome(route.baseUrl, route.token, route.server.id)
           .then(home => {
             hostIds[route.server.id] = home.hostId;
+            archivedCounts[route.server.id] = home.archivedCount;
             return home.preferences;
           })
           .catch(() => null),
@@ -609,6 +615,7 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
         setProjectDefs([...projectById.values()]);
       }
       setHostByServer(current => ({ ...current, ...hostIds }));
+      setArchivedByServer(archivedCounts);
 
       hasLivePrefs.current = true;
       setGroups([...byName.values()]);
@@ -766,14 +773,52 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
 
   const onSessionList = useCallback((serverId: string, list: unknown[]) => {
     try {
-      const sessions = parseSessionList(list, serverId);
+      // Un bridge anterior al filtro empuja también las archivadas.
+      const sessions = parseSessionList(list, serverId).filter(
+        item => item.isOpen,
+      );
       setPushed(current => ({ ...current, [serverId]: sessions }));
     } catch {
       // Una trama rara no tumba la lista: se queda la última buena.
     }
   }, []);
 
-  const rawAll = useMemo(() => {
+  /**
+   * Las archivadas llegan a petición: se piden al abrir su pestaña, y otra vez
+   * tras cada recarga mientras siga abierta. `null` hasta la primera respuesta.
+   */
+  const [archivedList, setArchivedList] = useState<SessionSummary[] | null>(null);
+  const [archivedFailed, setArchivedFailed] = useState(false);
+  const isShowingArchived = filter.kind === 'archived';
+  useEffect(() => {
+    if (!isShowingArchived || !isLoaded || reachable.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    Promise.all(
+      reachable.map(route =>
+        fetchArchived(route.baseUrl, route.token, route.server.id).catch(
+          () => null,
+        ),
+      ),
+    ).then(lists => {
+      if (cancelled) {
+        return;
+      }
+      const answered = lists.filter(list => list !== null);
+      setArchivedFailed(answered.length === 0);
+      if (answered.length > 0) {
+        setArchivedList(answered.flat());
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+    // `reachableKey` resume `reachable`, que se recrea en cada render.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isShowingArchived, isLoaded, reachableKey, state.data]);
+
+  const openSessions = useMemo(() => {
     const pushedIds = Object.keys(pushed);
     if (pushedIds.length === 0) {
       return fetched;
@@ -783,6 +828,18 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
       ...pushedIds.flatMap(id => pushed[id] ?? []),
     ];
   }, [fetched, pushed]);
+
+  /** Activas y, si ya se pidieron, archivadas. Manda la activa si está en las dos. */
+  const rawAll = useMemo(() => {
+    if (archivedList === null) {
+      return openSessions;
+    }
+    const openKeys = new Set(openSessions.map(item => item.key));
+    return [
+      ...openSessions,
+      ...archivedList.filter(item => !openKeys.has(item.key)),
+    ];
+  }, [openSessions, archivedList]);
 
   /** Un socket por servidor, vigilando solo sus sesiones activas. */
   const liveTargets = useMemo<LiveTarget[]>(
@@ -985,7 +1042,11 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
     [all],
   );
 
-  const archivedCount = all.length - activeCount;
+  /** Antes de traerlas, la cuenta es la que dice cada bridge. */
+  const archivedCount =
+    archivedList !== null && isShowingArchived
+      ? all.length - activeCount
+      : Object.values(archivedByServer).reduce((sum, count) => sum + count, 0);
 
   /** Las cuentas de «All» y «Archived», acotadas al proyecto si hay uno. */
   const scoped = useMemo(() => {
@@ -2087,6 +2148,10 @@ export function HomeScreen({ onOpenSession, drafts }: HomeScreenProps) {
                   ? 'No server is responding. Check the addresses in Settings.'
                   : query.trim().length > 0
                   ? `Nothing matches "${query.trim()}".`
+                  : isShowingArchived && archivedFailed
+                  ? 'Could not load archived sessions.'
+                  : isShowingArchived && archivedList === null
+                  ? 'Loading archived sessions…'
                   : visibleGroups.length > 0
                   ? 'No sessions in the selected groups.'
                   : currentProject !== null && filter.kind === 'active'

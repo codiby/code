@@ -29,7 +29,7 @@ import { addMessage, getNewerMessages, getOlderMessages, getSessionState, getTas
 import { getChecklist, commitChecklist } from '../../session/checklist-store';
 import { applyUserOp, checklistToJSON, type UserOp } from '../../session/checklist';
 import { loadPreferences } from '../../session/storage';
-import type { Session } from '../../types';
+import { sessionListStatus, type Session, type SessionListStatus } from '../../types';
 import { peerAddress } from '../http';
 import { alias, badBody, createRouter, jsonObject, type Ctx, type Router } from '../router';
 
@@ -40,7 +40,7 @@ export interface SessionsDeps {
   broadcastSessionList(): void;
   broadcastToSession(sessionId: string, msg: object): void;
   broadcastFocusSession(sessionId: string): void;
-  buildFullSessionList(): unknown[];
+  buildFullSessionList(status?: SessionListStatus): unknown[];
   autoGroupLooseSessions(apply: boolean, remote?: { id: string; cwd: string }[]): unknown;
   maybeAutoGroupSession(sessionId: string, cwd: string, sessionCwd?: string): void;
   updatePreferences(partial: Record<string, unknown>): Record<string, unknown>;
@@ -62,8 +62,8 @@ export function createSessionsRouter(deps: SessionsDeps): Router {
 
   // ── Collection (static paths, ahead of `/sessions/:id/…`) ────────────────
 
-  router.get('/sessions', () => {
-    return Response.json(deps.buildFullSessionList(), { headers: corsHeaders });
+  router.get('/sessions', (c) => {
+    return Response.json(deps.buildFullSessionList(sessionListStatus(c.req.query('status'))), { headers: corsHeaders });
   });
 
   router.get('/sessions/auto-group', () => Response.json(deps.autoGroupLooseSessions(false), { headers: corsHeaders }));

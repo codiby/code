@@ -7,13 +7,15 @@ import { handleMobileNotifyTest, handleMobilePair, handleMobilePairRegenerate } 
 import { handleMobileHome } from '../../handlers/mobile-home';
 import { trackedProcesses } from '../../handlers/processes';
 import { getHostIdentity } from '../../network/host-identity';
+import { sessions } from '../../session/sessions';
 import { loadPreferences } from '../../session/storage';
+import { sessionListStatus, type SessionListStatus } from '../../types';
 import { localUiOnly } from '../access';
 import { createRouter, type Router } from '../router';
 
 /** What this router needs from index.ts. */
 export interface MobileDeps {
-  buildFullSessionList(): any[];
+  buildFullSessionList(status?: SessionListStatus): any[];
   /** The connected frontend WebSockets, closed when the token rotates. */
   frontendClients: Set<any>;
 }
@@ -22,7 +24,13 @@ export function createMobileRouter(deps: MobileDeps): Router {
   const router = createRouter();
 
   // One compact, gzipped, ETagged snapshot for the Android Home.
-  router.get('/mobile/home', (c) => handleMobileHome(c.req.raw, deps.buildFullSessionList(), loadPreferences(), getHostIdentity().hostId));
+  // `?sessions=open` leaves the archived ones out, and `?sessions=archived`
+  // brings only those, for when the phone shows them; `archivedCount` always.
+  router.get('/mobile/home', (c) => {
+    const status = sessionListStatus(c.req.query('sessions'));
+    const archivedCount = [...sessions.values()].filter((s) => s.status === 'archived').length;
+    return handleMobileHome(c.req.raw, deps.buildFullSessionList(status), loadPreferences(), getHostIdentity().hostId, archivedCount);
+  });
 
   // The page asking must be the desktop UI itself: the token is the key to
   // everything owner-verified, and a localhost CLI (the agent's own shell among

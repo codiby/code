@@ -150,6 +150,7 @@ export const sessionsDocs: RouteDocs = {
     tags: ['Sessions'],
     summary: 'List all sessions on this bridge',
     description: 'Local sessions only; remote sessions are fetched by the client from each remote bridge directly. The `remote*` fields are always null here.',
+    query: z.object({ status: z.string().optional().describe('Only sessions with this status (`open` or `archived`); every session when omitted.') }),
     response: z.array(listedSession),
   },
   'GET /sessions/search': {
@@ -176,7 +177,9 @@ export const sessionsDocs: RouteDocs = {
     tags: ['Mobile'],
     summary: 'Snapshot for the mobile Home screen (gzip, ETag)',
     description: 'Sessions and preferences trimmed to what the phone reads. Gzipped when `Accept-Encoding` allows it; a matching `If-None-Match` answers 304 with no body.',
+    query: z.object({ sessions: z.string().optional().describe('`open` leaves archived sessions out, `archived` brings only those; every session when omitted.') }),
     response: z.object({
+      archivedCount: z.number().describe('How many archived sessions there are, whether listed or not.'),
       sessions: z.array(z.object({
         id: z.string(),
         name: z.string(),

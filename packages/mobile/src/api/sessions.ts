@@ -194,18 +194,43 @@ export function deleteSession(
   );
 }
 
-/** Devuelve las sesiones ordenadas por actividad reciente, como un chat. */
+/**
+ * Las sesiones activas por actividad reciente, como un chat; las archivadas
+ * solo si se piden. Un bridge que no conoce el filtro las manda todas: por eso
+ * se aplica también aquí.
+ */
 export function fetchSessions(
   baseUrl: string,
   token: string,
   serverId: string,
+  status: 'open' | 'archived' | 'all' = 'open',
 ): Promise<SessionSummary[]> {
   return requestJson(
     baseUrl,
-    '/sessions',
-    body => parseSessionList(body, serverId),
+    status === 'all' ? '/sessions' : `/sessions?status=${status}`,
+    body =>
+      parseSessionList(body, serverId).filter(
+        session => status === 'all' || session.isOpen === (status === 'open'),
+      ),
     token,
   );
+}
+
+/** Una sesión por su id: primero entre las activas, luego entre las archivadas. */
+export async function fetchSession(
+  baseUrl: string,
+  token: string,
+  serverId: string,
+  sessionId: string,
+): Promise<SessionSummary | null> {
+  for (const status of ['open', 'archived'] as const) {
+    const list = await fetchSessions(baseUrl, token, serverId, status);
+    const found = list.find(session => session.id === sessionId);
+    if (found !== undefined) {
+      return found;
+    }
+  }
+  return null;
 }
 
 /** La lista de `/sessions` o la de `/mobile/home`, que traen la misma forma. */

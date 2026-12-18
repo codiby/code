@@ -40,12 +40,19 @@ export function buildBaseUrl(host: string, port: number): string {
  * Sec-WebSocket-Protocol falla porque el servidor no lo devuelve en el
  * handshake y el cliente de Android aborta la conexión.
  */
+/**
+ * Asks a host to leave archived sessions out of the lists it pushes: they run
+ * to a megabyte, and the Home asks for them when they are shown (home.ts).
+ * Hosts that do not know it push everything, as before.
+ */
+export const OPEN_SESSIONS_QUERY = '?sessions=open';
+
 export function toSocketUrl(baseUrl: string, token: string): string {
   const base = baseUrl.replace(/^http/, 'ws');
   const trimmed = token.trim();
   return trimmed.length > 0
-    ? `${base}/ws?t=${encodeURIComponent(trimmed)}`
-    : `${base}/ws`;
+    ? `${base}/ws${OPEN_SESSIONS_QUERY}&t=${encodeURIComponent(trimmed)}`
+    : `${base}/ws${OPEN_SESSIONS_QUERY}`;
 }
 
 /**

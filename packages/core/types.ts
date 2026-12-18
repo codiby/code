@@ -34,6 +34,14 @@ export type PortForward = {
  *   - `archived` — hidden from the tab bar; reachable via the archived list. */
 export type SessionStatus = 'open' | 'archived';
 
+/** Which sessions a list asks for; undefined means every one. */
+export type SessionListStatus = SessionStatus | undefined;
+
+/** Reads a `status` filter off a query string; anything else means every session. */
+export function sessionListStatus(value: string | null | undefined): SessionListStatus {
+  return value === 'open' || value === 'archived' ? value : undefined;
+}
+
 /** Runtime state of the underlying Claude/provider process. Lives in memory
  *  only — never persisted (a session's process state is meaningless across
  *  server restarts). Renamed from `status` to disambiguate from the persisted

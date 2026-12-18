@@ -14,7 +14,7 @@ import {
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 
 import { findKnownSession } from './api/homeSnapshot';
-import { fetchSessions } from './api/sessions';
+import { fetchSession } from './api/sessions';
 import { SocketProvider } from './api/SocketProvider';
 import { SessionLinkContext } from './components/Markdown/SessionLinkContext';
 import { useMessageCacheSync } from './api/useMessageCacheSync';
@@ -267,8 +267,7 @@ function AppContent() {
       let target = findKnownSession(id, serverId);
       if (target === null && baseUrl.length > 0) {
         try {
-          const list = await fetchSessions(baseUrl, token, serverId);
-          target = list.find(session => session.id === id) ?? null;
+          target = await fetchSession(baseUrl, token, serverId, id);
         } catch {
           target = null;
         }
@@ -294,13 +293,12 @@ function AppContent() {
       let target = findKnownSession(request.sessionId, request.serverId);
       if (target === null) {
         try {
-          const list = await fetchSessions(
+          target = await fetchSession(
             request.baseUrl,
             request.token,
             request.serverId,
+            request.sessionId,
           );
-          target =
-            list.find(session => session.id === request.sessionId) ?? null;
         } catch {
           target = null;
         }

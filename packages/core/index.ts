@@ -91,6 +91,7 @@ import { createLspRouter } from './api/routes/lsp';
 import { createMcpRouter } from './api/routes/mcp';
 import { createMemoryRouter } from './api/routes/memory';
 import { createMobileRouter } from './api/routes/mobile';
+import type { SessionListStatus } from './types';
 import { createPeersRouter } from './api/routes/peers';
 import { createPluginsRouter } from './api/routes/plugins';
 import { createProvidersRouter } from './api/routes/providers';
@@ -249,11 +250,12 @@ setDesktopBrowserProbe((sessionId) => {
  *  consumes. Local entries get `remoteId: null`; remote entries are flattened
  *  into the same wire shape as a local session, with the remote's color/name
  *  attached so the sidebar can tint them. */
-function buildFullSessionList(): any[] {
+function buildFullSessionList(status?: SessionListStatus): any[] {
   // Local sessions only. Remote sessions are discovered by the renderer over
   // its DIRECT connection to each remote's tunnelled bridge — bun no longer
   // proxies or mirrors them.
-  return [...sessions.values()].map(s => {
+  const listed = [...sessions.values()].filter(s => !status || (s.status ?? 'open') === status);
+  return listed.map(s => {
     const j = sessionToJSON(s, server.port) as any;
     j.remoteId = null;
     j.remoteColor = null;
@@ -272,10 +274,23 @@ function broadcastToAllClients(msg: object) {
   }
 }
 
-/** Broadcast the full session list to all connected frontend clients */
+/**
+ * The session list as one client gets it. The phone opens `/ws?sessions=open`:
+ * archived sessions pile up by the thousand and it shows them only on request.
+ */
+function sessionListMessage(ws: { data?: unknown }): string {
+  const openOnly = (ws.data as { openSessionsOnly?: boolean } | undefined)?.openSessionsOnly === true;
+  return JSON.stringify({ type: 'sessions', sessions: buildFullSessionList(openOnly ? 'open' : undefined) });
+}
+
+/** Broadcast the session list to all connected frontend clients */
 function broadcastSessionList() {
-  const msg = JSON.stringify({ type: 'sessions', sessions: buildFullSessionList() });
+  // Built once per kind of client, and only for the kinds connected.
+  const built = new Map<boolean, string>();
   for (const ws of frontendClients) {
+    const kind = ws.data?.openSessionsOnly === true;
+    let msg = built.get(kind);
+    if (msg === undefined) built.set(kind, msg = sessionListMessage(ws));
     try { ws.send(msg); } catch {}
   }
   hubSessionsChanged();
@@ -842,7 +857,7 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
 
   // ---- get_sessions --------------------------------------------------------
   if (type === 'get_sessions') {
-    ws.send(JSON.stringify({ type: 'sessions', sessions: buildFullSessionList() }));
+    ws.send(sessionListMessage(ws));
     return;
   }
 
@@ -1462,7 +1477,7 @@ const websocketHandlers: WebSocketHandler<any> = {
       // show, so receiving the session list first would race the prefs and
       // briefly render every persisted session as an open tab.
       ws.send(JSON.stringify({ type: 'preferences', preferences: loadPreferences() }));
-      ws.send(JSON.stringify({ type: 'sessions', sessions: buildFullSessionList() }));
+      ws.send(sessionListMessage(ws));
       return;
     }
 

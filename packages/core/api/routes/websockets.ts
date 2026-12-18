@@ -21,7 +21,7 @@ export function createWebSocketsRouter(): Router {
     // `websocket.open` handler runs, so they ride along in `data`. See
     // network/client-origin.ts for what the agent does with it.
     const origin = describeClientOrigin(peerAddress(c), c.req.header('host') ?? null, c.req.raw.headers);
-    return upgradeWebSocket(c, { type: 'frontend', origin });
+    return upgradeWebSocket(c, { type: 'frontend', origin, openSessionsOnly: c.req.query('sessions') === 'open' });
   });
 
   // Phone agent — the Android app dials in so agents can read and drive the

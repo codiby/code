@@ -5,7 +5,9 @@ import type { SessionSummary } from './types';
 
 /** Lo que el Home necesita de UNA máquina. */
 export interface HomeData {
+  /** Solo las activas; las archivadas se piden con `fetchArchived`. */
   readonly sessions: SessionSummary[];
+  readonly archivedCount: number;
   readonly preferences: Preferences;
   /** Identidad de la máquina (`host_…`); `null` si no se pudo saber. */
   readonly hostId: string | null;
@@ -55,7 +57,7 @@ async function fetchCompact(
     headers['If-None-Match'] = cached.etag;
   }
   try {
-    const response = await fetch(`${baseUrl}/mobile/home`, {
+    const response = await fetch(`${baseUrl}/mobile/home?sessions=open`, {
       headers,
       signal: controller.signal,
     });
@@ -74,11 +76,19 @@ async function fetchCompact(
     }
     const body = (await response.json()) as {
       sessions?: unknown;
+      archivedCount?: unknown;
       preferences?: unknown;
       hostId?: unknown;
     };
+    // Un bridge anterior al filtro las manda todas: se apartan aquí.
+    const listed = parseSessionList(body.sessions, serverId);
+    const sessions = listed.filter(session => session.isOpen);
     const data: HomeData = {
-      sessions: parseSessionList(body.sessions, serverId),
+      sessions,
+      archivedCount:
+        typeof body.archivedCount === 'number'
+          ? body.archivedCount
+          : listed.length - sessions.length,
       preferences: parsePreferences(body.preferences),
       hostId: typeof body.hostId === 'string' ? body.hostId : null,
     };
@@ -140,12 +150,18 @@ export function fetchHome(
         };
       }
     }
-    const [sessions, preferences, host] = await Promise.all([
-      fetchSessions(baseUrl, token, serverId),
+    const [listed, preferences, host] = await Promise.all([
+      fetchSessions(baseUrl, token, serverId, 'all'),
       fetchPreferences(baseUrl, token),
       fetchHostId(baseUrl, token).catch(() => null),
     ]);
-    return { sessions, preferences, hostId: host };
+    const sessions = listed.filter(session => session.isOpen);
+    return {
+      sessions,
+      archivedCount: listed.length - sessions.length,
+      preferences,
+      hostId: host,
+    };
   })();
   inflight.set(baseUrl, run);
   run.then(
@@ -156,6 +172,27 @@ export function fetchHome(
     () => inflight.delete(baseUrl),
   );
   return run;
+}
+
+/** Las sesiones archivadas de una máquina, para cuando el Home las enseña. */
+export function fetchArchived(
+  baseUrl: string,
+  token: string,
+  serverId: string,
+): Promise<SessionSummary[]> {
+  if (legacy.has(baseUrl)) {
+    return fetchSessions(baseUrl, token, serverId, 'archived');
+  }
+  return requestJson(
+    baseUrl,
+    '/mobile/home?sessions=archived',
+    body =>
+      parseSessionList(
+        (body as { sessions?: unknown }).sessions,
+        serverId,
+      ).filter(session => !session.isOpen),
+    token,
+  );
 }
 
 /**

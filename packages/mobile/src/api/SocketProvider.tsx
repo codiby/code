@@ -8,7 +8,7 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { toSocketUrl } from './client';
+import { OPEN_SESSIONS_QUERY, toSocketUrl } from './client';
 import { onNetworkChange } from './network';
 import { useAppActive } from './useAppActive';
 import { closeAllDirect, directFor } from '../p2p/manager';
@@ -133,7 +133,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
       // Over the host's direct channel when it is up, else through the hub.
       const direct = directFor(baseUrl);
       const socket = direct !== null
-        ? (direct.openSocket('/ws') as unknown as WebSocket)
+        ? (direct.openSocket('/ws', OPEN_SESSIONS_QUERY) as unknown as WebSocket)
         : new WebSocket(toSocketUrl(baseUrl, token));
       sockets.current.set(serverId, socket);
       setStatus(serverId, 'connecting');

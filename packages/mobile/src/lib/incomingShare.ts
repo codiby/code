@@ -93,7 +93,7 @@ export async function fetchShareHost(
       baseUrl,
       sessions: await requestJson(
         baseUrl,
-        '/sessions',
+        '/sessions?status=open',
         body => parseSessionList(body, host.id),
         host.token,
         { timeoutMs: 6000 },

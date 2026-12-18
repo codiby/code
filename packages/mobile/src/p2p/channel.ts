@@ -176,11 +176,11 @@ export class DirectChannel {
   }
 
   /** The host's `/ws` over the channel. */
-  openSocket(path = '/ws'): ChannelSocket {
+  openSocket(path = '/ws', query = ''): ChannelSocket {
     const ch = nextId('c');
     const socket = new ChannelSocket(this, ch);
     this.sockets.set(ch, socket);
-    this.sendFrame({ t: 'ws.open', ch, path, query: '' });
+    this.sendFrame({ t: 'ws.open', ch, path, query });
     // The host attaches the socket on ws.open and answers with data, never with an ack.
     setTimeout(() => socket.readyState === 0 && socket.opened(), 0);
     return socket;

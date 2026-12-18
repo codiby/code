@@ -16,7 +16,7 @@ function asRecord(value: unknown): Json {
   return typeof value === 'object' && value !== null ? (value as Json) : {};
 }
 
-export function buildMobileHome(sessionList: unknown[], prefs: Json, hostId: string | null = null) {
+export function buildMobileHome(sessionList: unknown[], prefs: Json, hostId: string | null = null, archivedCount = 0) {
   const sessions = sessionList.map(raw => {
     const s = asRecord(raw);
     return {
@@ -60,6 +60,8 @@ export function buildMobileHome(sessionList: unknown[], prefs: Json, hostId: str
 
   return {
     sessions,
+    // For the Archived tab's label: the list itself comes when it is opened.
+    archivedCount,
     // Which machine this is, so the phone can match a project's folders to
     // this bridge's sessions.
     hostId,
@@ -75,8 +77,8 @@ export function buildMobileHome(sessionList: unknown[], prefs: Json, hostId: str
   };
 }
 
-export function handleMobileHome(req: Request, sessionList: unknown[], prefs: Json, hostId: string | null = null): Response {
-  const body = JSON.stringify(buildMobileHome(sessionList, prefs, hostId));
+export function handleMobileHome(req: Request, sessionList: unknown[], prefs: Json, hostId: string | null = null, archivedCount = 0): Response {
+  const body = JSON.stringify(buildMobileHome(sessionList, prefs, hostId, archivedCount));
   const etag = `"${Bun.hash(body).toString(36)}"`;
 
   if (req.headers.get('if-none-match') === etag) {

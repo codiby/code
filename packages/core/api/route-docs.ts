@@ -69,7 +69,7 @@ const base: RouteDocs = {
 
   // WebSockets
   'GET /ws': ws('Multiplexed frontend WebSocket', [
-    'The native and mobile apps\' realtime channel. On connect the bridge sends `welcome`, `preferences` and `sessions`.',
+    'The native and mobile apps\' realtime channel. On connect the bridge sends `welcome`, `preferences` and `sessions` (`?sessions=open`: without the archived ones, then and on every change).',
     'Client → bridge: `subscribe`, `unsubscribe`, `get_sessions`, `get_session_state`, `active_tab_change`, `send_message`,',
     '`interrupt`, `cancel_queued_message`, `permission_response`, `task_stop`, `task_background`, `set_model`, `set_effort`,',
     '`set_permission_mode`, `terminal_attach`, `terminal_input`, `terminal_resize`, `update_ui_state`, `client_capabilities`,',

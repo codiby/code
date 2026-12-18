@@ -196,8 +196,9 @@ export class FrameServer {
    * phone dials in so agents can read and drive it (integrations/phone.ts).
    */
   private socketData(path: string, query: string): Record<string, unknown> | null {
-    if (path === '/ws') return { type: 'frontend', origin: describeClientOrigin(null, this.opts.via, null), viaHub: true };
-    if (path === '/dictation/ws') return { type: 'dictation', sampleRate: parseSampleRate(new URLSearchParams(query.replace(/^\?/, '')).get('sample_rate')), viaHub: true };
+    const params = new URLSearchParams(query.replace(/^\?/, ''));
+    if (path === '/ws') return { type: 'frontend', origin: describeClientOrigin(null, this.opts.via, null), openSessionsOnly: params.get('sessions') === 'open', viaHub: true };
+    if (path === '/dictation/ws') return { type: 'dictation', sampleRate: parseSampleRate(params.get('sample_rate')), viaHub: true };
     if (path === '/phone/ws') return { type: 'phone', viaHub: true };
     return null;
   }

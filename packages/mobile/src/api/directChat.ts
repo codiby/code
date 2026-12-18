@@ -1,6 +1,6 @@
 import { fetchMessages, LATEST_SEQ } from './messages';
 import { fetchUserHome } from './providers';
-import { fetchAllSessions, type ServerFetch } from './sessions';
+import { fetchAllSessions, fetchSessions, type ServerFetch } from './sessions';
 import type { ChatMessage, SessionSummary } from './types';
 
 export const DIRECT_TTL_MS = 60 * 60_000;
@@ -37,7 +37,10 @@ export async function loadDirectContext(
   query: string,
 ): Promise<DirectContext> {
   const [merged, hosts] = await Promise.all([
-    fetchAllSessions(targets),
+    // También las archivadas: la recomendación puede reabrir una.
+    fetchAllSessions(targets, (baseUrl, token, serverId) =>
+      fetchSessions(baseUrl, token, serverId, 'all'),
+    ),
     Promise.all(
       targets.map(async target => ({
         ...target,
