@@ -11,7 +11,7 @@ import { and, desc, eq } from 'drizzle-orm';
 import { Hono, type Context } from 'hono';
 import { z } from 'zod';
 import { gate, type BridgeEnv } from '../api/http';
-import { withDoc } from '../api/openapi';
+import { withDoc, type HostScope } from '../api/openapi';
 import { validateRequest } from '../api/validate';
 import { database } from '../database';
 import { agentMessages } from '../database/schema';
@@ -53,6 +53,17 @@ export function isSensitiveRoute(route: AgentRoute): boolean {
   if (ALWAYS_SENSITIVE.some(re => re.test(route.path))) return true;
   if (route.method === 'GET' && SENSITIVE_READS.some(re => re.test(route.path))) return true;
   return route.sensitive ?? route.method !== 'GET';
+}
+
+/**
+ * What a request through the hub needs (api/openapi.ts `HostScope`). Public
+ * routes answer outside services directly and the vault never leaves the
+ * host, so both are `local`; the rest follow their method.
+ */
+export function agentRouteScope(route: AgentRoute): HostScope {
+  if (route.scope) return route.scope;
+  if (route.public || ALWAYS_SENSITIVE.some(re => re.test(route.path))) return 'local';
+  return route.method === 'GET' ? 'read' : 'write';
 }
 
 /** The gate in front of one agent route; public routes have none. */
@@ -98,6 +109,7 @@ export function createAgentApi(): Hono<BridgeEnv> {
     }, {
       summary: route.summary, description: route.description, tags: ['Agent'],
       query: route.query, body: route.body, response: route.response, status: route.status, validate: route.validate,
+      scope: agentRouteScope(route),
     });
     const chain = [routeGate(route), validateRequest(`${route.method} ${route.path}`, route), handler]
       .filter((h): h is NonNullable<typeof h> => !!h);
@@ -109,7 +121,7 @@ export function createAgentApi(): Hono<BridgeEnv> {
         summary: `Deprecated: use ${route.method} ${route.path}`,
         description: `Old path of \`${route.method} ${route.path}\`; it answers the same way.`,
         tags: ['Agent'], query: route.query, body: route.body, response: route.response, status: route.status,
-        validate: route.validate, deprecated: true,
+        validate: route.validate, deprecated: true, scope: agentRouteScope(route),
       });
       const legacyChain = [routeGate(route), validateRequest(old, route), legacy]
         .filter((h): h is NonNullable<typeof h> => !!h);

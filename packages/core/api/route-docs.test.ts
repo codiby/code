@@ -54,6 +54,26 @@ describe('generated OpenAPI document', () => {
     expect(access('POST /remote-tunnels/:rid/acquire')).toBe('loopback');
     expect(access('POST /peer/pair/:step{prepare|configure|commit|cancel}')).toBe('loopback');
   });
+
+  test('every route has a hub scope', () => {
+    const missing = Object.entries(operations()).filter(([, op]) => !op['x-codiby-scope']).map(([key]) => key);
+    expect(missing).toEqual([]);
+  });
+
+  test('scopes match what the hub may do on a host', () => {
+    const ops = operations();
+    const scope = (key: string) => ops[key]?.['x-codiby-scope'];
+    expect(scope('GET /sessions')).toBe('read');
+    expect(scope('POST /sessions')).toBe('write');
+    expect(scope('GET /ws')).toBe('read');
+    expect(scope('POST /host/update')).toBe('control');
+    expect(scope('POST /sessions/:id/terminals')).toBe('exec');
+    expect(scope('ALL /mcp')).toBe('local');
+    expect(scope('GET /mobile/pair')).toBe('local');
+    expect(scope('POST /remote-tunnels/:rid/acquire')).toBe('local');
+    expect(scope('POST /agent/channels/:id/inbound')).toBe('local');
+    expect(scope('GET /agent/secrets')).toBe('local');
+  });
 });
 
 describe('gates over HTTP', () => {

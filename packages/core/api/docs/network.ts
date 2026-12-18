@@ -140,6 +140,7 @@ const projectWire = z.object({
 export const networkDocs: RouteDocs = {
   // ── MCP, plugins, health, host ────────────────────────────────────────────
   'ALL /mcp': {
+    scope: 'local',
     tags: ['MCP'],
     summary: 'The `codiby-code` MCP server (Streamable HTTP)',
     description: 'Agent sessions reach it at `http://localhost:<port>/mcp` with an `x-session-id` header that binds the calling session; a request for another session\'s MCP session gets 409. The body is MCP JSON-RPC, handled by the SDK.',
@@ -152,6 +153,7 @@ export const networkDocs: RouteDocs = {
     response: z.array(pluginEntry),
   },
   'ALL /plugins/*': {
+    scope: 'local',
     tags: ['Plugins'],
     summary: 'A plugin\'s own routes and static files (`/plugins/<id>/…`)',
     description: 'Routes are registered at runtime by each plugin in `~/.codiby/plugins/<id>`, so they are not listed here. `/plugins/<id>/static/<file>` serves the plugin\'s files.',
@@ -174,6 +176,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'POST /host/update': {
+    scope: 'control',
     tags: ['System'],
     summary: 'Update this bridge to the latest release and restart it',
     description: 'Fast-forwards the git checkout the bridge runs from and restarts its systemd user unit when the commit changed. Answers 409 with `{ ok: false, error }` when it cannot.',
@@ -188,17 +191,20 @@ export const networkDocs: RouteDocs = {
 
   // ── Remotes ───────────────────────────────────────────────────────────────
   'GET /remotes': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'List configured remotes',
     response: z.array(remote),
   },
   'POST /remotes': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'Add a remote',
     body: remoteInput,
     response: remote,
   },
   'POST /remotes/:id/update': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'Update a remote',
     description: 'Fields left out keep their value. A paired remote only accepts `name` and `color`; changing its connection or permissions answers 400. A WSL remote ignores `alias`, `bunPort` and `serverAlias`.',
@@ -206,12 +212,14 @@ export const networkDocs: RouteDocs = {
     response: remote,
   },
   'POST /remotes/:id/delete': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'Remove a remote',
     description: 'Unpairs it first when it is paired, and closes its tunnel.',
     response: ok,
   },
   'POST /remotes/:id/test': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'Test the bridge-to-bridge connection to a remote',
     description: 'Opens the tunnel and checks the remote\'s identity, as MCP coordination uses it.',
@@ -223,6 +231,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'GET /remotes/wsl/distros': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'WSL distros on this Windows host',
     response: z.object({
@@ -232,6 +241,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'POST /remotes/wsl/install': {
+    scope: 'local',
     tags: ['Remotes'],
     summary: 'Install the bridge in a WSL distro and add it as a remote',
     description: 'Reinstalling is how a WSL remote updates. Fields left out keep the existing remote\'s values.',
@@ -250,6 +260,7 @@ export const networkDocs: RouteDocs = {
 
   // ── Pairing ───────────────────────────────────────────────────────────────
   'GET /pairings': {
+    scope: 'local',
     tags: ['Pairing'],
     summary: 'Bridges paired with this one, and the default permissions',
     response: z.object({
@@ -262,6 +273,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'POST /remotes/:id/pair': {
+    scope: 'local',
     tags: ['Pairing'],
     summary: 'Pair with a remote bridge (this side starts it)',
     description: 'Loopback/SSH connections only. Needs `Content-Type: application/json` and a body of at most 16 KB. Returns the pairing once both hosts committed it (or the existing one, when already paired).',
@@ -269,6 +281,7 @@ export const networkDocs: RouteDocs = {
     response: pairing,
   },
   'POST /peer/pair/:step{prepare|configure|commit|cancel}': {
+    scope: 'local',
     tags: ['Pairing'],
     summary: 'Incoming pairing from another bridge, one step at a time',
     description: 'Loopback/SSH connections only; JSON body of at most 16 KB. Every step carries `id` and `token`. `prepare` adds `source`, `targetHostId` and `permission` and returns `{ publicKey }`; `configure` adds `options`, `hostKeys` and `bunPort` and returns `{ ok, remoteId }`; `commit` and `cancel` return `{ ok }`.',
@@ -289,6 +302,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'POST /pairings/:id{[a-f0-9-]+}/unpair': {
+    scope: 'local',
     tags: ['Pairing'],
     summary: 'Unpair a bridge',
     description: 'Loopback/SSH connections only. Revokes locally even when the peer is offline.',
@@ -300,6 +314,7 @@ export const networkDocs: RouteDocs = {
 
   // ── Peers ─────────────────────────────────────────────────────────────────
   'POST /peer/projects': {
+    scope: 'local',
     tags: ['Peers'],
     summary: 'Receive projects replicated from a paired bridge (needs a write pairing)',
     description: 'Loopback/SSH connections only, with the pairing\'s `x-codiby-pair-id` and `Authorization: Bearer <token>` headers. Returns this bridge\'s projects that the sender lacks or holds older.',
@@ -313,6 +328,7 @@ export const networkDocs: RouteDocs = {
     response: z.object({ projects: z.array(projectWire) }),
   },
   'POST /peer/tools': {
+    scope: 'local',
     tags: ['Peers'],
     summary: 'Run an MCP tool for a paired bridge (cross-host `ui_*` tools)',
     description: 'Loopback/SSH connections only, with the pairing\'s `x-codiby-pair-id` and `Authorization: Bearer <token>` headers. Body of at most 500 KB. A write tool needs a write pairing.',
@@ -333,42 +349,50 @@ export const networkDocs: RouteDocs = {
 
   // ── Remote tunnels ────────────────────────────────────────────────────────
   'GET /remote-tunnels/events': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Server-sent events: tunnel status changes',
     description: 'Loopback only. `text/event-stream` of `{ remoteId, status, lastError, port }`, with a comment ping every 25 s.',
   },
   'POST /remote-tunnels/:rid/acquire': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Open (or reuse) the SSH tunnel to a remote',
     description: 'Loopback only. Takes a reference the caller gives back with `release`.',
     response: z.object({ port: z.number().int().describe('Local port forwarded to the remote bridge.') }),
   },
   'POST /remote-tunnels/:rid/release': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Release a reference to the tunnel',
     response: ok,
   },
   'GET /remote-tunnels/:rid/status': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Tunnel status and last error',
     response: z.object({ status: tunnelStatus, lastError: z.string().nullable() }),
   },
   'POST /remote-tunnels/:rid/disconnect': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Close the tunnel',
     response: ok,
   },
   'POST /remote-tunnels/:rid/probe': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Check the remote bridge\'s health through the tunnel',
     response: probeResult,
   },
   'GET /remote-tunnels/:rid/forwards': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Active port forwards',
     response: z.array(tunnelForward),
   },
   'POST /remote-tunnels/:rid/forwards': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Forward a remote port to this host',
     description: 'Needs the tunnel online. Without `localPort` it mirrors the remote port when free, else picks a free one.',
@@ -380,6 +404,7 @@ export const networkDocs: RouteDocs = {
     response: z.object({ localPort: z.number().int() }),
   },
   'POST /remote-tunnels/:rid/forwards/remove': {
+    scope: 'local',
     tags: ['Tunnels'],
     summary: 'Remove a port forward',
     query: z.object({
@@ -432,6 +457,7 @@ export const networkDocs: RouteDocs = {
     response: z.object({ terminals: z.array(terminalInfo) }),
   },
   'POST /sessions/:id/terminals': {
+    scope: 'exec',
     tags: ['Terminals'],
     summary: 'Create a terminal (broadcasts terminal_created)',
     description: 'Every field is optional; `cwd` defaults to the session\'s. Answers 500 `{ error }` when the PTY cannot spawn.',
@@ -463,12 +489,14 @@ export const networkDocs: RouteDocs = {
 
   // ── Mobile pairing ────────────────────────────────────────────────────────
   'GET /mobile/pair': {
+    scope: 'local',
     tags: ['Mobile'],
     summary: 'Get the pairing token + QR (desktop UI only)',
     description: 'Restricted to a page of the bridge\'s own UI on this machine (loopback Host, peer and Origin, or `Sec-Fetch-Site: same-origin`), so only the desktop user can read the token — not a CLI or the agent\'s own shell on localhost.',
     response: mobilePair,
   },
   'POST /mobile/pair/regenerate': {
+    scope: 'local',
     tags: ['Mobile'],
     summary: 'Rotate the pairing token (desktop UI only)',
     description: 'Same restriction as GET /mobile/pair. Kicks all authenticated WebSockets so they reconnect with the new token.',
@@ -483,6 +511,7 @@ export const networkDocs: RouteDocs = {
 
   // ── Debug (CDP) ───────────────────────────────────────────────────────────
   'GET /debug/targets': {
+    scope: 'local',
     tags: ['Debug'],
     summary: 'Discover CDP targets on a host:port',
     description: 'An empty list when nothing answers.',
@@ -493,6 +522,7 @@ export const networkDocs: RouteDocs = {
     response: z.array(debugTarget),
   },
   'POST /debug/connect': {
+    scope: 'local',
     tags: ['Debug'],
     summary: 'Connect to a CDP target',
     description: 'Answers 502 when no target is found.',
@@ -509,6 +539,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'POST /debug/disconnect': {
+    scope: 'local',
     tags: ['Debug'],
     summary: 'Disconnect a CDP connection',
     body: z.object({ connectionId: z.string() }),

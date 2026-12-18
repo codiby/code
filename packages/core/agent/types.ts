@@ -10,6 +10,7 @@
 import type { ZodObject, ZodType } from 'zod';
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import type { Session } from '../types';
+import type { HostScope } from '../api/openapi';
 
 // ---------------------------------------------------------------------------
 // Channels
@@ -217,6 +218,12 @@ export interface AgentRoute {
    * still reach. Ignored on public routes.
    */
   sensitive?: boolean;
+  /**
+   * What a request through the hub needs from the host (docs/hub.md).
+   * Defaults to `local` for public routes and the vault, else `read` for GET
+   * and `write` for the rest (agent/routes.ts `agentRouteScope`).
+   */
+  scope?: HostScope;
   handler: AgentRouteHandler;
 }
 

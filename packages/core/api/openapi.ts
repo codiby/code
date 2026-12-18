@@ -41,6 +41,28 @@ export interface RouteDoc {
   /** The route upgrades to a WebSocket. */
   websocket?: boolean;
   deprecated?: boolean;
+  /**
+   * What a request arriving through the hub needs from the host's permissions
+   * (docs/hub.md). Defaults to `read` for GET and `write` for anything else;
+   * set it on the routes that restart or update the bridge (`control`), run
+   * arbitrary commands (`exec`), or must never be reached through the hub
+   * (`local`: pairing, tunnels, secrets).
+   */
+  scope?: HostScope;
+}
+
+/**
+ * Permission levels a host grants the hub, weakest first. `local` is not a
+ * permission: a route with it is refused to any request from the hub.
+ */
+export type HostScope = 'read' | 'write' | 'control' | 'exec' | 'local';
+
+export const HOST_SCOPES: HostScope[] = ['read', 'write', 'control', 'exec', 'local'];
+
+/** The scope a route needs: its doc's, or the default for its method. */
+export function routeScope(method: string, doc: RouteDoc | undefined): HostScope {
+  if (doc?.scope) return doc.scope;
+  return method === 'GET' || method === 'HEAD' ? 'read' : 'write';
 }
 
 export type RouteDocs = Record<string, RouteDoc>;
@@ -60,6 +82,8 @@ export interface Endpoint {
   /** The strongest gate in front of the route. */
   access: AccessTier;
   doc?: RouteDoc;
+  /** What a request through the hub needs (`routeScope`). */
+  scope: HostScope;
 }
 
 /** Same symbol as api/validate.ts's (kept apart to avoid an import cycle). */
@@ -89,7 +113,7 @@ export function routeKey(method: string, path: string): string {
 }
 
 /** Hono path pattern → RegExp over another registered path. */
-function patternRegex(pattern: string): RegExp {
+export function patternRegex(pattern: string): RegExp {
   let re = '';
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]!;
@@ -144,9 +168,18 @@ export function listEndpoints(app: Hono<any>, docs: RouteDocs = {}): Endpoint[] 
       if (!patternRegex(before.path).test(route.path)) continue;
       if (ACCESS_ORDER.indexOf(tier) > ACCESS_ORDER.indexOf(access)) access = tier;
     }
-    endpoints.push({ method, path: route.path, access, doc });
+    endpoints.push({ method, path: route.path, access, doc, scope: endpointScope(method, access, doc) });
   });
   return endpoints;
+}
+
+/**
+ * A route behind the `local-ui` or `loopback` gate can only be reached from
+ * this machine, so it is `local` whatever its doc says.
+ */
+function endpointScope(method: string, access: AccessTier, doc: RouteDoc | undefined): HostScope {
+  if (access === 'local-ui' || access === 'loopback') return 'local';
+  return routeScope(method === 'ALL' ? 'POST' : method, doc);
 }
 
 /** `/sessions/:id{[a-f0-9-]+}` → `/sessions/{id}`; a trailing `*` → `{path}`. */
@@ -239,6 +272,7 @@ export function generateOpenApi(app: Hono<any>, options: GenerateOptions): Gener
       security: SECURITY[ep.access],
       'x-codiby-access': ep.access,
       'x-codiby-route': routeKey(ep.method, ep.path),
+      'x-codiby-scope': ep.scope,
       ...(doc?.websocket ? { 'x-websocket': true } : {}),
       ...(doc?.deprecated ? { deprecated: true } : {}),
       ...(doc ? {} : { 'x-undocumented': true }),

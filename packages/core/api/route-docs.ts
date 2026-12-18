@@ -78,8 +78,8 @@ const base: RouteDocs = {
     'and app events (`inbox_item`, `pr_links`, `remotes`, `keybindings`, `slack_message`, `voice_state`…).',
   ].join(' ')),
   'GET /browser/ws/:sessionId': ws('Legacy per-session event feed', 'One-way feed of a local session\'s events; messages from the client are ignored. 404 when the session does not exist.'),
-  'GET /debug/ws/:connectionId{.+}': ws('Chrome DevTools Protocol relay', 'Raw CDP messages to and from a debug target connected with `POST /debug/connect`. 404 when the connection does not exist.'),
-  'GET /phone/ws': ws('Phone agent: the Android app dials in so agents can read and drive the phone', 'The client sends `hello`, `capabilities` and `result`; the bridge sends `welcome` and `command`.'),
+  'GET /debug/ws/:connectionId{.+}': { ...ws('Chrome DevTools Protocol relay', 'Raw CDP messages to and from a debug target connected with `POST /debug/connect`. 404 when the connection does not exist.'), scope: 'local' },
+  'GET /phone/ws': { ...ws('Phone agent: the Android app dials in so agents can read and drive the phone', 'The client sends `hello`, `capabilities` and `result`; the bridge sends `welcome` and `command`.'), scope: 'local' },
   'GET /voice/ws/:sessionId': ws('Voice mode: microphone audio in, spoken replies out', 'Binary audio and `interrupt` / `tts` in; `ready`, `transcript`, `utterance`, `tts_start`, `tts_end`, `barge_in`, `voice_state`, `agent_action`, `pending_send`, `error` out.'),
 };
 

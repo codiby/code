@@ -244,6 +244,7 @@ export const settingsDocs: RouteDocs = {
     response: claudeVersionStatus,
   },
   'POST /providers/claude/update': {
+    scope: 'control',
     tags: ['Providers'],
     summary: 'Update Claude Code',
     description: 'Runs `claude update`; concurrent callers share the same run.',
