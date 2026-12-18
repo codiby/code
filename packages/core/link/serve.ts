@@ -15,7 +15,7 @@ import { hostAllows, type HostPermissions, type ScopeLookup } from '../api/scope
 import { describeClientOrigin } from '../network/client-origin';
 import { parseSampleRate } from '../integrations/dictation';
 import {
-  CHUNK_BYTES, CreditReceiver, CreditSender, WsReassembler, responseHeaders, wsDataFrames, type Frame, type FrameOf,
+  CHUNK_BYTES, CreditSender, WsReassembler, responseHeaders, wsDataFrames, type Frame, type FrameOf,
 } from './protocol';
 import { frontendMessageScope } from './ws-scope';
 import { commandAnswer, recordCommand } from './commands';
@@ -55,7 +55,6 @@ export class LinkedSocket {
 interface Channel {
   socket: LinkedSocket;
   toHub: CreditSender<FrameOf<'ws.data'>>;
-  fromHub: CreditReceiver;
 }
 
 export interface FrameServerOptions {
@@ -221,7 +220,7 @@ export class FrameServer {
         this.bridge.websocket.close?.(socket as any, code ?? 1000, reason ?? '');
       },
     );
-    this.channels.set(ch, { socket, toHub, fromHub: new CreditReceiver() });
+    this.channels.set(ch, { socket, toHub });
     this.bridge.websocket.open?.(socket as any);
   }
 
@@ -229,8 +228,7 @@ export class FrameServer {
     const channel = this.channels.get(f.ch);
     if (!channel) return;
     const raw = f.b64 ? Buffer.byteLength(f.data, 'base64') : Buffer.byteLength(f.data);
-    const grant = channel.fromHub.consume(raw);
-    if (grant) this.send({ t: 'credit', ch: f.ch, bytes: grant });
+    if (raw) this.send({ t: 'credit', ch: f.ch, bytes: raw });
     const message = this.reassembler.push(f);
     if (message === null) return;
     if (typeof message === 'string') {

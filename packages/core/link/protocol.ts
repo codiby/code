@@ -220,8 +220,13 @@ export const responseHeaders = (h: Headers) => pick(h, RESPONSE_HEADERS);
 /**
  * Sender side of one channel's credit window: `send` passes data on while the
  * peer has room for it and queues the rest until `grant` (a `credit` frame)
- * opens the window again. One message bigger than the whole window goes
- * through alone once the window is full, so nothing can block forever.
+ * opens the window again. A message that does not fit goes through anyway once
+ * more than half the window is free, so nothing can block forever: receivers up
+ * to 0.31.322 hold back up to half a window, and a sender waiting for all of it
+ * would never get it.
+ *
+ * The receiver pays each piece back as it arrives. Holding any of it back
+ * starves senders up to 0.31.322, which do wait for the whole window.
  */
 export class CreditSender<T> {
   private available: number;
@@ -248,31 +253,11 @@ export class CreditSender<T> {
   private flush(): void {
     while (this.queue.length) {
       const next = this.queue[0]!;
-      // Over-sized messages wait until nothing is outstanding, then go alone.
-      const fits = next.bytes <= this.available || this.available >= this.window;
+      const fits = next.bytes <= this.available || this.available > this.window / 2;
       if (!fits) break;
       this.queue.shift();
       this.available -= next.bytes;
       this.deliver(next.item);
     }
-  }
-}
-
-/**
- * Receiver side: counts what it consumed and says when to hand credit back
- * (every half window), so the sender rarely stalls.
- */
-export class CreditReceiver {
-  private consumed = 0;
-
-  constructor(private readonly window = CREDIT_WINDOW) {}
-
-  /** Bytes to grant back now, or 0. */
-  consume(bytes: number): number {
-    this.consumed += bytes;
-    if (this.consumed < this.window / 2) return 0;
-    const grant = this.consumed;
-    this.consumed = 0;
-    return grant;
   }
 }

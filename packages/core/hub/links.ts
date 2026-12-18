@@ -8,7 +8,7 @@
 import { randomUUID } from 'crypto';
 import { randomToken } from '../link/keys';
 import {
-  CHUNK_BYTES, CreditReceiver, CreditSender, OFFLINE_AFTER_MS, PING_INTERVAL_MS, PROTOCOL_VERSION, WsReassembler,
+  CHUNK_BYTES, CreditSender, OFFLINE_AFTER_MS, PING_INTERVAL_MS, PROTOCOL_VERSION, WsReassembler,
   decodeFrame, encodeFrame, verifyAuth, wsDataFrames, type Frame, type FrameOf,
 } from '../link/protocol';
 import { log } from '../lib/logger';
@@ -48,8 +48,6 @@ interface Channel {
   device: DeviceSocket;
   /** Device → host, paced by the host's credit. */
   toHost: CreditSender<FrameOf<'ws.data'>>;
-  /** Host → device: what we hand back as credit. */
-  fromHost: CreditReceiver;
 }
 
 /** One authenticated host's link. */
@@ -95,7 +93,6 @@ export class HostLink {
     this.channels.set(ch, {
       device,
       toHost: new CreditSender((frame) => this.send(frame)),
-      fromHost: new CreditReceiver(),
     });
     this.send({ t: 'ws.open', ch, path, query });
     return ch;
@@ -162,8 +159,7 @@ export class HostLink {
         const message = this.reassembler.push(frame);
         const raw = frame.b64 ? Buffer.byteLength(frame.data, 'base64') : Buffer.byteLength(frame.data);
         if (message !== null) channel.device.send(message);
-        const grant = channel.fromHost.consume(raw);
-        if (grant) this.send({ t: 'credit', ch: frame.ch, bytes: grant });
+        if (raw) this.send({ t: 'credit', ch: frame.ch, bytes: raw });
         return;
       }
       case 'ws.close': {

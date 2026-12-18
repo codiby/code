@@ -95,3 +95,15 @@ test('archived sessions are one request away', async () => {
   expect(ids((await get('/mobile/home?sessions=archived')).sessions)).toEqual([archivedId]);
   expect((await get('/mobile/home')).sessions.length).toBe(2);
 });
+
+test('a list bigger than the flow-control window gets through the hub, and so does what follows', async () => {
+  for (let i = 0; i < 6; i++) {
+    const id = await create(`big ${i} `.padEnd(60_000, 'x'));
+    expect(id).toBeTruthy();
+  }
+  const viaHub = lists(`${hub.base}/hosts/${hostId}/ws?t=${phoneToken}`);
+  await until(() => viaHub.length);
+  expect(JSON.stringify(viaHub[0]).length).toBeGreaterThan(256 * 1024);
+  await create('after the big one');
+  await until(() => viaHub.at(-1)!.length === viaHub[0]!.length + 1);
+}, 60_000);

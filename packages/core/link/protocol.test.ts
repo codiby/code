@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { generateKeyPair, publicKeyOf, signMessage, verifyMessage } from './keys';
 import {
-  AUTH_SKEW_MS, CreditReceiver, CreditSender, FrameError, MAX_FRAME_BYTES, chunkBase64, decodeFrame, encodeFrame,
+  AUTH_SKEW_MS, CreditSender, FrameError, MAX_FRAME_BYTES, chunkBase64, decodeFrame, encodeFrame,
   requestHeaders, signAuth, verifyAuth,
 } from './protocol';
 
@@ -104,21 +104,28 @@ describe('credit flow control', () => {
     expect(sent).toEqual([1, 2]);
   });
 
-  test('the receiver grants credit back every half window', () => {
-    const r = new CreditReceiver(100);
-    expect(r.consume(30)).toBe(0);
-    expect(r.consume(30)).toBe(60);
-    expect(r.consume(10)).toBe(0);
+  test('a big message after a small one is never stuck, whichever way the receiver pays', async () => {
+    for (const holdsBack of [0, 50]) {
+      let owed = 0;
+      const sent: number[] = [];
+      const s: CreditSender<number> = new CreditSender<number>((bytes) => {
+        sent.push(bytes);
+        owed += bytes;
+        if (owed >= holdsBack) { const pay = owed; owed = 0; queueMicrotask(() => s.grant(pay)); }
+      }, 100);
+      for (const bytes of [3, 250, 40, 90, 250]) s.send(bytes, bytes);
+      await Bun.sleep(1);
+      expect([holdsBack, sent]).toEqual([holdsBack, [3, 250, 40, 90, 250]]);
+    }
   });
 
   test('sender and receiver together never exceed the window in flight', () => {
-    const r = new CreditReceiver(100);
     let inFlight = 0;
     let max = 0;
     const s: CreditSender<number> = new CreditSender<number>((bytes) => {
       inFlight += bytes;
       max = Math.max(max, inFlight);
-      queueMicrotask(() => { inFlight -= bytes; const g = r.consume(bytes); if (g) s.grant(g); });
+      queueMicrotask(() => { inFlight -= bytes; s.grant(bytes); });
     }, 100);
     for (let i = 0; i < 50; i++) s.send(20, 20);
     return Bun.sleep(5).then(() => { expect(max).toBeLessThanOrEqual(100); expect(s.queued).toBe(0); });
