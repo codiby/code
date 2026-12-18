@@ -1,0 +1,142 @@
+import { z } from 'zod';
+import type { RouteDocs } from '../openapi';
+
+// ── Shared shapes ───────────────────────────────────────────────────────────
+
+const ok = z.object({ ok: z.boolean() });
+
+export const hostPermissions = z.object({
+  read: z.boolean().describe('Sessions, messages, status.'),
+  write: z.boolean().describe('Create sessions, send messages, answer permission requests.'),
+  control: z.boolean().describe('Update or restart the bridge.'),
+  exec: z.boolean().describe('Arbitrary commands; needs a signed approval (phase 4).'),
+});
+
+const code = z.string().describe('8 characters as `ABCD-EFGH`; case and separators are ignored.');
+
+const issuedCode = z.object({
+  code,
+  expiresAt: z.number(),
+  link: z.string().nullable().describe('`codiby://hub?url=…&code=…`, the QR\'s content; null for host codes or when the hub has no public URL.'),
+});
+
+const hubHost = z.object({
+  id: z.string(),
+  name: z.string(),
+  status: z.enum(['online', 'offline', 'needs_update']),
+  version: z.string().nullable(),
+  protocolVersion: z.number().int().nullable(),
+  permissions: hostPermissions,
+  providers: z.array(z.string()),
+  lastSeenAt: z.number().nullable(),
+  createdAt: z.number(),
+});
+
+const hubDevice = z.object({
+  id: z.string(),
+  name: z.string(),
+  kind: z.string(),
+  hasKey: z.boolean().describe('Whether the device registered its Ed25519 public key.'),
+  createdAt: z.number(),
+  lastSeenAt: z.number().nullable(),
+  revokedAt: z.number().nullable(),
+});
+
+const proxyDescription = [
+  'Runs `<path>` on the host over its link, as the host\'s own route, and streams the answer back.',
+  'The host checks the route\'s scope (`x-codiby-scope`) against the permissions it grants the hub and answers 403 when it does not.',
+  'Answers 503 `{ offline: true }` while the host has no link (phase 1 has no queue), 404 for an unknown host.',
+  'Request bodies are limited to 512 KB.',
+].join(' ');
+
+/** Routes only the hub serves (hub/server.ts). */
+export const hubDocs: RouteDocs = {
+  'POST /hub/devices/enroll': {
+    tags: ['Hub'],
+    summary: 'Enroll a device with a bootstrap or device code',
+    description: 'The device generates its Ed25519 key pair and sends only the public key. Answers the device token, shown once; 403 for an invalid, used or expired code.',
+    body: z.object({
+      code,
+      name: z.string(),
+      kind: z.enum(['android', 'ios', 'native']),
+      publicKey: z.string().optional().describe('Raw Ed25519 public key, base64url.'),
+    }),
+    response: z.object({ deviceId: z.string(), token: z.string() }),
+  },
+  'POST /hub/enroll': {
+    tags: ['Hub'],
+    summary: 'Enroll a host with a host code',
+    description: 'Used by `codiby --setup` on a host. Answers the `hostId` the host signs its link challenge with.',
+    body: z.object({
+      code,
+      name: z.string(),
+      publicKey: z.string().describe('Raw Ed25519 public key, base64url.'),
+      permissions: hostPermissions.optional(),
+    }),
+    response: z.object({ hostId: z.string() }),
+  },
+  'GET /hub/link': {
+    tags: ['Hub'],
+    summary: 'A host\'s link to the hub (WebSocket)',
+    description: 'The hub sends `challenge {nonce}`; the host answers `auth {hostId, ts, sig}` (Ed25519 over `nonce|hostId|ts`, ±60 s), then `hello`; the hub answers `welcome`. Then `http.*`, `ws.*`, `credit`, `ping`/`pong` frames (link/protocol.ts).',
+    websocket: true,
+  },
+  'POST /hub/bootstrap': {
+    tags: ['Hub'],
+    summary: 'Issue a bootstrap code for the first device',
+    description: 'Only from a shell on the hub (`codiby --setup`). `text` is the code with a terminal QR.',
+    response: issuedCode.extend({ text: z.string() }),
+  },
+  'POST /hub/codes': {
+    tags: ['Hub'],
+    summary: 'Create a code to enroll another device or a host',
+    body: z.object({ kind: z.enum(['device', 'host']) }),
+    response: issuedCode,
+  },
+  'GET /devices': { tags: ['Hub'], summary: 'Enrolled devices', response: z.object({ devices: z.array(hubDevice) }) },
+  'POST /devices/:id/revoke': { tags: ['Hub'], summary: 'Revoke a device; its token stops working at once', response: ok },
+  'GET /hosts': { tags: ['Hub'], summary: 'Enrolled hosts and whether they are linked', response: z.object({ hosts: z.array(hubHost) }) },
+  'GET /hosts/:id': { tags: ['Hub'], summary: 'One host', response: hubHost },
+  'POST /hosts/:id/rename': { tags: ['Hub'], summary: 'Rename a host', body: z.object({ name: z.string() }), response: hubHost },
+  'POST /hosts/:id/remove': { tags: ['Hub'], summary: 'Forget a host and drop its link; it must enroll again', response: ok },
+  'GET /hosts/:id/api/*': { tags: ['Hub proxy'], summary: 'A GET on the host', description: proxyDescription },
+  'POST /hosts/:id/api/*': { tags: ['Hub proxy'], summary: 'A POST on the host', description: proxyDescription },
+  'GET /hosts/:id/ws': {
+    tags: ['Hub proxy'],
+    summary: 'The host\'s `/ws`, through its link (WebSocket)',
+    description: 'Same frames as the host\'s `/ws`. Messages that change something need the host\'s `write` permission; terminals need `exec`. Closes with 4503 when the host goes offline.',
+    websocket: true,
+  },
+};
+
+const linkStatus = z.object({
+  linked: z.boolean().describe('Enrolled with a hub.'),
+  connected: z.boolean().describe('The link is up right now.'),
+  hubUrl: z.string().nullable(),
+  hostId: z.string().nullable(),
+  permissions: hostPermissions,
+  lastError: z.string().nullable(),
+});
+
+/** Routes every host bridge serves to manage its own link. */
+export const hostLinkDocs: RouteDocs = {
+  'GET /hub': { tags: ['Hub link'], summary: 'This bridge\'s link to a hub', response: linkStatus },
+  'POST /hub/link': {
+    tags: ['Hub link'],
+    summary: 'Enroll with a hub using a host code and connect',
+    description: 'Generates the host key if needed, redeems the code at the hub and starts the link. 502 when the hub refuses or cannot be reached.',
+    body: z.object({ hubUrl: z.string().url(), code, name: z.string().optional(), permissions: hostPermissions.optional() }),
+    response: linkStatus,
+    scope: 'local',
+  },
+  'POST /hub/unlink': { tags: ['Hub link'], summary: 'Drop the link and forget the hub', response: linkStatus, scope: 'local' },
+  'POST /hub/permissions/update': {
+    tags: ['Hub link'],
+    summary: 'Change what the hub may do on this bridge',
+    description: 'Takes effect at once and is reported to the hub.',
+    body: hostPermissions.partial(),
+    response: linkStatus,
+    scope: 'local',
+  },
+};
+

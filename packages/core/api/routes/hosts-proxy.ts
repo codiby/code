@@ -1,0 +1,62 @@
+/**
+ * The hub's proxy to its hosts (docs/hub.md, "Hub API → Proxy"): a device's
+ * `GET|POST /hosts/:id/api/<path>` runs as `<path>` on that host, and
+ * `/hosts/:id/ws` is the host's `/ws`, both over the host's link. The host
+ * checks every request against the permissions it grants (link/client.ts).
+ * Behind `deviceOnly` (hub/server.ts).
+ */
+
+import { corsHeaders } from '../../config/config';
+import { getLink } from '../../hub/links';
+import { getHost } from '../../hub/store';
+import { requestHeaders } from '../../link/protocol';
+import { upgradeWebSocket } from '../http';
+import { createRouter, type Ctx, type Router } from '../router';
+
+/** 503 `{ offline: true }` while the host has no link; null when it does. */
+function unavailable(hostId: string): Response | null {
+  const host = getHost(hostId);
+  if (!host) return Response.json({ error: 'Host not found' }, { status: 404, headers: corsHeaders });
+  if (host.status === 'needs_update') return Response.json({ error: 'Host needs an update', needsUpdate: true }, { status: 503, headers: corsHeaders });
+  if (!getLink(hostId)) return Response.json({ error: 'Host offline', offline: true }, { status: 503, headers: corsHeaders });
+  return null;
+}
+
+/** The query string without the device's token. */
+function forwardedQuery(url: URL): string {
+  const params = new URLSearchParams(url.search);
+  params.delete('t');
+  const q = params.toString();
+  return q ? `?${q}` : '';
+}
+
+export function createHostsProxyRouter(): Router {
+  const router = createRouter();
+
+  const proxy = async (c: Ctx) => {
+    const hostId = c.req.param('id')!;
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    const url = new URL(c.req.url);
+    const prefix = `/hosts/${hostId}/api`;
+    const path = url.pathname.slice(prefix.length) || '/';
+    const body = c.req.method === 'POST' ? new Uint8Array(await c.req.arrayBuffer()) : undefined;
+    const res = await getLink(hostId)!.request({
+      method: c.req.method, path, query: forwardedQuery(url), headers: requestHeaders(c.req.raw.headers), body,
+    });
+    const headers = new Headers(res.headers);
+    for (const [k, v] of Object.entries(corsHeaders)) headers.set(k, v);
+    return new Response(res.body, { status: res.status, headers });
+  };
+  router.get('/hosts/:id/api/*', proxy);
+  router.post('/hosts/:id/api/*', proxy);
+
+  router.get('/hosts/:id/ws', (c) => {
+    const hostId = c.req.param('id');
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/ws', query: forwardedQuery(new URL(c.req.url)) });
+  });
+
+  return router;
+}

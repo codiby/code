@@ -13,9 +13,10 @@
 
 import type { MiddlewareHandler } from 'hono';
 import { corsHeaders, loadOrCreateMobileToken } from '../config/config';
+import { deviceByToken } from '../hub/store';
 import {
   OWNER_VERIFICATION_ERROR, callerInput, isLocalUiRequest, isLocalhostRequest as isLocalhostCaller,
-  isOwnerVerifiedRequest, isProxiedRequest, presentsToken,
+  isOwnerVerifiedRequest, isProxiedRequest, presentedTokens, presentsToken,
 } from '../network/local-trust';
 import { isLoopback } from '../network/peer-protocol';
 import { gate, peerAddress, type BridgeEnv } from './http';
@@ -58,6 +59,14 @@ export function authCheck(req: Request, url: URL, peer: string | null | undefine
 
 /** First middleware of every request: records the auth flags the gates read. */
 export const requestContext: MiddlewareHandler<BridgeEnv> = async (c, next) => {
+  // The hub link runs requests in-process after checking them against the
+  // host's permissions (link/client.ts); no socket can set this binding.
+  if (c.env?.viaHub === true) {
+    c.set('authenticated', true);
+    c.set('ownerVerified', true);
+    c.set('viaHub', true);
+    return next();
+  }
   const req = c.req.raw;
   const url = new URL(req.url);
   const peer = peerAddress(c);
@@ -92,4 +101,24 @@ export const localUiOnly = gate(
   'local-ui',
   (c) => isLocalUiPage(c.req.raw, peerAddress(c)),
   () => new Response('Forbidden', { status: 403, headers: corsHeaders }),
+);
+
+/**
+ * Hub only: the request carries an enrolled, unrevoked device's token
+ * (Bearer, `?t=` or the WebSocket protocol). Sets `device` for the handlers.
+ */
+export const deviceOnly = gate(
+  'device',
+  (c) => {
+    const url = new URL(c.req.url);
+    for (const token of presentedTokens(callerInput(c.req.raw, url, null))) {
+      const device = deviceByToken(token);
+      if (device) {
+        c.set('device', { id: device.id, name: device.name, kind: device.kind });
+        return true;
+      }
+    }
+    return false;
+  },
+  () => Response.json({ error: 'Unknown or revoked device' }, { status: 401, headers: corsHeaders }),
 );

@@ -201,6 +201,7 @@ const ACCESS_TEXT: Record<AccessTier, string> = {
   owner: 'Needs the bearer token or the bridge\'s own UI page; a bare localhost caller (curl, a script, an agent\'s shell) is refused.',
   'local-ui': 'Only the bridge\'s own UI page on this machine.',
   loopback: 'Only a socket connected from this machine (local or through an SSH tunnel); the bearer token is not enough.',
+  device: 'Hub only: an enrolled device\'s token, as `Authorization: Bearer <token>`, `?t=<token>` or the WebSocket protocol.',
 };
 
 const SECURITY: Record<AccessTier, unknown[]> = {
@@ -209,6 +210,7 @@ const SECURITY: Record<AccessTier, unknown[]> = {
   owner: [{ bearerAuth: [] }, { tokenQuery: [] }],
   'local-ui': [],
   loopback: [],
+  device: [{ bearerAuth: [] }, { tokenQuery: [] }],
 };
 
 export interface GenerateOptions {

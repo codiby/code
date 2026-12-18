@@ -73,7 +73,7 @@ mkdir -p "$SERVICE_DIR" "$LOG_DIR"
 echo "=== Building Codiby Code ($PLATFORM) ==="
 
 echo "-- Bundling server.js"
-"$BUN_PATH" build "$PROJECT_DIR/packages/core/index.ts" \
+"$BUN_PATH" build "$PROJECT_DIR/packages/core/main.ts" \
     --outfile "$SERVICE_DIR/server.js" \
     --target bun --minify >/dev/null
 

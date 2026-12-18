@@ -5,7 +5,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { routeDocs } from './route-docs';
+import { hubDocs, routeDocs } from './route-docs';
 import { startTestBridge, type TestBridge } from './test-bridge';
 
 let bridge: TestBridge;
@@ -37,7 +37,7 @@ describe('generated OpenAPI document', () => {
 
   test('every entry in route-docs.ts names a registered route', () => {
     const registered = new Set(Object.keys(operations()));
-    expect(Object.keys(routeDocs).filter((key) => !registered.has(key))).toEqual([]);
+    expect(Object.keys(routeDocs).filter((key) => !registered.has(key) && !(key in hubDocs))).toEqual([]);
   });
 
   test('access matches the gates', () => {

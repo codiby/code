@@ -1,5 +1,5 @@
 /**
- * Boots the real bridge (index.ts) in a throwaway home for tests that need
+ * Boots the real bridge (main.ts: a host, or a hub with `role: 'hub'`) in a throwaway home for tests that need
  * the whole HTTP stack. Nothing touches the user's ~/.codiby.
  */
 
@@ -13,7 +13,13 @@ export interface TestBridge {
   stop(): void;
 }
 
-export async function startTestBridge(): Promise<TestBridge> {
+export interface TestBridgeOptions {
+  /** `hub` boots the hub process (hub/server.ts) instead of a host bridge. */
+  role?: 'hub' | 'host';
+  env?: Record<string, string>;
+}
+
+export async function startTestBridge(options: TestBridgeOptions = {}): Promise<TestBridge> {
   const home = mkdtempSync(join(tmpdir(), 'codiby-api-'));
   const portFile = join(home, 'server.port');
   const env: Record<string, string> = {
@@ -24,9 +30,11 @@ export async function startTestBridge(): Promise<TestBridge> {
     CLAUDE_UI_PORT: '0',
     CLAUDE_UI_HOST: '127.0.0.1',
     CODIBY_CODE_PORT_FILE: portFile,
+    CODIBY_ROLE: options.role ?? 'host',
+    ...options.env,
   };
   delete env.NODE_ENV;
-  const proc = Bun.spawn(['bun', join(import.meta.dir, '..', 'index.ts'), '--spawned-by=service'], { env, stdout: 'ignore', stderr: 'ignore' });
+  const proc = Bun.spawn(['bun', join(import.meta.dir, '..', 'main.ts'), '--spawned-by=service'], { env, stdout: 'ignore', stderr: 'ignore' });
   let base = '';
   for (let i = 0; i < 150 && !base; i++) {
     try { base = `http://127.0.0.1:${readFileSync(portFile, 'utf8').trim()}`; } catch { await Bun.sleep(100); }

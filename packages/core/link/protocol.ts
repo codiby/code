@@ -84,7 +84,16 @@ export const frameSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('http.response'), id: z.string(), status: z.number().int(), headers }),
   z.object({ t: z.literal('http.chunk'), id: z.string(), data: z.string(), end: z.boolean() }),
   z.object({ t: z.literal('ws.open'), ch: z.string(), path: z.string(), query: z.string() }),
-  z.object({ t: z.literal('ws.data'), ch: z.string(), data: z.string(), binary: z.boolean() }),
+  z.object({
+    t: z.literal('ws.data'),
+    ch: z.string(),
+    data: z.string(),
+    binary: z.boolean(),
+    /** `data` is base64 (always for binary; for a text message too big for one frame). */
+    b64: z.boolean().optional(),
+    /** More pieces of the same message follow. */
+    more: z.boolean().optional(),
+  }),
   z.object({ t: z.literal('ws.close'), ch: z.string(), code: z.number().int().optional(), reason: z.string().optional() }),
   z.object({ t: z.literal('credit'), ch: z.string(), bytes: z.number().int().positive() }),
   z.object({ t: z.literal('event'), event: z.string(), data: z.unknown().optional() }),
@@ -122,6 +131,56 @@ export function chunkBase64(bytes: Uint8Array, size = CHUNK_BYTES): string[] {
   for (let i = 0; i < bytes.length; i += size) out.push(Buffer.from(bytes.subarray(i, i + size)).toString('base64'));
   return out;
 }
+
+/** Text messages up to this size travel as is: even fully escaped, they fit a frame. */
+const PLAIN_TEXT_BYTES = 64 * 1024;
+
+/**
+ * One WebSocket message as `ws.data` frames, each with the raw bytes it
+ * carries (what flow control counts). Big messages are cut into base64
+ * pieces that `WsReassembler` puts back together.
+ */
+export function wsDataFrames(ch: string, message: string | Uint8Array): { frame: FrameOf<'ws.data'>; bytes: number }[] {
+  if (typeof message === 'string') {
+    const bytes = Buffer.byteLength(message);
+    if (bytes <= PLAIN_TEXT_BYTES) return [{ frame: { t: 'ws.data', ch, data: message, binary: false }, bytes }];
+    return pieces(ch, new TextEncoder().encode(message), false);
+  }
+  return pieces(ch, message, true);
+}
+
+function pieces(ch: string, bytes: Uint8Array, binary: boolean): { frame: FrameOf<'ws.data'>; bytes: number }[] {
+  const parts = chunkBase64(bytes);
+  return parts.map((data, i) => {
+    const last = i === parts.length - 1;
+    const size = last ? bytes.length - CHUNK_BYTES * i : CHUNK_BYTES;
+    return { frame: { t: 'ws.data', ch, data, binary, b64: true, ...(last ? {} : { more: true }) }, bytes: size };
+  });
+}
+
+/** Puts `ws.data` pieces back into whole messages, per channel. */
+export class WsReassembler {
+  private partial = new Map<string, Buffer[]>();
+
+  /** The whole message once its last piece arrives, else null. */
+  push(frame: FrameOf<'ws.data'>): string | Uint8Array | null {
+    if (!frame.b64 && !frame.binary && !frame.more) return frame.data;
+    const buf = Buffer.from(frame.data, 'base64');
+    const parts = this.partial.get(frame.ch) ?? [];
+    parts.push(buf);
+    if (frame.more) { this.partial.set(frame.ch, parts); return null; }
+    this.partial.delete(frame.ch);
+    const whole = parts.length === 1 ? parts[0]! : Buffer.concat(parts);
+    return frame.binary ? new Uint8Array(whole) : whole.toString('utf8');
+  }
+
+  forget(ch: string): void {
+    this.partial.delete(ch);
+  }
+}
+
+/** Raw size of a message, as flow control counts it. */
+export const messageBytes = (m: string | Uint8Array) => (typeof m === 'string' ? Buffer.byteLength(m) : m.length);
 
 /** Headers a request may carry across the link; the rest (cookies, auth, hop-by-hop) stays behind. */
 const REQUEST_HEADERS = new Set(['accept', 'accept-language', 'content-type', 'x-session-id', 'x-codiby-client', 'if-none-match']);

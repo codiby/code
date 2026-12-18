@@ -5,9 +5,10 @@
  * Run as MCP server (stdio):    bun run server/index.ts --mcp
  */
 
+import type { WebSocketHandler } from 'bun';
 import { writeFileSync, unlinkSync, mkdirSync } from 'fs';
 import { dirname, join } from 'path';
-import { homedir } from 'os';
+import { homedir, hostname } from 'os';
 import { randomUUID } from 'crypto';
 
 import { PORT, HOST, CLAUDE_BIN, corsHeaders, CWD, loadOrCreateMobileToken, getLanIp, resolveTls } from './config/config';
@@ -78,6 +79,7 @@ import { createDocsApp } from './api/swagger';
 import { Hono } from 'hono';
 import { gate, type BridgeEnv } from './api/http';
 import { routeDocs } from './api/route-docs';
+import { APP_VERSION } from './config/version';
 import { localUiOnly, loopbackOnly, ownerOnly, requestContext, requireAuth } from './api/access';
 import { createAutomationsRouter } from './api/routes/automations';
 import { createBoardsRouter } from './api/routes/boards';
@@ -108,6 +110,10 @@ import { createTerminalsRouter } from './api/routes/terminals';
 import { createTunnelsRouter } from './api/routes/tunnels';
 import { createVoiceRouter } from './api/routes/voice';
 import { createWebSocketsRouter } from './api/routes/websockets';
+import { createHubLinkRouter } from './api/routes/hub-link';
+import { scopeLookup } from './api/scope';
+import { startHubLink } from './link/manager';
+import { loadNodeConfig } from './config/node';
 import { withSchemas } from './api/validate';
 import { openVoice, voiceMessage, closeVoice, speakTurnResult, setVoiceDeps, voiceStateOf } from './integrations/voice';
 import { openDictation, dictationMessage, closeDictation } from './integrations/dictation';
@@ -1402,6 +1408,7 @@ for (const router of [
   createTunnelsRouter(),
   createPluginsRouter(),
   createMobileRouter(routeDeps),
+  createHubLinkRouter(),
   createWebSocketsRouter(),
 ]) {
   app.route('/', router);
@@ -1420,6 +1427,197 @@ app.onError((err, c) => {
   return Response.json({ error: err instanceof Error ? err.message : String(err) }, { status: 500, headers: corsHeaders });
 });
 
+// ---------------------------------------------------------------------------
+// WebSocket handlers. Shared by Bun.serve and the hub link (link/client.ts),
+// which replays a device's `/ws` through them with a socket adapter.
+// ---------------------------------------------------------------------------
+const websocketHandlers: WebSocketHandler<any> = {
+  open(ws) {
+    const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
+
+    // Multiplexed frontend WebSocket
+    if (type === 'frontend') {
+      frontendClients.add(ws);
+      subscriptions.set(ws, new Set());
+      const origin = (ws.data as { origin?: ClientOrigin }).origin;
+      if (origin) registerClientOrigin(ws, origin);
+      log(
+        `[/ws] Frontend client connected from ${origin?.address || 'unknown'}` +
+          `${origin?.remote ? ' (remote — sessions get the port-forward briefing)' : ''}` +
+          ` (${frontendClients.size} total)`,
+      );
+      // Welcome message first so the client knows whether to auto-resume
+      // every stopped session (service mode — sessions are already up) or
+      // wait for `active_tab_change` to spawn lazily (app mode).
+      // `viewerIsRemote` is the same socket-level fact that decides whether
+      // the agent gets the port-forward briefing. The UI could guess from
+      // `location.hostname`, but then the chip and the agent could disagree.
+      ws.send(JSON.stringify({ type: 'welcome', spawnMode: SPAWN_MODE, viewerIsRemote: origin?.remote ?? false }));
+      // Preferences must arrive before the sessions list — the client uses
+      // tabOrder/tabGroups/etc to decide which tabs to
+      // show, so receiving the session list first would race the prefs and
+      // briefly render every persisted session as an open tab.
+      ws.send(JSON.stringify({ type: 'preferences', preferences: loadPreferences() }));
+      ws.send(JSON.stringify({ type: 'sessions', sessions: buildFullSessionList() }));
+      return;
+    }
+
+    // Legacy per-session browser WebSocket (kept for compatibility with the
+    // older frontend socket; new clients use the multiplexed /ws endpoint).
+    if (type === 'browser') {
+      const session = sessions.get(sessionId!);
+      if (!session) { ws.close(4001, 'Session not found'); return; }
+      session.browserWs.add(ws);
+      log(`[${sessionId!.slice(0, 8)}] Legacy browser WS connected (${session.browserWs.size} total)`);
+      if (session.ready) {
+        ws.send(JSON.stringify({ type: 'bridge', status: 'claude_connected' }) + '\n');
+      }
+      return;
+    }
+
+    if (type === 'voice') {
+      openVoice(ws, sessionId!);
+      return;
+    }
+
+    if (type === 'dictation') {
+      openDictation(ws, (ws.data as { sampleRate: number }).sampleRate);
+      return;
+    }
+
+    if (type === 'phone') {
+      openPhone(ws);
+      return;
+    }
+
+    // LSP WebSocket
+    if (type === 'lsp') {
+      const { sessionId: sid, languageId } = ws.data as any;
+      const lsp = getOrCreateLsp(sid, languageId);
+      if (!lsp) { ws.close(4002, 'No language server available'); return; }
+      addLspClient(lsp, ws);
+      log(`[LSP] Client connected session=${sid?.slice(0, 8)} lang=${languageId}`);
+      return;
+    }
+
+    // CDP Debug WebSocket
+    if (type === 'cdp') {
+      const { connectionId } = ws.data as any;
+      const conn = getConnection(connectionId);
+      if (!conn) { ws.close(4003, 'Debug connection not found'); return; }
+      addCdpClient(conn, ws);
+      log(`[CDP] Client connected to ${connectionId}`);
+      return;
+    }
+
+  },
+
+  message(ws, message) {
+    const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
+
+    if (type === 'voice') {
+      voiceMessage(ws, message as string | Uint8Array);
+      return;
+    }
+
+    if (type === 'dictation') {
+      dictationMessage(ws, message as string | Uint8Array);
+      return;
+    }
+
+    if (type === 'phone') {
+      phoneMessage(ws, message as string | Uint8Array);
+      return;
+    }
+
+    // CDP — forward message to debug target
+    if (type === 'cdp') {
+      const { connectionId } = ws.data as any;
+      const conn = getConnection(connectionId);
+      if (!conn) return;
+      const data = typeof message === 'string' ? message : new TextDecoder().decode(message as ArrayBuffer);
+      sendCdpMessage(conn, data);
+      return;
+    }
+
+    // LSP — forward message to language server stdin
+    if (type === 'lsp') {
+      const { sessionId: sid, languageId } = ws.data as any;
+      const lsp = getOrCreateLsp(sid, languageId);
+      if (!lsp) return;
+      try {
+        const json = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message as ArrayBuffer));
+        sendToLsp(lsp, json);
+      } catch {}
+      return;
+    }
+
+    // Multiplexed frontend WebSocket
+    if (type === 'frontend') {
+      handleFrontendMessage(ws, message as string | ArrayBuffer);
+      return;
+    }
+
+    // Legacy per-session browser WebSocket — messages are ignored.
+    // New clients use the multiplexed frontend socket; this endpoint remains
+    // open only for older clients that expect a one-way event feed.
+  },
+
+  close(ws) {
+    const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
+
+    if (type === 'frontend') {
+      frontendClients.delete(ws);
+      subscriptions.delete(ws);
+      browserCdpClients.delete(ws);
+      remoteForwardClients.delete(ws);
+      forgetClientOrigin(ws);
+      log(`[/ws] Frontend client disconnected (${frontendClients.size} remaining)`);
+      return;
+    }
+
+    if (type === 'voice') {
+      closeVoice(ws);
+      return;
+    }
+
+    if (type === 'dictation') {
+      closeDictation(ws);
+      return;
+    }
+
+    if (type === 'phone') {
+      closePhone(ws);
+      return;
+    }
+
+    if (type === 'cdp') {
+      const { connectionId } = ws.data as any;
+      const conn = getConnection(connectionId);
+      if (conn) removeCdpClient(conn, ws);
+      log(`[CDP] Client disconnected from ${connectionId}`);
+      return;
+    }
+
+    if (type === 'lsp') {
+      const { sessionId: sid, languageId } = ws.data as any;
+      const lsp = getOrCreateLsp(sid, languageId);
+      if (lsp) removeLspClient(lsp, ws);
+      log(`[LSP] Client disconnected session=${sid?.slice(0, 8)} lang=${languageId}`);
+      return;
+    }
+
+    const session = sessions.get(sessionId!);
+    if (!session) return;
+
+    if (type === 'browser') {
+      session.browserWs.delete(ws);
+      log(`[${sessionId!.slice(0, 8)}] Legacy browser WS disconnected (${session.browserWs.size} remaining)`);
+      return;
+    }
+  },
+};
+
 const server = Bun.serve({
   port: PORT,
   hostname: HOST,
@@ -1436,196 +1634,22 @@ const server = Bun.serve({
     return app.fetch(req, { server });
   },
 
-  // -------------------------------------------------------------------------
-  // WebSocket handlers
-  // -------------------------------------------------------------------------
+  websocket: websocketHandlers,
+});
 
-  websocket: {
-    open(ws) {
-      const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
-
-      // Multiplexed frontend WebSocket
-      if (type === 'frontend') {
-        frontendClients.add(ws);
-        subscriptions.set(ws, new Set());
-        const origin = (ws.data as { origin?: ClientOrigin }).origin;
-        if (origin) registerClientOrigin(ws, origin);
-        log(
-          `[/ws] Frontend client connected from ${origin?.address || 'unknown'}` +
-            `${origin?.remote ? ' (remote — sessions get the port-forward briefing)' : ''}` +
-            ` (${frontendClients.size} total)`,
-        );
-        // Welcome message first so the client knows whether to auto-resume
-        // every stopped session (service mode — sessions are already up) or
-        // wait for `active_tab_change` to spawn lazily (app mode).
-        // `viewerIsRemote` is the same socket-level fact that decides whether
-        // the agent gets the port-forward briefing. The UI could guess from
-        // `location.hostname`, but then the chip and the agent could disagree.
-        ws.send(JSON.stringify({ type: 'welcome', spawnMode: SPAWN_MODE, viewerIsRemote: origin?.remote ?? false }));
-        // Preferences must arrive before the sessions list — the client uses
-        // tabOrder/tabGroups/etc to decide which tabs to
-        // show, so receiving the session list first would race the prefs and
-        // briefly render every persisted session as an open tab.
-        ws.send(JSON.stringify({ type: 'preferences', preferences: loadPreferences() }));
-        ws.send(JSON.stringify({ type: 'sessions', sessions: buildFullSessionList() }));
-        return;
-      }
-
-      // Legacy per-session browser WebSocket (kept for compatibility with the
-      // older frontend socket; new clients use the multiplexed /ws endpoint).
-      if (type === 'browser') {
-        const session = sessions.get(sessionId!);
-        if (!session) { ws.close(4001, 'Session not found'); return; }
-        session.browserWs.add(ws);
-        log(`[${sessionId!.slice(0, 8)}] Legacy browser WS connected (${session.browserWs.size} total)`);
-        if (session.ready) {
-          ws.send(JSON.stringify({ type: 'bridge', status: 'claude_connected' }) + '\n');
-        }
-        return;
-      }
-
-      if (type === 'voice') {
-        openVoice(ws, sessionId!);
-        return;
-      }
-
-      if (type === 'dictation') {
-        openDictation(ws, (ws.data as { sampleRate: number }).sampleRate);
-        return;
-      }
-
-      if (type === 'phone') {
-        openPhone(ws);
-        return;
-      }
-
-      // LSP WebSocket
-      if (type === 'lsp') {
-        const { sessionId: sid, languageId } = ws.data as any;
-        const lsp = getOrCreateLsp(sid, languageId);
-        if (!lsp) { ws.close(4002, 'No language server available'); return; }
-        addLspClient(lsp, ws);
-        log(`[LSP] Client connected session=${sid?.slice(0, 8)} lang=${languageId}`);
-        return;
-      }
-
-      // CDP Debug WebSocket
-      if (type === 'cdp') {
-        const { connectionId } = ws.data as any;
-        const conn = getConnection(connectionId);
-        if (!conn) { ws.close(4003, 'Debug connection not found'); return; }
-        addCdpClient(conn, ws);
-        log(`[CDP] Client connected to ${connectionId}`);
-        return;
-      }
-
-    },
-
-    message(ws, message) {
-      const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
-
-      if (type === 'voice') {
-        voiceMessage(ws, message as string | Uint8Array);
-        return;
-      }
-
-      if (type === 'dictation') {
-        dictationMessage(ws, message as string | Uint8Array);
-        return;
-      }
-
-      if (type === 'phone') {
-        phoneMessage(ws, message as string | Uint8Array);
-        return;
-      }
-
-      // CDP — forward message to debug target
-      if (type === 'cdp') {
-        const { connectionId } = ws.data as any;
-        const conn = getConnection(connectionId);
-        if (!conn) return;
-        const data = typeof message === 'string' ? message : new TextDecoder().decode(message as ArrayBuffer);
-        sendCdpMessage(conn, data);
-        return;
-      }
-
-      // LSP — forward message to language server stdin
-      if (type === 'lsp') {
-        const { sessionId: sid, languageId } = ws.data as any;
-        const lsp = getOrCreateLsp(sid, languageId);
-        if (!lsp) return;
-        try {
-          const json = JSON.parse(typeof message === 'string' ? message : new TextDecoder().decode(message as ArrayBuffer));
-          sendToLsp(lsp, json);
-        } catch {}
-        return;
-      }
-
-      // Multiplexed frontend WebSocket
-      if (type === 'frontend') {
-        handleFrontendMessage(ws, message as string | ArrayBuffer);
-        return;
-      }
-
-      // Legacy per-session browser WebSocket — messages are ignored.
-      // New clients use the multiplexed frontend socket; this endpoint remains
-      // open only for older clients that expect a one-way event feed.
-    },
-
-    close(ws) {
-      const { type, sessionId, procId } = ws.data as { type: string; sessionId?: string; procId?: string };
-
-      if (type === 'frontend') {
-        frontendClients.delete(ws);
-        subscriptions.delete(ws);
-        browserCdpClients.delete(ws);
-        remoteForwardClients.delete(ws);
-        forgetClientOrigin(ws);
-        log(`[/ws] Frontend client disconnected (${frontendClients.size} remaining)`);
-        return;
-      }
-
-      if (type === 'voice') {
-        closeVoice(ws);
-        return;
-      }
-
-      if (type === 'dictation') {
-        closeDictation(ws);
-        return;
-      }
-
-      if (type === 'phone') {
-        closePhone(ws);
-        return;
-      }
-
-      if (type === 'cdp') {
-        const { connectionId } = ws.data as any;
-        const conn = getConnection(connectionId);
-        if (conn) removeCdpClient(conn, ws);
-        log(`[CDP] Client disconnected from ${connectionId}`);
-        return;
-      }
-
-      if (type === 'lsp') {
-        const { sessionId: sid, languageId } = ws.data as any;
-        const lsp = getOrCreateLsp(sid, languageId);
-        if (lsp) removeLspClient(lsp, ws);
-        log(`[LSP] Client disconnected session=${sid?.slice(0, 8)} lang=${languageId}`);
-        return;
-      }
-
-      const session = sessions.get(sessionId!);
-      if (!session) return;
-
-      if (type === 'browser') {
-        session.browserWs.delete(ws);
-        log(`[${sessionId!.slice(0, 8)}] Legacy browser WS disconnected (${session.browserWs.size} remaining)`);
-        return;
-      }
-    },
-  },
+// Link to the hub when config.json names one (docs/hub.md). The hub's
+// requests run through this same app and WebSocket handlers, checked against
+// the scopes of the routes registered above.
+startHubLink({
+  fetch: (req, env) => app.fetch(req, env),
+  websocket: websocketHandlers,
+  scopeOf: scopeLookup(app, routeDocs),
+  hello: () => ({
+    version: APP_VERSION,
+    name: hostname(),
+    providers: loadNodeConfig().providers ?? [],
+    sessionsSummary: { total: sessions.size, running: [...sessions.values()].filter((s) => s.ready).length },
+  }),
 });
 
 // ---------------------------------------------------------------------------

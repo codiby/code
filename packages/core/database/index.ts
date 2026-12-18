@@ -177,6 +177,27 @@ sqlite.exec(`
     disabled_at INTEGER, last_error TEXT
   );
   CREATE UNIQUE INDEX IF NOT EXISTS agent_devices_token_idx ON agent_devices (token);
+  CREATE TABLE IF NOT EXISTS hub_hosts (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, public_key TEXT NOT NULL,
+    permissions TEXT NOT NULL, version TEXT, protocol_version INTEGER,
+    providers TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'offline',
+    last_seen_at INTEGER, created_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS hub_devices (
+    id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL,
+    token_hash TEXT NOT NULL, public_key TEXT, created_at INTEGER NOT NULL,
+    last_seen_at INTEGER, revoked_at INTEGER
+  );
+  CREATE UNIQUE INDEX IF NOT EXISTS hub_devices_token_idx ON hub_devices (token_hash);
+  CREATE TABLE IF NOT EXISTS hub_codes (
+    code_hash TEXT PRIMARY KEY NOT NULL, kind TEXT NOT NULL, created_by TEXT,
+    expires_at INTEGER NOT NULL, used_at INTEGER
+  );
+  CREATE TABLE IF NOT EXISTS hub_audit (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL,
+    host_id TEXT, action TEXT NOT NULL, detail TEXT
+  );
+  CREATE INDEX IF NOT EXISTS hub_audit_host_at_idx ON hub_audit (host_id, at);
 `);
 // Its own exec, after everything else: a SQLite built without FTS5 fails on
 // it, and inside the block above that error stopped every later table from

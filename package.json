@@ -1,7 +1,7 @@
 {
   "name": "codiby-code",
   "type": "module",
-  "version": "0.31.260",
+  "version": "0.31.261",
   "license": "SEE LICENSE IN LICENSE",
   "private": true,
   "workspaces": [
@@ -19,8 +19,8 @@
     "mobile:pods": "cd packages/mobile/ios && bundle exec pod install --deployment",
     "mobile:testflight": "cd packages/mobile && bundle exec fastlane ios beta",
     "dev": "bash run.sh",
-    "bridge": "bun run packages/core/index.ts",
-    "bridge:dev": "bun --watch packages/core/index.ts",
+    "bridge": "bun run packages/core/main.ts",
+    "bridge:dev": "bun --watch packages/core/main.ts",
     "start": "bash run.sh",
     "version:bump": "bun run scripts/bump-version.ts",
     "prepare": "git config core.hooksPath .githooks || true",

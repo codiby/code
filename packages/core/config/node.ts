@@ -29,6 +29,8 @@ const nodeConfigSchema = z.object({
   providers: z.array(z.enum(PROVIDER_IDS)).optional(),
   hub: z.object({ url: z.string().url(), hostId: z.string() }).optional(),
   permissions: permissionsSchema.default(DEFAULT_HOST_PERMISSIONS),
+  /** Hub only: the address devices and hosts reach it at (for the bootstrap QR). */
+  publicUrl: z.string().url().optional(),
 });
 
 export type NodeConfig = z.infer<typeof nodeConfigSchema>;
@@ -68,6 +70,12 @@ export function nodeRole(): NodeRole {
 }
 
 export const isHub = () => nodeRole() === 'hub';
+
+/** Hub only: `CODIBY_HUB_URL`, else the file's `publicUrl`, without a trailing slash. */
+export function hubPublicUrl(): string | null {
+  const url = process.env.CODIBY_HUB_URL || loadNodeConfig().publicUrl;
+  return url ? url.replace(/\/+$/, '') : null;
+}
 
 /** The host's link key pair, created on first use. */
 export function loadOrCreateHostKey(): KeyPair {

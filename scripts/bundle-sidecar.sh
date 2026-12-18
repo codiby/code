@@ -42,7 +42,7 @@ fi
 SERVER_OUT="$OUT_DIR/server.js"
 echo "-- Bundling server -> $SERVER_OUT"
 cd "$PROJECT_DIR"
-"$BUN_PATH" build ./packages/core/index.ts \
+"$BUN_PATH" build ./packages/core/main.ts \
   --outfile "$SERVER_OUT" \
   --target bun \
   --minify >/dev/null

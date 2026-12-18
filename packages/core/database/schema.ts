@@ -391,6 +391,69 @@ export const agentDevices = sqliteTable('agent_devices', {
   uniqueIndex('agent_devices_token_idx').on(table.token),
 ]);
 
+// ---------------------------------------------------------------------------
+// Hub (CODIBY_ROLE=hub, docs/hub.md). Empty on a host.
+// ---------------------------------------------------------------------------
+
+/** Bridges enrolled with this hub. */
+export const hubHosts = sqliteTable('hub_hosts', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** Ed25519 raw public key, base64url: what the link's challenge is checked against. */
+  publicKey: text('public_key').notNull(),
+  /** JSON `HostPermissions`, as the host last reported them. */
+  permissions: text('permissions').notNull(),
+  version: text('version'),
+  protocolVersion: integer('protocol_version'),
+  /** JSON list of the agents the host offers. */
+  providers: text('providers').notNull().default('[]'),
+  /** 'online' | 'offline' | 'needs_update' */
+  status: text('status').notNull().default('offline'),
+  lastSeenAt: integer('last_seen_at'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/** Phones and apps that may use the hub's API. */
+export const hubDevices = sqliteTable('hub_devices', {
+  id: text('id').primaryKey(),
+  name: text('name').notNull(),
+  /** 'android' | 'ios' | 'native' */
+  kind: text('kind').notNull(),
+  tokenHash: text('token_hash').notNull(),
+  /** Ed25519 raw public key generated on the device, for signed approvals (phase 4). */
+  publicKey: text('public_key'),
+  createdAt: integer('created_at').notNull(),
+  lastSeenAt: integer('last_seen_at'),
+  revokedAt: integer('revoked_at'),
+}, (table) => [
+  uniqueIndex('hub_devices_token_idx').on(table.tokenHash),
+]);
+
+/** One-time enrollment codes: stored hashed, single use, short-lived. */
+export const hubCodes = sqliteTable('hub_codes', {
+  codeHash: text('code_hash').primaryKey(),
+  /** 'bootstrap' (first device) | 'device' | 'host' */
+  kind: text('kind').notNull(),
+  createdBy: text('created_by'),
+  expiresAt: integer('expires_at').notNull(),
+  usedAt: integer('used_at'),
+});
+
+export const hubAudit = sqliteTable('hub_audit', {
+  id: integer('id').primaryKey({ autoIncrement: true }),
+  at: integer('at').notNull(),
+  /** `device:<id>`, `host:<id>`, `hub` or `local`. */
+  actor: text('actor').notNull(),
+  hostId: text('host_id'),
+  action: text('action').notNull(),
+  detail: text('detail'),
+}, (table) => [
+  index('hub_audit_host_at_idx').on(table.hostId, table.at),
+]);
+
+export type HubHostRecord = typeof hubHosts.$inferSelect;
+export type HubDeviceRecord = typeof hubDevices.$inferSelect;
+
 export type AgentMessageRecord = typeof agentMessages.$inferSelect;
 export type AgentActivityRecord = typeof agentActivity.$inferSelect;
 export type AgentRuleRecord = typeof agentRules.$inferSelect;

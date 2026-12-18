@@ -12,7 +12,11 @@ import type { Context, MiddlewareHandler } from 'hono';
 import type { Server } from 'bun';
 
 /** What `Bun.serve`'s fetch passes on: `app.fetch(req, { server })`. */
-export type BridgeBindings = { server?: Server<unknown> };
+export type BridgeBindings = {
+  server?: Server<unknown>;
+  /** Set only by the hub link (link/client.ts), which calls `app.fetch` in-process. */
+  viaHub?: boolean;
+};
 
 /** Set once per request by the bridge's first middleware (index.ts). */
 export type BridgeVariables = {
@@ -20,6 +24,10 @@ export type BridgeVariables = {
   authenticated: boolean;
   /** The bearer token, or the bridge's own UI page — never a bare localhost CLI. */
   ownerVerified: boolean;
+  /** Hub only: the enrolled device the request's token belongs to (`deviceOnly`). */
+  device?: { id: string; name: string; kind: string };
+  /** Host only: the request came over the hub link (link/client.ts), not a socket. */
+  viaHub?: boolean;
 };
 
 export type BridgeEnv = { Bindings: BridgeBindings; Variables: BridgeVariables };
@@ -31,10 +39,11 @@ export type BridgeEnv = { Bindings: BridgeBindings; Variables: BridgeVariables }
  * - `owner`     the bearer token or the bridge's own UI page
  * - `local-ui`  the bridge's own UI page on this machine
  * - `loopback`  a socket connected from this machine (local or SSH tunnel)
+ * - `device`    hub only: an enrolled device's token
  */
-export type AccessTier = 'public' | 'bridge' | 'owner' | 'local-ui' | 'loopback';
+export type AccessTier = 'public' | 'bridge' | 'owner' | 'local-ui' | 'loopback' | 'device';
 
-export const ACCESS_ORDER: AccessTier[] = ['public', 'bridge', 'owner', 'local-ui', 'loopback'];
+export const ACCESS_ORDER: AccessTier[] = ['public', 'bridge', 'owner', 'local-ui', 'loopback', 'device'];
 
 /** Tags a gate middleware with its tier; read by the OpenAPI generator. */
 export const ACCESS = Symbol.for('codiby.api.access');

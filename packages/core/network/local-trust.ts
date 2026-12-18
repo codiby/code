@@ -138,6 +138,16 @@ export function presentsToken(input: TokenInput, token: string): boolean {
   return false;
 }
 
+/** Every token the request presents, in the order `presentsToken` checks them. */
+export function presentedTokens(input: TokenInput): string[] {
+  const out: string[] = [];
+  const m = input.authorization?.match(/^Bearer\s+(.+)$/i);
+  if (m) out.push(m[1]!.trim());
+  if (input.queryToken) out.push(input.queryToken);
+  if (input.wsProtocol) out.push(...input.wsProtocol.split(',').map(s => s.trim()).filter(Boolean));
+  return out;
+}
+
 export interface CallerInput extends LocalhostInput, TokenInput {
   secFetchSite: string | null | undefined;
 }

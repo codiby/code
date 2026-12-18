@@ -17,6 +17,7 @@
 import { z } from 'zod';
 import type { RouteDoc, RouteDocs } from './openapi';
 import { filesDocs } from './docs/files';
+import { hostLinkDocs, hubDocs } from './docs/hub';
 import { networkDocs } from './docs/network';
 import { sessionsDocs } from './docs/sessions';
 import { settingsDocs } from './docs/settings';
@@ -85,5 +86,10 @@ const base: RouteDocs = {
 
 export const routeDocs: RouteDocs = {
   ...base,
-  ...sessionsDocs, ...filesDocs, ...workDocs, ...settingsDocs, ...networkDocs,
+  ...sessionsDocs, ...filesDocs, ...workDocs, ...settingsDocs, ...networkDocs, ...hostLinkDocs,
+  // The hub's own routes: here so createRouter() validates them; only
+  // hub/server.ts registers them (route-docs.test.ts leaves them out).
+  ...hubDocs,
 };
+
+export { hubDocs };
