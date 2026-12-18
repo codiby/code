@@ -99,6 +99,13 @@ echo "-- Bundling server.js"
     --outfile "$SERVICE_DIR/server.js" \
     --target bun --minify >/dev/null
 
+# Direct WebRTC channels load node-datachannel's prebuilt binary from here.
+rm -rf "$SERVICE_DIR/node_modules/@node-datachannel"
+if [ -d "$PROJECT_DIR/node_modules/@node-datachannel" ]; then
+    mkdir -p "$SERVICE_DIR/node_modules"
+    cp -R "$PROJECT_DIR/node_modules/@node-datachannel" "$SERVICE_DIR/node_modules/"
+fi
+
 "$BUN_PATH" run "$PROJECT_DIR/scripts/bundle-codex.ts" "$SERVICE_DIR"
 
 echo "-- Pinning bun binary"

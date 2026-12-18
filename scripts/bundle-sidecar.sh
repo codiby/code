@@ -54,6 +54,14 @@ cd "$PROJECT_DIR"
   --target bun \
   --minify >/dev/null
 
+# Direct WebRTC channels (packages/core/link/p2p.ts) load node-datachannel's
+# prebuilt binary at runtime from node_modules next to server.js.
+rm -rf "$OUT_DIR/node_modules/@node-datachannel"
+if [ -d "$PROJECT_DIR/node_modules/@node-datachannel" ]; then
+  mkdir -p "$OUT_DIR/node_modules"
+  cp -R "$PROJECT_DIR/node_modules/@node-datachannel" "$OUT_DIR/node_modules/"
+fi
+
 "$BUN_PATH" run scripts/bundle-codex.ts "$OUT_DIR"
 
 # Copy the per-platform ripgrep binary from @vscode/ripgrep so the packaged

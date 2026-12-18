@@ -25,11 +25,42 @@ services:
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       # Push from the hub: the Firebase service account JSON.
       CODIBY_FIREBASE_SERVICE_ACCOUNT: ${CODIBY_FIREBASE_SERVICE_ACCOUNT:-}
+      # TURN for direct channels (the `turn` service below): the server's
+      # public IP (Cloudflare does not proxy UDP) and the shared secret.
+      CODIBY_TURN_URLS: ${CODIBY_TURN_URLS:-}
+      CODIBY_TURN_SECRET: ${CODIBY_TURN_SECRET:-}
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude
     expose:
       - "3111"
+
+  # Relay for direct channels when NAT traversal fails (common on mobile
+  # carriers). Off unless COMPOSE_PROFILES=turn. Needs UDP 3478 and
+  # 49160-49200 open on the server, and CODIBY_TURN_URLS on the hub, e.g.
+  # turn:<server IP>:3478?transport=udp.
+  turn:
+    image: coturn/coturn:4.6
+    profiles: ["turn"]
+    restart: unless-stopped
+    network_mode: host
+    command:
+      - -n
+      - --log-file=stdout
+      - --listening-port=3478
+      - --min-port=49160
+      - --max-port=49200
+      - --use-auth-secret
+      - --static-auth-secret=${CODIBY_TURN_SECRET:?set CODIBY_TURN_SECRET}
+      - --realm=codiby
+      - --no-tls
+      - --no-dtls
+      - --no-cli
+      - --fingerprint
+      - --no-multicast-peers
+      - --denied-peer-ip=10.0.0.0-10.255.255.255
+      - --denied-peer-ip=172.16.0.0-172.31.255.255
+      - --denied-peer-ip=192.168.0.0-192.168.255.255
 
 volumes:
   hub-data:
