@@ -52,6 +52,8 @@ export interface ListenCallbacks {
   onFinal(text: string): void;
   /** 0..1, for the listening animation. */
   onLevel(level: number): void;
+  /** The engine hears from now on: words said before this are lost. */
+  onReady?(): void;
   onError(message: string): void;
 }
 
@@ -87,6 +89,9 @@ const ANDROID_ERRORS: Record<number, string> = {
   7: 'Nothing recognized',
   8: 'Recognizer busy',
   9: 'Microphone permission missing',
+  11: 'The speech service disconnected. Try again.',
+  12: 'This language is not supported by the phone',
+  13: "This language isn't downloaded on the phone",
 };
 
 async function listenAndroid(settings: VoiceSettings, cb: ListenCallbacks): Promise<Listening> {
@@ -109,7 +114,9 @@ async function listenAndroid(settings: VoiceSettings, cb: ListenCallbacks): Prom
   };
   const sub = emitter.addListener('codibySpeech', (raw: object) => {
     const e = raw as { type: string; text?: string; level?: number; code?: number };
-    if (e.type === 'partial' && e.text) {
+    if (e.type === 'ready') {
+      cb.onReady?.();
+    } else if (e.type === 'partial' && e.text) {
       last = e.text;
       cb.onPartial(e.text);
     } else if (e.type === 'final') {
@@ -284,6 +291,7 @@ async function listenDeepgram(settings: VoiceSettings, hub: HubConfig | null, cb
     }
   });
   await mic.start(SAMPLE_RATE);
+  cb.onReady?.();
   return {
     stop: finish,
     cancel: () => {

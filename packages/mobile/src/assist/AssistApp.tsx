@@ -80,7 +80,7 @@ interface Chat {
 export function AssistPanel() {
   const dark = useIsDark();
   const insets = useSafeAreaInsets();
-  const { servers, routes, hub, isLoaded } = useServers();
+  const { servers, routes, hub } = useServers();
   const [phase, setPhase] = useState<Phase>('starting');
   const [heard, setHeard] = useState('');
   const [partial, setPartial] = useState('');
@@ -192,7 +192,11 @@ export function AssistPanel() {
     let finished = false;
     try {
       listening.current = await listen(settings, hub, {
-        onPartial: text => setPartial(text),
+        onReady: () => setPhase(current => (current === 'starting' ? 'listening' : current)),
+        onPartial: text => {
+          setPartial(text);
+          setPhase(current => (current === 'starting' ? 'listening' : current));
+        },
         onLevel: value =>
           Animated.timing(level, {
             toValue: Math.min(1, value),
@@ -230,24 +234,32 @@ export function AssistPanel() {
           setPhase('error');
         },
       });
-      setPhase(current => (current === 'starting' ? 'listening' : current));
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setPhase('error');
     }
   }, [ask, hub, level]);
 
-  // Listen as soon as the hub's hosts are known; the agent route is read
-  // when there is something to send.
+  // Listen at once: the phone's recognizer needs nothing from the hub, and
+  // Deepgram only the saved hub (for its key), not the host list. The agent
+  // route is read when there is something to send.
   const started = useRef(false);
   useEffect(() => {
-    if (!isLoaded || started.current) {
+    if (started.current) {
       return;
     }
-    started.current = true;
-    startListening();
-    return undefined;
-  }, [isLoaded, startListening]);
+    let cancelled = false;
+    loadVoiceSettings().then(settings => {
+      if (cancelled || started.current || (settings.engine === 'deepgram' && !hub)) {
+        return;
+      }
+      started.current = true;
+      startListening();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [hub, startListening]);
 
   useEffect(() => () => listening.current?.cancel(), []);
 
