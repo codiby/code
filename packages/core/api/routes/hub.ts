@@ -52,6 +52,13 @@ export function createHubPublicRouter(): Router {
 
   router.get('/hub/link', (c) => upgradeWebSocket(c, newLinkState() as unknown as Record<string, unknown>));
 
+  // A shell on the hub can enroll hosts and devices without a phone at hand.
+  router.post('/hub/local/codes', loopbackOnly('Only from a shell on the hub'), async (c) => {
+    const body = await jsonObject<{ kind?: 'device' | 'host' }>(c);
+    if (body?.kind !== 'device' && body?.kind !== 'host') return json({ error: 'kind must be device or host' }, 400);
+    return json(issueCode(body.kind, 'local'));
+  });
+
   router.post('/hub/bootstrap', loopbackOnly('Only from a shell on the hub'), async () => {
     const { issued, text } = await bootstrapBanner('local');
     return json({ ...issued, text });

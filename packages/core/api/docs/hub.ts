@@ -112,6 +112,13 @@ export const hubDocs: RouteDocs = {
     description: 'Only from a shell on the hub (`codiby --setup`). `text` is the code with a terminal QR.',
     response: issuedCode.extend({ text: z.string() }),
   },
+  'POST /hub/local/codes': {
+    tags: ['Hub'],
+    summary: 'Create a host or device code from a shell on the hub',
+    description: 'Loopback only: the hub\'s own terminal (Dokploy) can enroll machines without a phone.',
+    body: z.object({ kind: z.enum(['device', 'host']) }),
+    response: issuedCode,
+  },
   'POST /hub/codes': {
     tags: ['Hub'],
     summary: 'Create a code to enroll another device or a host',

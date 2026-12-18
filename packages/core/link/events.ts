@@ -37,8 +37,15 @@ export const SESSION_SUMMARY_FIELDS = [
   'created_at', 'updated_at', 'last_sent_at', 'group_id',
 ] as const;
 
+/**
+ * Archived sessions stay off the report: a host keeps every session it ever
+ * had (a Mac had 1205 archived of 1284, 368 KB on every change), and the hub
+ * lists sessions to work in. Archived ones remain reachable through the proxy.
+ */
 export function summarizeSessions(list: Record<string, unknown>[]): Record<string, unknown>[] {
-  return list.map((s) => Object.fromEntries(SESSION_SUMMARY_FIELDS.filter((k) => k in s).map((k) => [k, s[k]])));
+  return list
+    .filter((s) => s.status !== 'archived')
+    .map((s) => Object.fromEntries(SESSION_SUMMARY_FIELDS.filter((k) => k in s).map((k) => [k, s[k]])));
 }
 
 let sessionsTimer: ReturnType<typeof setTimeout> | null = null;

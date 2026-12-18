@@ -88,6 +88,12 @@ describe('hub', () => {
     expect(hosts).toEqual([expect.objectContaining({ id: hostId, name: 'mac', status: 'offline' })]);
   });
 
+  test('a shell on the hub can issue host codes', async () => {
+    const res = await post('/hub/local/codes', { kind: 'host' }, false);
+    expect(res.status).toBe(200);
+    expect(((await res.json()) as any).code).toMatch(/^[A-Z0-9]{4}-[A-Z0-9]{4}$/);
+  });
+
   test('the proxy answers 503 offline while the host has no link', async () => {
     const res = await get(`/hosts/${hostId}/api/sessions`);
     expect(res.status).toBe(503);
