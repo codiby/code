@@ -2,13 +2,28 @@
 # codiby — spawn a new Codiby Code session in the given directory.
 #
 # Usage:
-#   codiby [path]     # path defaults to "."
+#   codiby [path]          # path defaults to "."
+#   codiby --setup [...]   # role, agents and hub link (scripts/setup.ts)
 #
 # Looks for a running bridge server (LaunchAgent or app-spawned sidecar). If
 # none is healthy, launches the desktop app — which spawns its own sidecar —
 # waits for it to come up, then POSTs the new session and brings the app to
 # the foreground.
 set -euo pipefail
+
+if [ "${1:-}" = "--setup" ]; then
+    shift
+    # The installer next to this script (resolving symlinks), or the one the
+    # hub's Docker image puts in CODIBY_SETUP_SCRIPT.
+    SELF="$0"
+    while [ -L "$SELF" ]; do
+        LINK="$(readlink "$SELF")"
+        case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
+    done
+    SETUP="${CODIBY_SETUP_SCRIPT:-$(cd "$(dirname "$SELF")" && pwd)/setup.ts}"
+    BUN="$(command -v bun || echo "$HOME/.bun/bin/bun")"
+    exec "$BUN" "$SETUP" "$@"
+fi
 
 TARGET="${1:-.}"
 if [ ! -d "$TARGET" ]; then

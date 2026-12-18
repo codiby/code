@@ -1,0 +1,26 @@
+# Example for Dokploy (Docker Compose app). Traefik terminates TLS for the
+# hub's domain; point the domain at port 3111 of the `hub` service in
+# Dokploy's Domains tab. If the Cloudflare record is proxied, enable
+# WebSockets in Cloudflare (Network → WebSockets).
+#
+# First run: open the container's terminal in Dokploy and run `codiby --setup`
+# (or read the bootstrap code and QR from the logs).
+
+services:
+  hub:
+    build:
+      context: ../..
+      dockerfile: docker/hub/Dockerfile
+    restart: unless-stopped
+    environment:
+      # The address phones and hosts use; it goes into the bootstrap QR.
+      CODIBY_HUB_URL: https://hub.example.com
+    volumes:
+      - hub-data:/data
+      - hub-claude:/root/.claude
+    expose:
+      - "3111"
+
+volumes:
+  hub-data:
+  hub-claude:

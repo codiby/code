@@ -1,0 +1,10 @@
+**/node_modules
+.git
+native-out
+dist
+packages/native/target
+packages/mobile/android/build
+packages/mobile/android/app/build
+packages/mobile/ios/build
+packages/mobile/ios/Pods
+**/*.log

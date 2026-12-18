@@ -14,6 +14,15 @@
 #
 # Safe to re-run: an existing install is updated in place and restarted.
 #
+# Before building, it runs the setup (scripts/setup.ts: role, agents, hub
+# link) on a first install or when given setup flags; afterwards it checks
+# the bridge's health and hub link. Any setup flag is passed through, e.g.
+#
+#   ./scripts/install.sh --yes --role host --providers claude,codex \
+#       --hub https://hub.example.com --code ABCD-EFGH
+#
+#   --skip-setup     never run the setup (an update of an existing install)
+#
 # Environment:
 #   CLAUDE_UI_PORT   port to listen on (default 3111)
 set -euo pipefail
@@ -56,6 +65,19 @@ if [ "$PLATFORM" = linux ]; then
         fi
         exit 1
     fi
+fi
+
+# ---------------------------------------------------------------------------
+# Setup (role, agents, hub link): first install, or when given setup flags
+# ---------------------------------------------------------------------------
+
+SKIP_SETUP=0
+SETUP_ARGS=()
+for arg in "$@"; do
+    if [ "$arg" = "--skip-setup" ]; then SKIP_SETUP=1; else SETUP_ARGS+=("$arg"); fi
+done
+if [ "$SKIP_SETUP" -eq 0 ] && { [ ! -f "$SERVICE_DIR/config.json" ] || [ "${#SETUP_ARGS[@]}" -gt 0 ]; }; then
+    "$BUN_PATH" "$PROJECT_DIR/scripts/setup.ts" --from-install ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"}
 fi
 
 # Directory of the node binary in use, if any: some agent CLIs are node scripts.
@@ -263,3 +285,6 @@ if [ ! -f "$PORT_FILE" ]; then
     echo
     echo "  Warning: the server has not written $PORT_FILE yet. Check $LOG_DIR/stderr.log" >&2
 fi
+
+echo
+"$BUN_PATH" "$PROJECT_DIR/scripts/setup.ts" --check || echo "  Check failed: see $LOG_DIR/stderr.log, or run codiby --setup" >&2

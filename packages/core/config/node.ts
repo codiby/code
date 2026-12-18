@@ -71,6 +71,15 @@ export function nodeRole(): NodeRole {
 
 export const isHub = () => nodeRole() === 'hub';
 
+/**
+ * Agents this bridge offers: config.json's `providers` as `codiby --setup`
+ * left it, or every registered one when the file names none.
+ */
+export function enabledProviders(registered: string[]): string[] {
+  const chosen = loadNodeConfig().providers;
+  return chosen ? registered.filter((p) => (chosen as string[]).includes(p)) : registered;
+}
+
 /** Hub only: `CODIBY_HUB_URL`, else the file's `publicUrl`, without a trailing slash. */
 export function hubPublicUrl(): string | null {
   const url = process.env.CODIBY_HUB_URL || loadNodeConfig().publicUrl;

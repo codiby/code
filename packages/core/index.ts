@@ -113,7 +113,8 @@ import { createWebSocketsRouter } from './api/routes/websockets';
 import { createHubLinkRouter } from './api/routes/hub-link';
 import { scopeLookup } from './api/scope';
 import { startHubLink } from './link/manager';
-import { loadNodeConfig } from './config/node';
+import { enabledProviders } from './config/node';
+import { listProviders } from './provider/registry';
 import { withSchemas } from './api/validate';
 import { openVoice, voiceMessage, closeVoice, speakTurnResult, setVoiceDeps, voiceStateOf } from './integrations/voice';
 import { openDictation, dictationMessage, closeDictation } from './integrations/dictation';
@@ -1647,7 +1648,7 @@ startHubLink({
   hello: () => ({
     version: APP_VERSION,
     name: hostname(),
-    providers: loadNodeConfig().providers ?? [],
+    providers: enabledProviders(listProviders()),
     sessionsSummary: { total: sessions.size, running: [...sessions.values()].filter((s) => s.ready).length },
   }),
 });

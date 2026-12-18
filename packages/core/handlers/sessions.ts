@@ -10,6 +10,7 @@ import { log, logError } from '../lib/logger';
 import { trackedProcesses, killProcessTree, saveProcessRegistry } from './processes';
 import { killSessionLsp } from './lsp';
 import { DEFAULT_PROVIDER, listProviders } from '../provider/registry';
+import { enabledProviders } from '../config/node';
 import { clearPendingDecisionsForSession } from '../provider/bridge';
 import { deleteSessionData, clearMessages, appendMessages, loadMessages } from '../session/storage';
 import { getDefaultPermissionMode } from '../session/default-permission-mode';
@@ -109,6 +110,12 @@ export async function handleCreateSession(req: Request, port: number): Promise<R
     disposableTtlMs = parseDisposableTtl(body.disposable_ttl_ms);
   } catch {}
   if (disposableTtlMs) cwd = homedir();
+  const enabled = enabledProviders(listProviders());
+  // No provider asked for and the default is off here: the first enabled one.
+  if (!enabled.includes(provider) && provider === DEFAULT_PROVIDER && enabled[0]) provider = enabled[0];
+  if (!enabled.includes(provider)) {
+    return Response.json({ error: `Provider ${provider} is not enabled on this host (codiby --setup)` }, { status: 400, headers: corsHeaders });
+  }
 
   const now = Date.now();
   const session: Session = {
@@ -330,6 +337,9 @@ export async function handleSwitchProvider(sessionId: string, provider: string, 
   }
   if (!listProviders().includes(provider)) {
     return Response.json({ error: `Unknown provider: ${provider}` }, { status: 400, headers: corsHeaders });
+  }
+  if (!enabledProviders(listProviders()).includes(provider)) {
+    return Response.json({ error: `Provider ${provider} is not enabled on this host (codiby --setup)` }, { status: 400, headers: corsHeaders });
   }
   if ((session.provider || DEFAULT_PROVIDER) === provider) {
     return Response.json(sessionToJSON(session, port), { headers: corsHeaders });

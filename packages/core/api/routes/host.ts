@@ -11,6 +11,8 @@ import { APP_VERSION } from '../../config/version';
 import { BOOT_COMMIT, handleSelfUpdate, selfUpdateSupport } from '../../handlers/self-update';
 import { log } from '../../lib/logger';
 import { getHostIdentity } from '../../network/host-identity';
+import { enabledProviders } from '../../config/node';
+import { listProviders } from '../../provider/registry';
 import { sessions } from '../../session/sessions';
 import { alias, createRouter, type Ctx, type Router } from '../router';
 
@@ -33,6 +35,7 @@ export function createHostRouter(): Router {
       appVersion: APP_VERSION,
       commit: BOOT_COMMIT,
       canSelfUpdate: update.canSelfUpdate,
+      providers: enabledProviders(listProviders()),
       ...(update.canSelfUpdate ? {} : { selfUpdateBlocker: update.reason }),
     }, { headers: corsHeaders });
   });

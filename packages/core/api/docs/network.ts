@@ -172,6 +172,7 @@ export const networkDocs: RouteDocs = {
       appVersion: z.string(),
       commit: z.string().nullable().describe('Git commit the bridge booted from; null outside a git checkout.'),
       canSelfUpdate: z.boolean(),
+      providers: z.array(z.string()).describe('Agents this bridge offers (`codiby --setup`).'),
       selfUpdateBlocker: z.string().optional().describe('Why it cannot update itself; present when `canSelfUpdate` is false.'),
     }),
   },
