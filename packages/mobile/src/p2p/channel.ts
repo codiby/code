@@ -102,13 +102,24 @@ export class ChannelSocket {
     this.onopen?.();
   }
 
-  /** @internal */
-  received(data: string, bytes: number): void {
+  /**
+   * Counts what arrived and hands the credit back, piece by piece: a message
+   * larger than the host's window comes in several, and the host holds the
+   * next one until the last is paid for.
+   * @internal
+   */
+  consume(bytes: number): void {
     this.consumed += bytes;
     if (this.consumed >= CREDIT_HALF) {
-      this.channel.sendFrame({ t: 'credit', ch: this.ch, bytes: this.consumed });
+      const grant = this.consumed;
+      // Before sending: a synchronous transport delivers the next piece inside.
       this.consumed = 0;
+      this.channel.sendFrame({ t: 'credit', ch: this.ch, bytes: grant });
     }
+  }
+
+  /** @internal */
+  received(data: string): void {
     this.onmessage?.({ data });
   }
 
@@ -178,6 +189,7 @@ export class DirectChannel {
   /** @internal */
   forgetSocket(ch: string): void {
     this.sockets.delete(ch);
+    this.partials.delete(ch);
   }
 
   /** A message from the transport. */
@@ -228,18 +240,22 @@ export class DirectChannel {
         }
         const data = String(f.data);
         if (f.b64 || f.binary) {
-          const acc = (this.partials.get(ch) ?? '') + binaryOf(data);
+          const piece = binaryOf(data);
+          const acc = (this.partials.get(ch) ?? '') + piece;
           if (f.more) {
             this.partials.set(ch, acc);
+            socket.consume(piece.length);
             return;
           }
           this.partials.delete(ch);
           if (!f.binary) {
-            socket.received(utf8Text(acc), acc.length);
+            socket.received(utf8Text(acc));
           }
+          socket.consume(piece.length);
           return;
         }
-        socket.received(data, utf8Bytes(data));
+        socket.received(data);
+        socket.consume(utf8Bytes(data));
         return;
       }
       case 'ws.close': {
