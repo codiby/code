@@ -11,10 +11,14 @@ services:
     build:
       context: ../..
       dockerfile: docker/hub/Dockerfile
+      args:
+        # 0 leaves Claude Code out of the image: no Codiby Agent on the hub yet.
+        INSTALL_CLAUDE: ${INSTALL_CLAUDE:-1}
     restart: unless-stopped
     environment:
       # The address phones and hosts use; it goes into the bootstrap QR.
-      CODIBY_HUB_URL: https://hub.example.com
+      # Set it in Dokploy's Environment tab.
+      CODIBY_HUB_URL: ${CODIBY_HUB_URL:?set CODIBY_HUB_URL to the hub's public URL}
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude
