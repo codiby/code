@@ -11,6 +11,7 @@ import { log } from '../lib/logger';
 import { onApproval } from '../agent/registry';
 import { HubLinkClient, type LinkedBridge } from './client';
 import { P2PHost } from './p2p';
+import { desktopRequest, saveDesktopDevice } from './desktop';
 import { emitHostEvent } from './events';
 import type { TrustedDevice } from './exec';
 
@@ -59,7 +60,14 @@ function startClient(): void {
   p2p?.closeAll();
   p2p = new P2PHost(bridge, (frame) => link.send(frame));
   const host = p2p;
-  client.onSignal = (frame) => { void host.handle(frame); };
+  client.onSignal = (frame) => {
+    if (frame.t === 'device.issued') return saveDesktopDevice(frame.token, frame.deviceId);
+    void host.handle(frame);
+  };
+  client.onWelcome = () => {
+    const ask = desktopRequest();
+    if (ask) link.send(ask);
+  };
   client.start();
 }
 

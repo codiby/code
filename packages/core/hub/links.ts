@@ -14,7 +14,7 @@ import {
 import { log } from '../lib/logger';
 import { hostEvent, publish } from './events';
 import { deliverQueue, requeueInterrupted } from './queue';
-import { audit, hostPublicKey, recordHello, setHostPermissions, setHostStatus } from './store';
+import { audit, enrollHostDesktop, hostPublicKey, recordHello, setHostPermissions, setHostStatus } from './store';
 
 /** What the link needs of a WebSocket (Bun's ServerWebSocket, or a test double). */
 export interface LinkSocket {
@@ -201,6 +201,13 @@ export class HostLink {
       case 'event':
         hostEvent(this.hostId, frame.event, frame.data);
         return;
+      case 'device.request': {
+        // The host's own desktop app: reaches the other hosts as a device.
+        const { device, token } = enrollHostDesktop(this.hostId, frame.name);
+        audit(`host:${this.hostId}`, 'device.desktop', this.hostId, { deviceId: device.id });
+        this.send({ t: 'device.issued', token, deviceId: device.id });
+        return;
+      }
       default:
         return;
     }

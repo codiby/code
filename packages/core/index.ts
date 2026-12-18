@@ -113,6 +113,7 @@ import { createWebSocketsRouter } from './api/routes/websockets';
 import { createHubLinkRouter } from './api/routes/hub-link';
 import { scopeLookup } from './api/scope';
 import { startHubLink } from './link/manager';
+import { onHubRemotesChange, startHubRemotes } from './network/hub-remotes';
 import { sessionsChanged as hubSessionsChanged, setSessionsSource } from './link/events';
 import { enabledProviders } from './config/node';
 import { listProviders } from './provider/registry';
@@ -1641,6 +1642,9 @@ const server = Bun.serve({
 });
 
 setSessionsSource(() => buildFullSessionList());
+// The hub's other hosts as remotes for the desktop app (phase 6).
+onHubRemotesChange(() => broadcastRemoteList());
+startHubRemotes();
 // Link to the hub when config.json names one (docs/hub.md). The hub's
 // requests run through this same app and WebSocket handlers, checked against
 // the scopes of the routes registered above.

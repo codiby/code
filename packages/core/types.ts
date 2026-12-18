@@ -18,6 +18,8 @@ export type Remote = {
   ssh?: { identityFile: string; knownHostsFile: string; hostKeyAlias: string; port: number };
   /** A WSL distro on this Windows PC: reached over localhost, kept alive by `wsl.exe` instead of SSH. */
   wsl?: { distro: string };
+  /** Another host linked to the same hub, reached through it (network/hub-remotes.ts); never saved. */
+  hub?: { hostId: string; status: string };
 };
 
 /** Per-session port forward declaration. localPort=null → pick a free one at open time. */

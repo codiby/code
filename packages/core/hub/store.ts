@@ -81,9 +81,9 @@ function publicDevice(d: HubDeviceRecord): PublicDevice {
   return { id: d.id, name: d.name, kind: d.kind, hasKey: !!d.publicKey, hasPush: !!d.fcmToken, createdAt: d.createdAt, lastSeenAt: d.lastSeenAt, revokedAt: d.revokedAt };
 }
 
-export function enrollDevice(input: { name: string; kind: DeviceKind; publicKey?: string }, now = Date.now()): { device: PublicDevice; token: string } {
+export function enrollDevice(input: { name: string; kind: DeviceKind; publicKey?: string; hostId?: string }, now = Date.now()): { device: PublicDevice; token: string } {
   const token = randomBytes(32).toString('base64url');
-  const row = { id: randomUUID(), name: input.name, kind: input.kind, tokenHash: sha256(token), publicKey: input.publicKey ?? null, fcmToken: null, fcmPlatform: null, createdAt: now, lastSeenAt: now, revokedAt: null };
+  const row = { id: randomUUID(), name: input.name, kind: input.kind, tokenHash: sha256(token), publicKey: input.publicKey ?? null, fcmToken: null, fcmPlatform: null, hostId: input.hostId ?? null, createdAt: now, lastSeenAt: now, revokedAt: null };
   database.insert(hubDevices).values(row).run();
   return { device: publicDevice(row), token };
 }
@@ -107,6 +107,16 @@ export function setDevicePushToken(id: string, token: string | null, platform: '
   // A token belongs to one install: drop it from any other device row first.
   if (token) database.update(hubDevices).set({ fcmToken: null, fcmPlatform: null }).where(eq(hubDevices.fcmToken, token)).run();
   database.update(hubDevices).set({ fcmToken: token, fcmPlatform: platform }).where(eq(hubDevices.id, id)).run();
+}
+
+/**
+ * A host's own desktop app becomes a device (kind 'native', no signing key):
+ * one per host, so asking again revokes the previous one.
+ */
+export function enrollHostDesktop(hostId: string, name: string, now = Date.now()): { device: PublicDevice; token: string } {
+  database.update(hubDevices).set({ revokedAt: now })
+    .where(and(eq(hubDevices.hostId, hostId), eq(hubDevices.kind, 'native'), isNull(hubDevices.revokedAt))).run();
+  return enrollDevice({ name, kind: 'native', hostId }, now);
 }
 
 /** A live device's Ed25519 public key (signed exec), or null. */
@@ -199,6 +209,8 @@ export function renameHost(id: string, name: string): PublicHost | null {
 }
 
 export function removeHost(id: string): boolean {
+  // Its desktop app loses access with it.
+  database.update(hubDevices).set({ revokedAt: Date.now() }).where(and(eq(hubDevices.hostId, id), isNull(hubDevices.revokedAt))).run();
   return database.delete(hubHosts).where(eq(hubHosts.id, id)).returning({ id: hubHosts.id }).all().length > 0;
 }
 

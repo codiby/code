@@ -15,6 +15,7 @@ import { randomUUID } from 'crypto';
 import { log, logError } from '../lib/logger';
 import { clearRemoteCache } from './remote-sessions-cache';
 import { clearRemoteGroups } from './remote-groups-cache';
+import { hubRemotes, isHubRemote, pinHubRemote } from './hub-remotes';
 import { CODIBY_DIR } from '../config/config';
 import type { Remote } from '../types';
 
@@ -192,15 +193,18 @@ export function removeRemote(id: string): Remote | null {
 }
 
 export function getRemote(id: string): Remote | null {
+  if (isHubRemote(id)) return hubRemotes().find((r) => r.id === id) ?? null;
   return remotes.get(id) ?? null;
 }
 
+/** Configured remotes, then the hub's other hosts (network/hub-remotes.ts). */
 export function listRemotes(): Remote[] {
-  return [...remotes.values()].sort((a, b) => a.createdAt - b.createdAt);
+  return [...[...remotes.values()].sort((a, b) => a.createdAt - b.createdAt), ...hubRemotes()];
 }
 
 /** Bind a configured route to the host actually reached through authenticated SSH. */
 export function pinRemoteHost(id: string, hostId: string) {
+  if (isHubRemote(id)) return pinHubRemote(id, hostId);
   const remote = remotes.get(id);
   if (!remote) throw new Error('Remote was removed');
   if (remote.hostId && remote.hostId !== hostId) throw new Error('Remote host identity changed; verify and reconfigure the remote');

@@ -44,6 +44,8 @@ export class HubLinkClient {
   private readonly server: FrameServer;
   /** Frames other than serving and link control (WebRTC signalling, link/p2p.ts). */
   onSignal: ((frame: Frame) => void) | null = null;
+  /** Called once the hub welcomed this link. */
+  onWelcome: (() => void) | null = null;
   private offEvents: (() => void) | null = null;
   readonly status: LinkStatus = { connected: false, lastError: null, connectedAt: null };
 
@@ -146,6 +148,7 @@ export class HubLinkClient {
         log(`[hub-link] linked to ${this.options.hubUrl} as ${this.options.hostId}`);
         // The hub's copy of the session list starts fresh on every link.
         this.send({ t: 'event', event: 'sessions', data: currentSessions() });
+        this.onWelcome?.();
         return;
       case 'error':
         this.status.lastError = frame.error;

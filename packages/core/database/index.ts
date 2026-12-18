@@ -287,6 +287,7 @@ function columnsOf(table: string): ColumnInfo[] {
   const hubDeviceColumns = sqlite.query('PRAGMA table_info(hub_devices)').all() as { name: string }[];
   if (!hubDeviceColumns.some(c => c.name === 'fcm_token')) sqlite.exec('ALTER TABLE hub_devices ADD COLUMN fcm_token TEXT');
   if (!hubDeviceColumns.some(c => c.name === 'fcm_platform')) sqlite.exec('ALTER TABLE hub_devices ADD COLUMN fcm_platform TEXT');
+  if (!hubDeviceColumns.some(c => c.name === 'host_id')) sqlite.exec('ALTER TABLE hub_devices ADD COLUMN host_id TEXT');
 }
 
 export const database = drizzle(sqlite, { schema });

@@ -34,6 +34,25 @@ export function createPeersRouter(): Router {
     }
   });
 
+  // The same two, for a host linked to the same hub (network/hub-remotes.ts):
+  // the hub authenticated the caller and this host's permissions apply
+  // (scope write); there is no SSH pairing to check.
+  router.post('/hub/peer/projects', async (c) => {
+    if (!c.get('viaHub')) return Response.json({ error: 'Only through the hub' }, { status: 403, headers: corsHeaders });
+    const body = await c.req.raw.json() as { protocolVersion?: number; targetHostId?: string };
+    const local = getHostIdentity();
+    if (body.protocolVersion !== local.protocolVersion || body.targetHostId !== local.hostId) {
+      return Response.json({ error: 'Target host identity mismatch or incompatible protocol' }, { status: 409, headers: corsHeaders });
+    }
+    return Response.json(handlePeerProjects(body as Parameters<typeof handlePeerProjects>[0]), { headers: corsHeaders });
+  });
+
+  router.post('/hub/peer/tools', async (c) => {
+    if (!c.get('viaHub')) return Response.json({ error: 'Only through the hub' }, { status: 403, headers: corsHeaders });
+    // The peer handler expects a loopback socket; the hub link is in-process.
+    return createPeerHandler(getHostIdentity, peerReceipts, executeLocalMcpTool)(c.req.raw, '127.0.0.1');
+  });
+
   router.post('/peer/tools', async (c) => {
     const req = c.req.raw;
     try { pairings.authorize(req, await req.clone().json()); }

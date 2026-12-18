@@ -6,13 +6,15 @@ import { acquireTunnel, releaseTunnel } from './ssh-tunnel';
 import { PeerClient } from './peer-client';
 import { pairings } from './pairings';
 import { PeerReceipts } from './peer-protocol';
+import { isHubRemote } from './hub-remotes';
 
 export const peerReceipts = new PeerReceipts(join(CODIBY_DIR, 'peer-receipts'));
 export const peers = new PeerClient({
   identity: getHostIdentity,
   remotes: listRemotes,
   pin: pinRemoteHost,
-  credentials: id => pairings.credentials(id),
+  // Hub remotes need no pairing: the hub authenticated both ends.
+  credentials: id => (isHubRemote(id) ? {} : pairings.credentials(id)),
   connect: async remoteId => {
     try {
       const { localTunnelPort } = await acquireTunnel(remoteId);

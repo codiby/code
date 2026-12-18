@@ -328,6 +328,16 @@ export const networkDocs: RouteDocs = {
     }),
     response: z.object({ projects: z.array(projectWire) }),
   },
+  'POST /hub/peer/projects': {
+    tags: ['Peers'],
+    summary: 'Project replication from a host linked to the same hub',
+    description: 'Like `/peer/projects`, for a request that came through the hub (the hub authenticated the sender; this host\'s write permission applies).',
+  },
+  'POST /hub/peer/tools': {
+    tags: ['Peers'],
+    summary: 'Run a codiby-code tool for a host linked to the same hub',
+    description: 'Like `/peer/tools`, for a request that came through the hub.',
+  },
   'POST /peer/tools': {
     scope: 'local',
     tags: ['Peers'],

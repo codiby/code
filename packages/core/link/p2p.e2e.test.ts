@@ -117,7 +117,7 @@ describe('direct channel', () => {
     expect(iceServers[0].urls).toContain('stun:');
   });
 
-  test('a trusted phone opens it, checks the host signature and uses the API over it', { timeout: 20_000 }, async () => {
+  test('a trusted phone opens it, checks the host signature and uses the API over it', async () => {
     const direct = await connectDirect();
     expect(direct.hostSigned).toBe(true);
     direct.send({ t: 'http.request', id: 'r1', method: 'GET', path: '/sessions', query: '', headers: { accept: 'application/json' } });
@@ -136,7 +136,7 @@ describe('direct channel', () => {
     const first = await direct.next((f) => f.t === 'ws.data' && f.ch === 'c1') as Extract<Frame, { t: 'ws.data' }>;
     expect(JSON.parse(first.data).type).toBe('welcome');
     direct.close();
-  });
+  }, 20_000);
 
   test('a device the host does not trust gets no channel', async () => {
     const strangerKey = generateKeyPair();

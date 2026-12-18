@@ -25,6 +25,7 @@
  *     with "Permission denied" we surface the error and stay offline.
  */
 
+import { acquireHubTunnel, closeHubTunnel, hubTunnelPort, hubTunnelStatus, isHubRemote, probeHubRemote, releaseHubTunnel, setHubTunnelStatusSink } from './hub-remotes';
 import { spawn, type ChildProcess } from 'child_process';
 import { createServer } from 'net';
 import { mkdirSync, existsSync, unlinkSync } from 'fs';
@@ -66,6 +67,13 @@ const BACKOFF_SEQ_MS = [1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 60_000];
 
 type StatusListener = (remoteId: string, status: TunnelStatus, lastError: string | null) => void;
 const statusListeners = new Set<StatusListener>();
+
+// Hub remotes (network/hub-remotes.ts) report through the same listeners.
+setHubTunnelStatusSink((remoteId, status, lastError) => {
+  for (const cb of statusListeners) {
+    try { cb(remoteId, status, lastError); } catch {}
+  }
+});
 
 export function onTunnelStatus(cb: StatusListener): () => void {
   statusListeners.add(cb);
@@ -325,6 +333,7 @@ async function ensureMaster(state: TunnelState): Promise<TunnelState> {
  * local TCP port where the gateway should proxy HTTP/WS for this remote.
  */
 export async function acquireTunnel(remoteId: string): Promise<{ localTunnelPort: number }> {
+  if (isHubRemote(remoteId)) return acquireHubTunnel(remoteId);
   const state = getOrCreateState(remoteId);
   if (state.graceTimer) {
     clearTimeout(state.graceTimer);
@@ -341,6 +350,7 @@ export async function acquireTunnel(remoteId: string): Promise<{ localTunnelPort
  * be SIGTERM'd after a 5-minute grace period (so reopen-after-close is free).
  */
 export function releaseTunnel(remoteId: string) {
+  if (isHubRemote(remoteId)) return releaseHubTunnel(remoteId);
   const state = tunnels.get(remoteId);
   if (!state) return;
   state.paneRefcount = Math.max(0, state.paneRefcount - 1);
@@ -372,6 +382,7 @@ function closeMaster(state: TunnelState) {
  * Cancels any grace and reconnect timers, kills the master immediately.
  */
 export async function disconnectTunnel(remoteId: string): Promise<void> {
+  if (isHubRemote(remoteId)) return closeHubTunnel(remoteId);
   const state = tunnels.get(remoteId);
   if (!state) return;
   state.paneRefcount = 0;
@@ -410,12 +421,14 @@ export function closeAllTunnels(): void {
 }
 
 export function getTunnelStatus(remoteId: string): { status: TunnelStatus; lastError: string | null } {
+  if (isHubRemote(remoteId)) return hubTunnelStatus(remoteId);
   const state = tunnels.get(remoteId);
   if (!state) return { status: 'idle', lastError: null };
   return { status: state.status, lastError: state.lastError };
 }
 
 export function getTunnelLocalPort(remoteId: string): number | null {
+  if (isHubRemote(remoteId)) return hubTunnelPort(remoteId);
   // Only expose the local port once the SSH master has confirmed the
   // forward is actually listening. During the `connecting` window the
   // port number is already assigned (we picked it before spawn) but no
@@ -466,6 +479,7 @@ export async function addPortForward(
   localPortHint: number | null,
   label?: string,
 ): Promise<{ localPort: number }> {
+  if (isHubRemote(remoteId)) throw new Error('Port forwards are not available through the hub yet');
   const state = tunnels.get(remoteId);
   if (!state || state.status !== 'online') {
     throw new Error('Cannot add port forward — tunnel is not online');
@@ -526,6 +540,7 @@ export async function probeRemoteHealth(remoteId: string, timeoutMs = 8_000): Pr
   | { ok: true; bridgeUp: true }
   | { ok: false; reason: string }
 > {
+  if (isHubRemote(remoteId)) return probeHubRemote(remoteId);
   const remote = getRemote(remoteId);
   if (!remote) return { ok: false, reason: `Remote ${remoteId} not configured.` };
 

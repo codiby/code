@@ -1,0 +1,246 @@
+/**
+ * The hub's other hosts as remotes (docs/hub.md, phase 6). With a desktop
+ * device token (link/desktop.ts) this bridge lists every other host linked to
+ * the same hub as a remote `hub_<hostId>`, with write coordination. Acquiring
+ * its "tunnel" starts a local proxy on 127.0.0.1 that forwards the host's API
+ * and `/ws` to the hub, so the desktop app, project sync and cross-host tools
+ * reach it the same way they reach an SSH remote — with no port open on any
+ * host and no SSH pairing.
+ *
+ * Bridge-to-bridge routes go to the host's `/hub/peer/*` versions (the
+ * `/peer/*` ones only answer a loopback/SSH connection).
+ */
+
+import type { Server, ServerWebSocket } from 'bun';
+import { loadNodeConfig } from '../config/node';
+import { desktopDevice, onDesktopDevice } from '../link/desktop';
+import { log, logError } from '../lib/logger';
+import type { Remote } from '../types';
+
+export const HUB_REMOTE_PREFIX = 'hub_';
+export const isHubRemote = (id: string) => id.startsWith(HUB_REMOTE_PREFIX);
+
+interface HubHost { id: string; name: string; status: string }
+
+const COLORS = ['blue', 'violet', 'amber', 'green', 'pink', 'cyan'];
+let hosts: HubHost[] = [];
+/** Identities learned through each hub remote (`pinRemoteHost`), in memory only. */
+const pinned = new Map<string, string>();
+const changeListeners = new Set<() => void>();
+
+export function onHubRemotesChange(fn: () => void): () => void {
+  changeListeners.add(fn);
+  return () => changeListeners.delete(fn);
+}
+
+function colorFor(id: string): string {
+  let h = 0;
+  for (const ch of id) h = (h * 31 + ch.charCodeAt(0)) | 0;
+  return COLORS[Math.abs(h) % COLORS.length]!;
+}
+
+/** Remotes for the hub's other hosts (empty without a hub or a desktop token). */
+export function hubRemotes(): Remote[] {
+  if (!desktopDevice()) return [];
+  const self = loadNodeConfig().hub?.hostId;
+  return hosts.filter((h) => h.id !== self).map((h) => {
+    const id = `${HUB_REMOTE_PREFIX}${h.id}`;
+    return {
+      id, name: h.name, alias: `hub:${h.name}`, bunPort: 0, color: colorFor(h.id), createdAt: 0,
+      coordination: 'write' as const, hub: { hostId: h.id, status: h.status },
+      ...(pinned.has(id) ? { hostId: pinned.get(id) } : {}),
+    };
+  });
+}
+
+export function pinHubRemote(id: string, hostId: string): void {
+  const current = pinned.get(id);
+  if (current && current !== hostId) throw new Error('Remote host identity changed; verify the hub');
+  pinned.set(id, hostId);
+}
+
+async function hubFetch(path: string, init: RequestInit = {}): Promise<Response> {
+  const device = desktopDevice();
+  if (!device) throw new Error('This bridge has no hub access for the desktop app');
+  return fetch(`${device.hubUrl}${path}`, {
+    ...init,
+    headers: { ...(init.headers as Record<string, string> | undefined), authorization: `Bearer ${device.token}` },
+    signal: init.signal ?? AbortSignal.timeout(15_000),
+  });
+}
+
+export async function refreshHubRemotes(): Promise<void> {
+  if (!desktopDevice()) { if (hosts.length) { hosts = []; notify(); } return; }
+  try {
+    const res = await hubFetch('/hosts');
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const next = ((await res.json()) as { hosts: HubHost[] }).hosts.map(({ id, name, status }) => ({ id, name, status }));
+    const changed = JSON.stringify(next) !== JSON.stringify(hosts);
+    hosts = next;
+    for (const h of hosts) setTunnelStatus(`${HUB_REMOTE_PREFIX}${h.id}`, h.status === 'online' ? 'online' : 'offline', h.status === 'online' ? null : `${h.name} is ${h.status}`);
+    if (changed) notify();
+  } catch (err) {
+    logError(`[hub-remotes] cannot list the hub's hosts: ${err instanceof Error ? err.message : err}`);
+  }
+}
+
+function notify(): void {
+  for (const fn of changeListeners) { try { fn(); } catch {} }
+}
+
+let timer: ReturnType<typeof setInterval> | null = null;
+export function startHubRemotes(): void {
+  onDesktopDevice(() => void refreshHubRemotes());
+  timer ??= setInterval(() => void refreshHubRemotes(), 30_000);
+  void refreshHubRemotes();
+}
+
+// ---------------------------------------------------------------------------
+// The "tunnel": a local proxy per hub host
+// ---------------------------------------------------------------------------
+
+type Status = 'idle' | 'connecting' | 'online' | 'reconnecting' | 'offline';
+
+interface Proxy {
+  remoteId: string;
+  hostId: string;
+  server: Server<unknown> | null;
+  refs: number;
+  grace: ReturnType<typeof setTimeout> | null;
+  status: Status;
+  lastError: string | null;
+}
+
+const proxies = new Map<string, Proxy>();
+let statusSink: (remoteId: string, status: Status, lastError: string | null) => void = () => {};
+
+/** network/ssh-tunnel.ts passes its status emitter, so one event stream covers both kinds. */
+export function setHubTunnelStatusSink(fn: typeof statusSink): void {
+  statusSink = fn;
+}
+
+function setTunnelStatus(remoteId: string, status: Status, lastError: string | null): void {
+  const p = proxies.get(remoteId);
+  if (!p) return;
+  if (p.status === status && p.lastError === lastError) return;
+  p.status = status;
+  p.lastError = lastError;
+  statusSink(remoteId, status, lastError);
+}
+
+const PEER_PATHS: Record<string, string> = { '/peer/tools': '/hub/peer/tools', '/peer/projects': '/hub/peer/projects' };
+const PASS_HEADERS = ['accept', 'content-type', 'x-session-id', 'x-codiby-client'];
+
+interface WsData { hostId: string; query: string; upstream: WebSocket | null; queue: (string | Uint8Array)[] }
+
+function startProxy(p: Proxy): Server<unknown> {
+  const server = Bun.serve<WsData>({
+    hostname: '127.0.0.1',
+    port: 0,
+    idleTimeout: 255,
+    async fetch(req, srv) {
+      const url = new URL(req.url);
+      const device = desktopDevice();
+      if (!device) return Response.json({ error: 'No hub access' }, { status: 503 });
+      const params = new URLSearchParams(url.search);
+      params.delete('t');
+      const query = params.toString() ? `?${params}` : '';
+      if (url.pathname === '/ws' && req.headers.get('upgrade')?.toLowerCase() === 'websocket') {
+        return srv.upgrade(req, { data: { hostId: p.hostId, query, upstream: null, queue: [] } }) ? undefined : new Response('upgrade failed', { status: 500 });
+      }
+      const path = PEER_PATHS[url.pathname] ?? url.pathname;
+      const headers: Record<string, string> = {};
+      for (const h of PASS_HEADERS) { const v = req.headers.get(h); if (v) headers[h] = v; }
+      try {
+        const res = await hubFetch(`/hosts/${encodeURIComponent(p.hostId)}/api${path}${query}`, {
+          method: req.method === 'GET' || req.method === 'HEAD' ? 'GET' : 'POST',
+          headers,
+          body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer(),
+          signal: AbortSignal.timeout(120_000),
+        });
+        return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
+      } catch (err) {
+        return Response.json({ error: `hub: ${err instanceof Error ? err.message : err}` }, { status: 502 });
+      }
+    },
+    websocket: {
+      open(ws: ServerWebSocket<WsData>) {
+        const device = desktopDevice();
+        if (!device) return ws.close(1011, 'no hub access');
+        const sep = ws.data.query ? '&' : '?';
+        const up = new WebSocket(`${device.hubUrl.replace(/^http/, 'ws')}/hosts/${encodeURIComponent(ws.data.hostId)}/ws${ws.data.query}${sep}t=${encodeURIComponent(device.token)}`);
+        ws.data.upstream = up;
+        up.onopen = () => { for (const m of ws.data.queue.splice(0)) up.send(m); };
+        up.onmessage = (e) => { try { ws.send(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer)); } catch {} };
+        up.onclose = (e) => { try { ws.close(e.code >= 3000 ? e.code : 1000, e.reason); } catch {} };
+      },
+      message(ws: ServerWebSocket<WsData>, message) {
+        const up = ws.data.upstream;
+        const m = typeof message === 'string' ? message : new Uint8Array(message);
+        if (up?.readyState === WebSocket.OPEN) up.send(m); else ws.data.queue.push(m);
+      },
+      close(ws: ServerWebSocket<WsData>) {
+        try { ws.data.upstream?.close(); } catch {}
+      },
+    },
+  });
+  log(`[hub-remotes] ${p.remoteId} on 127.0.0.1:${server.port}`);
+  return server;
+}
+
+const GRACE_MS = 5 * 60_000;
+
+export function acquireHubTunnel(remoteId: string): { localTunnelPort: number } {
+  const hostId = remoteId.slice(HUB_REMOTE_PREFIX.length);
+  let p = proxies.get(remoteId);
+  if (!p) {
+    p = { remoteId, hostId, server: null, refs: 0, grace: null, status: 'idle', lastError: null };
+    proxies.set(remoteId, p);
+  }
+  if (p.grace) { clearTimeout(p.grace); p.grace = null; }
+  p.refs++;
+  p.server ??= startProxy(p);
+  const host = hosts.find((h) => h.id === hostId);
+  setTunnelStatus(remoteId, host?.status === 'online' ? 'online' : 'offline', host?.status === 'online' ? null : `${host?.name ?? 'host'} is ${host?.status ?? 'unknown'}`);
+  return { localTunnelPort: p.server.port! };
+}
+
+export function releaseHubTunnel(remoteId: string): void {
+  const p = proxies.get(remoteId);
+  if (!p) return;
+  p.refs = Math.max(0, p.refs - 1);
+  if (p.refs > 0 || p.grace) return;
+  p.grace = setTimeout(() => closeHubTunnel(remoteId), GRACE_MS);
+}
+
+export function closeHubTunnel(remoteId: string): void {
+  const p = proxies.get(remoteId);
+  if (!p) return;
+  if (p.grace) clearTimeout(p.grace);
+  p.server?.stop(true);
+  proxies.delete(remoteId);
+  statusSink(remoteId, 'idle', null);
+}
+
+export function hubTunnelStatus(remoteId: string): { status: Status; lastError: string | null } {
+  const p = proxies.get(remoteId);
+  if (p) return { status: p.status, lastError: p.lastError };
+  const host = hosts.find((h) => `${HUB_REMOTE_PREFIX}${h.id}` === remoteId);
+  return { status: 'idle', lastError: host && host.status !== 'online' ? `${host.name} is ${host.status}` : null };
+}
+
+export function hubTunnelPort(remoteId: string): number | null {
+  const p = proxies.get(remoteId);
+  return p?.server && p.status === 'online' ? p.server.port! : null;
+}
+
+export async function probeHubRemote(remoteId: string): Promise<{ ok: true; bridgeUp: true } | { ok: false; reason: string }> {
+  const hostId = remoteId.slice(HUB_REMOTE_PREFIX.length);
+  try {
+    const res = await hubFetch(`/hosts/${encodeURIComponent(hostId)}`);
+    const host = (await res.json()) as HubHost;
+    return host.status === 'online' ? { ok: true, bridgeUp: true } : { ok: false, reason: `${host.name} is ${host.status}` };
+  } catch (err) {
+    return { ok: false, reason: err instanceof Error ? err.message : String(err) };
+  }
+}

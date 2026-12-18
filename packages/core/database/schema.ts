@@ -426,6 +426,8 @@ export const hubDevices = sqliteTable('hub_devices', {
   fcmToken: text('fcm_token'),
   /** 'android' | 'ios', for the FCM message shape. */
   fcmPlatform: text('fcm_platform'),
+  /** For a host's desktop app (kind 'native'): the host it belongs to. */
+  hostId: text('host_id'),
   createdAt: integer('created_at').notNull(),
   lastSeenAt: integer('last_seen_at'),
   revokedAt: integer('revoked_at'),
