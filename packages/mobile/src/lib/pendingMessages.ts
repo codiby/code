@@ -133,3 +133,21 @@ export function withQueue(
   const waiting = queue.filter(m => !ids.has(m.id));
   return waiting.length === 0 ? messages : [...messages, ...waiting];
 }
+
+/**
+ * Cola de espera del bridge por sesión, fuera de la pantalla: al salir del chat
+ * y volver se pinta desde el primer fotograma sin esperar el `session_state`.
+ */
+const queued = new Map<string, ChatMessage[]>();
+
+export function queueOf(sessionKey: string): ChatMessage[] {
+  return queued.get(sessionKey) ?? [];
+}
+
+export function rememberQueue(sessionKey: string, next: ChatMessage[]) {
+  if (next.length === 0) {
+    queued.delete(sessionKey);
+  } else {
+    queued.set(sessionKey, next);
+  }
+}

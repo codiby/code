@@ -66,7 +66,9 @@ import {
   keepPending,
   onPendingSettled,
   pendingOf,
+  queueOf,
   rememberPending,
+  rememberQueue,
   settlePending,
   withQueue,
   withSendState,
@@ -195,10 +197,15 @@ export function SessionChatScreen({
   const cached = readMessages(session.key);
 
   const [messages, setMessages] = useState<ChatMessage[]>(() =>
-    keepPending(cached?.messages ?? [], pendingOf(session.key)),
+    withoutQueued(
+      keepPending(cached?.messages ?? [], pendingOf(session.key)),
+      queueOf(session.key),
+    ),
   );
   /** Lo tuyo que espera en el bridge a que el agente termine su paso. */
-  const [queue, setQueue] = useState<ChatMessage[]>([]);
+  const [queue, setQueue] = useState<ChatMessage[]>(() =>
+    queueOf(session.key),
+  );
   useEffect(
     () => rememberPending(session.key, messages),
     [session.key, messages],
@@ -550,6 +557,7 @@ export function SessionChatScreen({
     onTasks: taskFeed.replace,
     onTaskUpdate: taskFeed.upsert,
     onQueue: next => {
+      rememberQueue(session.key, next);
       setQueue(next);
       setMessages(current => withoutQueued(current, next));
     },

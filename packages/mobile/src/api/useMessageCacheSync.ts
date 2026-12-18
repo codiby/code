@@ -1,8 +1,9 @@
 import { useEffect } from 'react';
 
 import { appendMessage } from './messageStore';
-import { parseLiveMessage } from './messages';
+import { parseLiveMessage, parseQueue } from './messages';
 import { useSockets, type Frame } from './SocketProvider';
+import { rememberQueue } from '../lib/pendingMessages';
 
 /**
  * Mantiene la caché de mensajes al día mientras no estás en el chat.
@@ -22,17 +23,37 @@ export function useMessageCacheSync() {
   useEffect(
     () =>
       sockets.addListener((serverId: string, frame: Frame) => {
-        if (frame.type !== 'message') {
-          return;
-        }
         const rawId = frame.sessionId;
         if (typeof rawId !== 'string') {
           return;
         }
-        const message = parseLiveMessage(frame.message);
-        if (message !== null) {
-          // Misma razón que en el resto: la clave lleva el servidor.
-          appendMessage(`${serverId}:${rawId}`, message);
+        // Misma razón que en el resto: la clave lleva el servidor.
+        const key = `${serverId}:${rawId}`;
+        if (frame.type === 'message') {
+          const message = parseLiveMessage(frame.message);
+          if (message !== null) {
+            appendMessage(key, message);
+          }
+          return;
+        }
+        if (frame.type === 'queue_updated') {
+          const queue = parseQueue(frame.queue);
+          if (queue !== null) {
+            rememberQueue(key, queue);
+          }
+          return;
+        }
+        if (
+          frame.type === 'session_state' &&
+          typeof frame.state === 'object' &&
+          frame.state !== null
+        ) {
+          const queue = parseQueue(
+            (frame.state as Record<string, unknown>).queuedMessages,
+          );
+          if (queue !== null) {
+            rememberQueue(key, queue);
+          }
         }
       }),
     [sockets],

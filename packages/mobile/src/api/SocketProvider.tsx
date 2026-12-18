@@ -182,7 +182,7 @@ export function SocketProvider({ children }: { children: ReactNode }) {
         timers.current.set(
           serverId,
           setTimeout(
-            () => connect(serverId, baseUrl, token, epoch),
+            () => connect(serverId, baseUrl, token, epoch, path),
             Math.min(1000 * 2 ** attempt, MAX_BACKOFF_MS),
           ),
         );

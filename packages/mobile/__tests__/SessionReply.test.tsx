@@ -4,7 +4,7 @@ import { SessionChatScreen } from '../src/screens/SessionChatScreen';
 import { Composer, MessageBubble } from '../src/components/Chat';
 import { fetchNewerMessages, sendMessage } from '../src/api/messages';
 import { readMessages } from '../src/api/messageStore';
-import { rememberPending } from '../src/lib/pendingMessages';
+import { rememberPending, rememberQueue } from '../src/lib/pendingMessages';
 import type { ChatMessage, SessionSummary } from '../src/api/types';
 import { readReplies, replyFromMessage } from '../src/lib/messageReply';
 
@@ -76,6 +76,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   // Lo pendiente sobrevive a la pantalla: cada prueba empieza sin nada.
   rememberPending(session.key, []);
+  rememberQueue(session.key, []);
   (readMessages as jest.Mock).mockReturnValue({
     messages: [message],
     hasMore: false,
@@ -178,5 +179,35 @@ test('a message accepted by the hub for an offline host shows as queued', async 
   await act(async () => tree.root.findByType(Composer).props.onSend('para cuando vuelva', []));
   const queued = tree.root.findAllByType(MessageBubble).find(b => b.props.message.sendState === 'queued');
   expect(queued?.props.message.content).toBe('para cuando vuelva');
+  await act(async () => tree.unmount());
+});
+
+test('reentrar al chat muestra de inmediato la cola recordada sin duplicar la burbuja local', async () => {
+  const queuedMsg: ChatMessage = {
+    ...message,
+    id: 'q1',
+    role: 'user',
+    content: 'sigue con eso',
+    seq: 0,
+    sendState: 'waiting',
+  };
+  rememberPending(session.key, [
+    { ...queuedMsg, id: 'local-1', sendState: undefined },
+  ]);
+  rememberQueue(session.key, [queuedMsg]);
+
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<SessionChatScreen session={session} onClose={() => {}} />);
+  });
+  const shown = tree.root.findAllByType(MessageBubble).map(b => [
+    b.props.message.id,
+    b.props.message.content,
+    b.props.message.sendState,
+  ]);
+  expect(shown).toEqual([
+    ['q1', 'sigue con eso', 'waiting'],
+    ['original', message.content, undefined],
+  ]);
   await act(async () => tree.unmount());
 });

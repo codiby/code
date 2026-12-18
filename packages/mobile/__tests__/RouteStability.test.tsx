@@ -107,4 +107,37 @@ describe('SocketProvider wiring stability', () => {
 
     await act(async () => tree.unmount());
   });
+
+  test('keeps a reconnected socket when another host changes state later', async () => {
+    jest.useFakeTimers();
+    try {
+      mockRoutes = routesFor([host('mac'), host('wsl26')], false);
+      let tree!: ReactTestRenderer.ReactTestRenderer;
+      await act(async () => {
+        tree = ReactTestRenderer.create(<SocketProvider>{null}</SocketProvider>);
+      });
+
+      const firstMac = FakeSocket.all.find(s => s.url.includes('/hosts/mac/'))!;
+      // Simulate a transient drop on mobile data and its backoff reconnect.
+      await act(async () => {
+        firstMac.onclose?.();
+        jest.advanceTimersByTime(1000);
+      });
+      const macSockets = FakeSocket.all.filter(s => s.url.includes('/hosts/mac/'));
+      expect(macSockets).toHaveLength(2);
+      const reconnectedMac = macSockets[1]!;
+
+      // Another host going offline must not tear down the reconnected socket.
+      mockRoutes = routesFor([host('mac'), host('wsl26', 'offline')], false);
+      await act(async () => {
+        tree.update(<SocketProvider>{null}</SocketProvider>);
+      });
+      expect(reconnectedMac.closed).toBe(false);
+      expect(FakeSocket.all.filter(s => s.url.includes('/hosts/mac/'))).toHaveLength(2);
+
+      await act(async () => tree.unmount());
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 });

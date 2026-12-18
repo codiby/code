@@ -4,7 +4,9 @@ import {
   keepPending,
   onPendingSettled,
   pendingOf,
+  queueOf,
   rememberPending,
+  rememberQueue,
   settlePending,
   withQueue,
   withoutQueued,
@@ -75,4 +77,13 @@ test('la cola del bridge se ve al final y reemplaza a la burbuja local', () => {
   // Ya entregado con el mismo id: no se repite.
   expect(withQueue([msg('q1', 'continue')], queue).map(m => m.id)).toEqual(['q1', 'q2']);
   expect(parseQueue(undefined)).toBeNull();
+});
+
+test('la cola recordada sobrevive al desmontar y se limpia al vaciarse', () => {
+  const queue = parseQueue([{ id: 'q1', content: 'en cola', timestamp: 5 }])!;
+  rememberQueue('s:1', queue);
+  expect(queueOf('s:1')).toEqual(queue);
+  expect(queueOf('s:2')).toEqual([]);
+  rememberQueue('s:1', []);
+  expect(queueOf('s:1')).toEqual([]);
 });
