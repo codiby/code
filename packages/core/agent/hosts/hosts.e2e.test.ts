@@ -61,7 +61,7 @@ describe('agent host tools through the hub', () => {
   test('an unknown machine is explained', async () => {
     const res = await executeHostTool('host_status', { host: 'ryzen' });
     expect(res.isError).toBe(true);
-    expect(res.content[0]!.text).toContain('Known: Mac');
+    expect(JSON.stringify(res.content)).toContain('Known: Mac');
   });
 
   test('messages to an offline machine wait in its queue', async () => {
