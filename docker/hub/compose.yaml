@@ -51,7 +51,8 @@ services:
       - --min-port=49160
       - --max-port=49200
       - --use-auth-secret
-      - --static-auth-secret=${CODIBY_TURN_SECRET:?set CODIBY_TURN_SECRET}
+      # Required when the profile is on (compose interpolates it even when off).
+      - --static-auth-secret=${CODIBY_TURN_SECRET:-}
       - --realm=codiby
       - --no-tls
       - --no-dtls
