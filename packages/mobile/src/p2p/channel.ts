@@ -8,7 +8,6 @@ import { ChannelDecoder, encodeForChannel } from './codec';
 
 type Frame = { t: string } & Record<string, unknown>;
 
-const CREDIT_HALF = 128 * 1024;
 let counter = 0;
 const nextId = (prefix: string) => `${prefix}${Date.now().toString(36)}${(++counter).toString(36)}`;
 
@@ -77,7 +76,6 @@ export class ChannelSocket {
   onmessage: ((e: { data: string }) => void) | null = null;
   onclose: ((e: { code: number; reason: string }) => void) | null = null;
   onerror: (() => void) | null = null;
-  private consumed = 0;
 
   constructor(private readonly channel: DirectChannel, readonly ch: string) {}
 
@@ -103,18 +101,14 @@ export class ChannelSocket {
   }
 
   /**
-   * Counts what arrived and hands the credit back, piece by piece: a message
-   * larger than the host's window comes in several, and the host holds the
-   * next one until the last is paid for.
+   * Hands the credit back for every piece as it arrives. Holding any of it
+   * starves hosts up to 0.31.322: after one small message they wait for the
+   * whole window before a big one, and nothing else ever gets through.
    * @internal
    */
   consume(bytes: number): void {
-    this.consumed += bytes;
-    if (this.consumed >= CREDIT_HALF) {
-      const grant = this.consumed;
-      // Before sending: a synchronous transport delivers the next piece inside.
-      this.consumed = 0;
-      this.channel.sendFrame({ t: 'credit', ch: this.ch, bytes: grant });
+    if (bytes > 0) {
+      this.channel.sendFrame({ t: 'credit', ch: this.ch, bytes });
     }
   }
 
