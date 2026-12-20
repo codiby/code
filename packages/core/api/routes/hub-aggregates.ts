@@ -4,7 +4,7 @@
  *
  * - `GET /sessions`: every host's sessions with `hostId`, from the last list
  *   each host reported, so an offline host's sessions still show.
- * - `GET /inbox`, `GET /search`: asked of every online host at once.
+ * - `GET /search`: asked of every online host at once.
  * - `GET /events`: the hub's event stream as server-sent events.
  */
 
@@ -56,14 +56,6 @@ export function createHubAggregatesRouter(): Router {
       sessions,
       hosts: hosts.map((h) => ({ id: h.id, name: h.name, status: h.status, sessionsUpdatedAt: hostSessions(h.id)?.updatedAt ?? null })),
     });
-  });
-
-  router.get('/inbox', async () => {
-    const answers = await askOnlineHosts('/inbox', '');
-    const items: Record<string, unknown>[] = answers.flatMap(({ host, body }) => (Array.isArray(body) ? body : [])
-      .map((item: Record<string, unknown>) => ({ ...item, hostId: host.id, hostName: host.name })));
-    items.sort((a, b) => time(b.occurredAt ?? b.occurred_at) - time(a.occurredAt ?? a.occurred_at));
-    return json({ items, errors: answers.filter((a) => a.error).map((a) => ({ hostId: a.host.id, error: a.error })) });
   });
 
   router.get('/search', async (c) => {

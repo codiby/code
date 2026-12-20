@@ -255,14 +255,6 @@ export const hubDocs: RouteDocs = {
     response: z.object({ deviceId: z.string(), token: z.string(), note: z.string() }),
     status: 201,
   },
-  'GET /inbox': {
-    tags: ['Hub aggregates'],
-    summary: 'Open inbox items of every online host, newest first',
-    response: z.object({
-      items: z.array(z.record(z.string(), z.unknown())),
-      errors: z.array(z.object({ hostId: z.string(), error: z.string().optional() })),
-    }),
-  },
   'GET /search': {
     tags: ['Hub aggregates'],
     summary: 'Search the transcripts of every online host',

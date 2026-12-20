@@ -30,9 +30,6 @@ import { viewerLocationReminder } from './network/remote-viewer';
 import { buildMessageOrigin, messageOriginReminder, type MessageOrigin } from './network/message-origin';
 import { setPortForwardListener } from './network/port-forward';
 import { publishedPortsFor } from './handlers/published-ports';
-import { pruneInbox, setInboxBroadcaster } from './inbox/store';
-import { setSlackBroadcaster, startSlack } from './inbox/slack';
-import { startPullRequestPolling } from './inbox/github';
 import { onLocalWrite as onProjectsWrite, setProjectSyncStore, startProjectSync } from './projects/sync';
 import { configureAutomationRunner, completeAutomationRun, failAutomationRun } from './automation/runner';
 import { startAutomationScheduler } from './automation/scheduler';
@@ -86,7 +83,6 @@ import { createDebugRouter } from './api/routes/debug';
 import { createFilesRouter } from './api/routes/files';
 import { createGitRouter } from './api/routes/git';
 import { createHealthRouter, createHostRouter } from './api/routes/host';
-import { createInboxRouter } from './api/routes/inbox';
 import { createLspRouter } from './api/routes/lsp';
 import { createMcpRouter } from './api/routes/mcp';
 import { createMemoryRouter } from './api/routes/memory';
@@ -103,7 +99,6 @@ import { createResourcesRouter } from './api/routes/resources';
 import { createSessionsRouter } from './api/routes/sessions';
 import { createSettingsRouter } from './api/routes/settings';
 import { createSkillsRouter } from './api/routes/skills';
-import { createSlackRouter } from './api/routes/slack';
 import { createStatsRouter } from './api/routes/stats';
 import { createTerminalsRouter } from './api/routes/terminals';
 import { createTunnelsRouter } from './api/routes/tunnels';
@@ -1408,7 +1403,6 @@ for (const router of [
   createRequirementsRouter(),
   createBoardsRouter(),
   createAutomationsRouter(),
-  createInboxRouter(),
   createStatsRouter(),
   createFilesRouter(),
   createGitRouter(),
@@ -1419,7 +1413,6 @@ for (const router of [
   createMemoryRouter(),
   createMcpRouter(),
   createProvidersRouter(),
-  createSlackRouter(),
   createCommsRouter(),
   createVoiceRouter(),
   createRemotesRouter(routeDeps),
@@ -1750,24 +1743,12 @@ setMcpDeps({
 // the agent's) is timed out or cancelled by stopping its turn, not the session.
 configureAutomationRunner({ port: server.port!, sendMessage: sendMessageToSession, broadcastSessionList, interruptSession });
 startAutomationScheduler();
-// Inbox sources: Slack in real time over Socket Mode, PRs polled with gh.
-{
-  const toWindows = (msg: Record<string, unknown>) => {
-    const data = JSON.stringify(msg);
-    for (const ws of frontendClients) { try { ws.send(data); } catch {} }
-  };
-  setInboxBroadcaster(toWindows);
-  // Project replication between paired bridges.
-  setProjectSyncStore(loadPreferences, (p) => { savePreferences(p); broadcastPreferences(p); });
-  startProjectSync();
-  // The bridge owns the window's SSH tunnels: drop control sockets a previous
-  // run left behind, or the next master can't bind its socket.
-  cleanupStaleControlSockets();
-  setSlackBroadcaster(toWindows);
-  pruneInbox();
-  startSlack();
-  startPullRequestPolling();
-}
+// Project replication between paired bridges.
+setProjectSyncStore(loadPreferences, (p) => { savePreferences(p); broadcastPreferences(p); });
+startProjectSync();
+// The bridge owns the window's SSH tunnels: drop control sockets a previous
+// run left behind, or the next master can't bind its socket.
+cleanupStaleControlSockets();
 void startAgent({
   port: server.port!,
   sendMessage: (sessionId, text, images, opts) => sendMessageToSession(sessionId, text, images, { source: opts?.source }),

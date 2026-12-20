@@ -126,7 +126,7 @@ describe('hub link, end to end', () => {
     expect((await hubGet(`/hosts/${ids.win}/api/sessions`)).status).toBe(200);
   });
 
-  test('the hub lists every host\'s sessions, searches and inbox', async () => {
+  test('the hub lists every host\'s sessions and searches them', async () => {
     const created = await (await hubPost(`/hosts/${ids.mac}/api/sessions`, { name: 'agregada', defer_start: true })).json() as any;
     let listed: any[] = [];
     for (let i = 0; i < 50; i++) {
@@ -138,9 +138,6 @@ describe('hub link, end to end', () => {
     const search = await hubGet('/search?q=nada-que-encontrar');
     expect(search.status).toBe(200);
     expect(await search.json()).toMatchObject({ results: [], errors: [] });
-    const inbox = await (await hubGet('/inbox')).json() as any;
-    expect(Array.isArray(inbox.items)).toBe(true);
-    expect(inbox.errors).toEqual([]);
   });
 
   test('a host that stops goes offline and the proxy says so', async () => {

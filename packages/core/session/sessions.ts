@@ -19,6 +19,7 @@ export function saveSessions() {
     providerCwd: s.providerCwd ?? null,
     updatedAt: s.updatedAt,
     lastUserMessageAt: s.lastUserMessageAt,
+    lastUserMessageText: s.lastUserMessageText,
     claudeSessionId: s.claudeSessionId, savedCommands: s.savedCommands,
     model: s.model, permissionMode: s.permissionMode, effort: s.effort, provider: s.provider,
     remoteId: s.remoteId,
@@ -87,6 +88,7 @@ export function loadSessions() {
         createdAt: p.createdAt,
         updatedAt: p.updatedAt ?? p.createdAt,
         lastUserMessageAt: p.lastUserMessageAt ?? storedLastUserMessageAt(p.id),
+        lastUserMessageText: p.lastUserMessageText,
         claudeSessionId: p.claudeSessionId,
         savedCommands: p.savedCommands || [],
         model: p.model || null,
@@ -181,11 +183,16 @@ export function touchSession(sessionId: string) {
   saveSessions();
 }
 
-/** Record that the user sent a message at `at`. Doesn't persist on its own:
+/** How much of the user's last message a session keeps for the lists. */
+const LAST_TEXT_LENGTH = 900;
+
+/** Record that the user sent `text` at `at`. Doesn't persist on its own:
  *  the caller touches/unarchives the session right after, which saves. */
-export function markUserMessage(sessionId: string, at: number) {
+export function markUserMessage(sessionId: string, at: number, text = '') {
   const s = sessions.get(sessionId);
-  if (s && at > s.lastUserMessageAt) s.lastUserMessageAt = at;
+  if (!s || at <= s.lastUserMessageAt) return;
+  s.lastUserMessageAt = at;
+  s.lastUserMessageText = text.trim().slice(0, LAST_TEXT_LENGTH);
 }
 
 // Local broadcaster injected by index.ts (avoids a circular import) so the
@@ -225,6 +232,7 @@ export function sessionToJSON(s: Session, port: number) {
     // List order: the last message the user sent, or creation for a session
     // that hasn't had one yet (so a new session starts on top).
     last_sent_at: s.lastUserMessageAt || s.createdAt,
+    last_sent_text: s.lastUserMessageText || null,
     status: s.status,
     runtime_status: s.runtimeStatus,
     ready: s.ready,

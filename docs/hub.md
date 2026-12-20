@@ -165,7 +165,7 @@ gate (`Authorization: Bearer <device token>`).
 | Hosts | `GET /hosts`, `GET /hosts/:id`, `POST /hosts/:id/rename`, `/remove`, `/update`, `/restart` |
 | Queue | `GET /hosts/:id/queue`, `POST /hosts/:id/queue/:qid/cancel` |
 | Proxy | `GET\|POST /hosts/:id/api/*`, `WS /hosts/:id/ws` (also `/hosts/:id/api/ws`) (503 `{offline:true}` while offline in phase 1; request bodies up to 512 KB) |
-| Aggregates | `GET /sessions` (every host, with `hostId`; offline hosts from their last report), `GET /inbox`, `GET /search`, `GET /events` (SSE) |
+| Aggregates | `GET /sessions` (every host, with `hostId`; offline hosts from their last report), `GET /search`, `GET /events` (SSE) |
 | Push | `GET /hub/push`, `POST /hub/push/register`, `/test`, `/firebase` (loopback) |
 | Approvals | `GET /approvals`, `POST /approvals/:id/approve` (with signature), `/deny` |
 | Devices | `GET /devices`, `POST /hub/devices/enroll`, `POST /devices/:id/revoke` |
@@ -292,7 +292,7 @@ list.
 | Phase | Delivers | Done when |
 |---|---|---|
 | 1. Minimal hub | Hub role and Docker image, `codiby setup`, enrollment, signed link, `GET /hosts`, HTTP/WS proxy; Android connects only to the hub (QR enrollment, host picker) | From the Android, connected only to the hub, you open a session on the Mac and on Windows and chat live, with no open ports on either |
-| 2. Queue and events | Queue with validity rules, host events, aggregates (`/sessions`, `/inbox`, `/events`), push from the hub | A message to a powered-off host is delivered when it comes back |
+| 2. Queue and events | Queue with validity rules, host events, aggregates (`/sessions`, `/events`), push from the hub | A message to a powered-off host is delivered when it comes back |
 | 3. Managing agent | Codiby Agent on the hub, host MCP tools, `route_request` | "Open a session on my Windows in repo X" from Telegram works |
 | 4. Signed exec | Device keys, signed approvals, host-side verification, audit | An `exec` without a valid phone signature is refused by the host even when it comes from the hub |
 | 5. P2P | Spike (`node-datachannel` in Bun, `react-native-webrtc`), signalling on the hub, direct transport, coturn, automatic fallback | The Android reaches the Mac directly on the same LAN and through STUN/TURN outside it |

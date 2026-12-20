@@ -42,10 +42,10 @@ afterAll(() => {
   delete process.env.CODIBY_WACLI_TOKEN;
 });
 
-test('WhatsApp tools appear once wacli is configured, Slack only with its token', () => {
+test('WhatsApp tools appear once wacli is configured', () => {
   const names = localCommsTools().map(t => t.name);
   expect(names).toContain('whatsapp_send');
-  expect(names.some(n => n.startsWith('slack_'))).toBe(!!process.env.CODIBY_SLACK_TOKEN);
+  expect(names.every(n => n.startsWith('whatsapp_'))).toBe(true);
 });
 
 test('chats are read with the bearer token and shown with the untrusted banner', async () => {

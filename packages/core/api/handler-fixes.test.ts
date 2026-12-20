@@ -99,12 +99,6 @@ describe('missing resources are 404', () => {
   test('an unknown session\'s checklist', async () => {
     expect((await call('/session-checklist/nope')).status).toBe(404);
   });
-
-  test('unknown inbox items', async () => {
-    expect((await call('/inbox/nope/done', { method: 'POST' })).status).toBe(404);
-    expect((await call('/inbox/nope/read', { method: 'POST' })).status).toBe(404);
-    expect((await call('/inbox/nope/decline-review', { method: 'POST' })).status).toBe(404);
-  });
 });
 
 describe('input checks', () => {
@@ -120,10 +114,6 @@ describe('input checks', () => {
 
   test('a mistyped MCP scope does not fall back to the user config', async () => {
     expect((await call('/mcp-servers/x?scope=projct', { method: 'DELETE' })).status).toBe(400);
-  });
-
-  test('a Slack thread needs channel and ts', async () => {
-    expect((await call('/integrations/slack/x/thread')).status).toBe(400);
   });
 
   test('interrupted-sessions/dismiss tolerates junk ids', async () => {

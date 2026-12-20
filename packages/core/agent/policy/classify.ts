@@ -131,7 +131,7 @@ const AGENT_INTERNAL = new Set([
 ]);
 /** Host tools (agent/hosts): reads, and session work the owner asked the agent to do. */
 const HOST_READ = new Set(['hosts_list', 'host_status', 'host_sessions', 'host_session_read', 'host_queue', 'route_request']);
-const HOST_WORK = new Set(['host_session_spawn', 'host_session_send', 'host_session_stop', 'host_permission_respond', 'host_queue_cancel']);
+const HOST_WORK = new Set(['host_session_spawn', 'host_session_move', 'host_session_send', 'host_session_stop', 'host_permission_respond', 'host_queue_cancel']);
 const READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'LS', 'NotebookRead', 'BashOutput', 'ListMcpResourcesTool', 'ReadMcpResourceTool', 'read_terminal_output']);
 const WRITE_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit']);
 const SHELL_TOOLS = new Set(['Bash', 'ui_exec', 'spawn_terminal']);

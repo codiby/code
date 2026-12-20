@@ -335,7 +335,7 @@ function hubAgentTools<T extends { name: string }>(tools: T[]): T[] {
   return isHubAgent() ? tools.filter(t => HUB_AGENT_MCP_TOOLS.has(t.name) || isCommsToolName(t.name) || isHubMemoryTool(t.name)) : tools;
 }
 
-/** This bridge's own WhatsApp and Slack tools, or else the hub's (mcp/hub-comms.ts). */
+/** This bridge's own WhatsApp tools, or else the hub's (mcp/hub-comms.ts). */
 async function commsTools() {
   const local = localCommsTools();
   if (local.length || isHubAgent()) return local;
@@ -354,7 +354,7 @@ mcpServer.setRequestHandler(ListToolsRequestSchema, async () => ({
     // Only once a phone has dialled in: nobody without the Android app should
     // pay for six more tools in every session's context.
     ...(hasKnownPhone() ? PHONE_TOOLS : []),
-    // WhatsApp and Slack: run here on the hub's agent, from the hub everywhere else.
+    // WhatsApp: run here on the hub's agent, from the hub everywhere else.
     ...(await commsTools()),
     // The shared memory on the hub, once this machine is linked to one.
     ...hubMemoryTools(),

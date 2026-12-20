@@ -9,6 +9,10 @@ import { join } from 'path';
 import { startTestBridge, type TestBridge } from '../../api/test-bridge';
 import { _setHubDeviceForTest } from './client';
 import { executeHostTool } from './tools';
+import { sessions } from '../../session/sessions';
+import { appendMessage } from '../../session/storage';
+import { AGENT_SESSION_ID } from '../session';
+import type { Session } from '../../types';
 
 let hub: TestBridge;
 let host: TestBridge;
@@ -56,6 +60,31 @@ describe('agent host tools through the hub', () => {
     expect(listed[0]).toMatchObject({ id: spawned.sessionId, host: 'Mac' });
     const { candidates } = parse(await executeHostTool('route_request', { request: `algo en ${host.home.split('/').pop()}` }));
     expect(candidates[0]).toMatchObject({ host: 'Mac', cwd: host.home });
+  });
+
+  test('moves this chat to a machine with what was said, then lets the chat expire', async () => {
+    const id = 'move-me';
+    const chat = { id, name: 'Direct chat', cwd: '/', createdAt: 1, updatedAt: 1, lastUserMessageAt: 0, status: 'open', provider: 'claude', savedCommands: [], portForwards: [], disposableTtlMs: 3_600_000 } as unknown as Session;
+    sessions.set(id, chat);
+    try {
+      appendMessage(id, { id: 'm1', role: 'user', content: 'the export is missing the partner column', timestamp: 1, seq: 1 } as never);
+      const args = { host: 'Mac', cwd: host.home, name: 'Export columns', message: 'Add the column' };
+      // The agent's own session never moves, and a failed move changes nothing.
+      expect((await executeHostTool('host_session_move', args, { sessionId: AGENT_SESSION_ID })).isError).toBe(true);
+      expect((await executeHostTool('host_session_move', { ...args, host: 'nope' }, { sessionId: id })).isError).toBe(true);
+      expect(chat.disposableTtlMs).toBe(3_600_000);
+
+      const moved = parse(await executeHostTool('host_session_move', args, { sessionId: id }));
+      expect(moved).toMatchObject({ moved: true, host: 'Mac', name: 'Export columns', link: `[Export columns](codiby-session:${moved.sessionId})` });
+      expect(chat.disposableTtlMs).toBe(300_000);
+
+      const token = readFileSync(join(host.home, 'data', 'ui-mobile-token'), 'utf8').trim();
+      const there = await (await fetch(`${host.base}/sessions`, { headers: { authorization: `Bearer ${token}` } })).json() as any[];
+      const session = there.find((s) => s.id === moved.sessionId);
+      expect(session).toMatchObject({ name: 'Export columns', disposable_ttl_ms: null });
+    } finally {
+      sessions.delete(id);
+    }
   });
 
   test('an unknown machine is explained', async () => {

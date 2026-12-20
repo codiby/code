@@ -31,7 +31,7 @@ import { HUB_MEMORY_AUTO_APPROVE } from '../mcp/hub-memory';
 
 /**
  * `mcp__codiby-code__phone_timer_set` → whether it skips the approval card:
- * the harmless phone tools, reading WhatsApp or Slack (here or on the hub), and
+ * the harmless phone tools, reading WhatsApp (here or on the hub), and
  * the shared memory except forgetting.
  */
 function isAutoApprovedPhoneTool(name: string): boolean {

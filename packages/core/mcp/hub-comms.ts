@@ -1,5 +1,5 @@
 /**
- * The hub's WhatsApp and Slack tools on every host (integrations/comms.ts):
+ * The hub's WhatsApp tools on every host (integrations/comms.ts):
  * this bridge finds the hub's agent bridge, lists its `/comms/tools` and
  * forwards calls to `/comms/call`, through the hub with the host's own
  * device token (link/desktop.ts). The host's agents see them as ordinary
@@ -71,23 +71,7 @@ export async function callHubCommsTool(name: string, args: Record<string, unknow
   if (!target || !target.tools.some(t => t.name === name)) {
     return { content: [{ type: 'text', text: `${name} is not available: the hub's agent is offline or has no ${name.split('_')[0]} set up.` }], isError: true };
   }
-  // A file to upload lives on this host: it goes straight to Slack's upload
-  // URL, and the hub only hands out the slot and completes it (the link
-  // carries requests of at most 512 KB).
-  let payload = args;
-  if (name === 'slack_upload' && typeof args.path === 'string' && args.path) {
-    const file = Bun.file(args.path);
-    if (!(await file.exists())) return { content: [{ type: 'text', text: `No file at ${args.path}` }], isError: true };
-    const { path, ...rest } = args;
-    const filename = path.split('/').pop() || 'file';
-    const slot = await post(target, name, { stage: 'slot', filename, length: file.size });
-    if (slot.isError) return slot;
-    const { upload_url, file_id } = JSON.parse((slot.content[0] as { text: string }).text) as { upload_url: string; file_id: string };
-    const put = await fetch(upload_url, { method: 'POST', body: file, signal: AbortSignal.timeout(300_000) });
-    if (!put.ok) return { content: [{ type: 'text', text: `Slack refused the upload (${put.status})` }], isError: true };
-    payload = { ...rest, filename, file_id };
-  }
-  return post(target, name, payload);
+  return post(target, name, args);
 }
 
 async function post(target: Remote, name: string, payload: Record<string, unknown>): Promise<CallToolResult> {

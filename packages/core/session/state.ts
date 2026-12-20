@@ -369,7 +369,7 @@ export function addMessage(sessionId: string, msg: ChatMessage): boolean {
   if (!msg.toolName && !msg.isToolResult) {
     // The session list sorts by what the user sent last. The message's own
     // timestamp, not now: imported/replayed history keeps its real time.
-    if (msg.role === 'user') markUserMessage(sessionId, msg.timestamp || Date.now());
+    if (msg.role === 'user') markUserMessage(sessionId, msg.timestamp || Date.now(), msg.content);
     // A new incoming user message should pull an archived session back into
     // the list. unarchiveSession already bumps updatedAt + persists when it
     // flips the status, so only fall back to a plain touch otherwise.

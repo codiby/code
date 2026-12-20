@@ -87,38 +87,6 @@ const providerUsage = z.object({
   error: z.string().optional(),
 });
 
-// Slack
-const slackStatus = z.object({
-  state: z.enum(['off', 'connecting', 'connected', 'error']),
-  error: z.string().optional(),
-  user: z.string().optional(),
-  team: z.string().optional(),
-  teamUrl: z.string().optional(),
-});
-const emojiMatch = z.object({
-  name: z.string(),
-  unicode: z.string().optional(),
-  url: z.string().optional().describe('Image URL of a custom workspace emoji.'),
-});
-const slackThreadMessage = z.object({
-  user: z.string(),
-  name: z.string(),
-  text: z.string(),
-  markdown: z.string(),
-  ts: z.string(),
-  mine: z.boolean(),
-  bot: z.boolean(),
-  avatar: z.string().optional(),
-  reactions: z.array(z.object({
-    name: z.string(),
-    count: z.number(),
-    mine: z.boolean(),
-    unicode: z.string().optional(),
-    url: z.string().optional(),
-  })),
-  root: z.boolean().describe('The message that opened the thread.'),
-});
-
 // Skills
 const skillScopeQuery = z.object({
   scope: z.enum(['user', 'project']),
@@ -330,10 +298,10 @@ export const settingsDocs: RouteDocs = {
     }),
   },
 
-  // ── Slack ──────────────────────────────────────────────────────────────────
+  // ── WhatsApp ───────────────────────────────────────────────────────────────
   'GET /comms/tools': {
     tags: ['Integrations'],
-    summary: 'WhatsApp and Slack tools this bridge runs (the hub agent): their MCP definitions',
+    summary: 'WhatsApp tools this bridge runs (the hub agent): their MCP definitions',
     description: 'Hosts list them in their own MCP through the hub. `reads` are the ones that need no approval.',
     scope: 'control',
     response: z.object({
@@ -343,92 +311,11 @@ export const settingsDocs: RouteDocs = {
   },
   'POST /comms/call': {
     tags: ['Integrations'],
-    summary: 'Run one WhatsApp or Slack tool on this bridge',
+    summary: 'Run one WhatsApp tool on this bridge',
     description: 'Answers with an MCP tool result (`content`, `isError`). 404 for a tool this bridge does not have.',
     scope: 'control',
     body: z.object({ name: z.string(), args: z.record(z.string(), z.unknown()).optional() }),
     response: z.object({ content: z.array(z.record(z.string(), z.unknown())), isError: z.boolean().optional() }),
-  },
-  'GET /integrations/slack': {
-    tags: ['Integrations'],
-    summary: 'Slack connections and the app manifest to create one',
-    description: 'Reports who is connected, never the tokens.',
-    response: z.object({
-      connections: z.record(z.string(), slackStatus).describe('Keyed by project id, or `default`.'),
-      manifest: z.string().describe('Slack app manifest (YAML) to paste at api.slack.com.'),
-    }),
-  },
-  'POST /integrations/slack/:id/connect': {
-    tags: ['Integrations'],
-    summary: 'Connect a Slack workspace',
-    description: 'Validates both tokens against Slack, saves them for `:id` (project id or `default`) and connects. 400 when a token is wrong or the app is already connected to another project.',
-    body: z.object({
-      appToken: z.string().describe('App-level token (starts with `xapp-`), for Socket Mode.'),
-      userToken: z.string().describe('User OAuth token (starts with `xoxp-`).'),
-    }),
-    response: slackStatus,
-  },
-  'POST /integrations/slack/:id/disconnect': {
-    tags: ['Integrations'],
-    summary: 'Disconnect a Slack workspace',
-    response: ok,
-  },
-  'POST /integrations/slack/:id/move': {
-    tags: ['Integrations'],
-    summary: 'Move a Slack connection',
-    description: 'Moves the connection (and its open inbox items) from `:id` to another id, e.g. the pre-projects `default` connection into a project.',
-    body: z.object({ to: z.string().describe('Target connection id (project id).') }),
-    response: slackStatus,
-  },
-  'GET /integrations/slack/:id/thread': {
-    tags: ['Integrations'],
-    summary: 'Messages of a Slack thread',
-    query: z.object({
-      channel: z.string().describe('Channel id.'),
-      ts: z.string().describe('Message timestamp.'),
-      threadTs: z.string().optional().describe('Thread timestamp, when the message is a reply.'),
-      limit: z.coerce.number().int().optional().describe('At most this many messages.'),
-    }),
-    response: z.array(slackThreadMessage),
-  },
-  'POST /integrations/slack/:id/reply': {
-    tags: ['Integrations'],
-    summary: 'Post a Slack message or thread reply',
-    body: z.object({
-      channel: z.string().describe('Channel id.'),
-      threadTs: z.string().nullable().optional().describe('Reply in this thread; null or absent posts to the channel.'),
-      text: z.string(),
-      itemId: z.string().optional().describe('Inbox item to mark done once posted.'),
-    }),
-    response: ok,
-  },
-  'POST /integrations/slack/:id/react': {
-    tags: ['Integrations'],
-    summary: 'Add or remove a Slack reaction',
-    body: z.object({
-      channel: z.string().describe('Channel id.'),
-      ts: z.string().describe('Message timestamp.'),
-      name: z.string().describe('Emoji name, without colons.'),
-      remove: z.boolean().optional().describe('Remove the reaction instead of adding it.'),
-    }),
-    response: ok,
-  },
-  'POST /integrations/slack/:id/dm': {
-    tags: ['Integrations'],
-    summary: 'Open a Slack direct message',
-    body: z.object({ user: z.string().describe('Slack user id.') }),
-    response: z.object({
-      channel: z.string().describe('DM channel id.'),
-      name: z.string(),
-      avatar: z.string().optional(),
-    }),
-  },
-  'GET /integrations/slack/emoji': {
-    tags: ['Integrations'],
-    summary: 'Search emoji by name',
-    description: 'An empty query returns a short list of common emoji.',
-    query: z.object({ q: z.string().optional().describe('Name to search.') }),
-    response: z.array(emojiMatch),
   },
 
   // ── Deepgram, voice, ElevenLabs ────────────────────────────────────────────

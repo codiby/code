@@ -1,5 +1,5 @@
 /**
- * WhatsApp and Slack tools kept on this bridge (integrations/comms.ts): the
+ * WhatsApp tools kept on this bridge (integrations/comms.ts): the
  * hub's agent bridge serves them, and the owner's hosts reach them through
  * the hub (`/hosts/:agent/api/comms/*`, mcp/hub-comms.ts) as if they were
  * their own MCP tools.

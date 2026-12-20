@@ -24,6 +24,9 @@ export function buildMobileHome(sessionList: unknown[], prefs: Json, hostId: str
       name: s.name,
       cwd: s.cwd,
       updated_at: s.updated_at,
+      // The phone lists by what the user last sent, not by agent activity.
+      last_sent_at: s.last_sent_at,
+      last_sent_text: s.last_sent_text,
       status: s.status,
       runtime_status: s.runtime_status,
       provider: s.provider,
@@ -32,6 +35,8 @@ export function buildMobileHome(sessionList: unknown[], prefs: Json, hostId: str
       provider_default_model: s.provider_default_model,
       // Session info's mode selector shows the mode the session runs in.
       permission_mode: s.permission_mode,
+      // Set on a temporary chat: the phone keeps those in the Hub Space.
+      disposable_ttl_ms: s.disposable_ttl_ms,
     };
   });
 

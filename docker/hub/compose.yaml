@@ -33,13 +33,10 @@ services:
       # public IP (Cloudflare does not proxy UDP) and the shared secret.
       CODIBY_TURN_URLS: ${CODIBY_TURN_URLS:-}
       CODIBY_TURN_SECRET: ${CODIBY_TURN_SECRET:-}
-      # WhatsApp and Slack tools on the hub's agent, shared with every host
-      # (integrations/comms.ts): wacli below, and a Slack user token (xoxp-).
+      # WhatsApp tools on the hub's agent, shared with every host
+      # (integrations/comms.ts): wacli below.
       CODIBY_WACLI_URL: ${CODIBY_WACLI_URL:-}
       CODIBY_WACLI_TOKEN: ${WACLI_TOKEN:-}
-      CODIBY_SLACK_TOKEN: ${CODIBY_SLACK_TOKEN:-}
-      # Optional second token with files:write, for slack_upload.
-      CODIBY_SLACK_FILES_TOKEN: ${CODIBY_SLACK_FILES_TOKEN:-}
     volumes:
       - hub-data:/data
       - hub-claude:/root/.claude

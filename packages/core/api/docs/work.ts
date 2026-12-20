@@ -206,21 +206,6 @@ const requirementEvent = z.object({
   createdAt: z.number(),
 });
 
-// ── Inbox ───────────────────────────────────────────────────────────────────
-
-const inboxItem = z.object({
-  id: z.string().describe('The source\'s own key, e.g. `slack:<channel>:<ts>`.'),
-  source: z.enum(['slack', 'pr']),
-  kind: z.string(),
-  title: z.string(),
-  body: z.string(),
-  context: z.record(z.string(), z.unknown()).describe('Source-specific data; `sessionId` once handed to an agent.'),
-  url: z.string().nullable(),
-  occurredAt: z.number(),
-  readAt: z.number().nullable(),
-  doneAt: z.number().nullable(),
-});
-
 /** Docs with zod schemas for this domain's routes; they override api/route-docs.ts. */
 export const workDocs: RouteDocs = {
   // ── Automations ──
@@ -516,40 +501,5 @@ export const workDocs: RouteDocs = {
     summary: 'Reject a proposal',
     description: '404 when the session or proposal does not exist; 409 when the proposal was already resolved.',
     response: z.object({ ...snapshotShape, proposal }),
-  },
-
-  // ── Inbox ──
-  'GET /inbox': {
-    tags: ['Inbox'],
-    summary: 'Open inbox items (review requests, PR activity, Slack)',
-    description: 'Up to 200 items not yet done, newest first.',
-    response: z.array(inboxItem),
-  },
-  'POST /inbox/:id/done': {
-    tags: ['Inbox'],
-    summary: 'Mark an item done',
-    response: ok.describe('`ok: false` when the item does not exist or was already done.'),
-  },
-  'POST /inbox/:id/read': {
-    tags: ['Inbox'],
-    summary: 'Mark an item read',
-    response: ok.describe('`ok: false` when the item does not exist or was already read.'),
-  },
-  'POST /inbox/:id/link-session': {
-    tags: ['Inbox'],
-    summary: 'Link an item to a session',
-    description: 'Records in the item\'s context that an agent session is working on it, and marks it read.',
-    body: z.object({ sessionId: z.string().describe('The session handling the item.') }),
-    response: ok.describe('`ok: false` when the item does not exist.'),
-  },
-  'POST /inbox/:id/decline-review': {
-    tags: ['Inbox'],
-    summary: 'Decline a review request (removes you as reviewer on GitHub)',
-    response: ok,
-  },
-  'POST /inbox/refresh': {
-    tags: ['Inbox'],
-    summary: 'Poll GitHub for pull request activity now',
-    response: ok,
   },
 };

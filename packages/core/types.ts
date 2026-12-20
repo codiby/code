@@ -69,6 +69,9 @@ export type Session = {
    *  metadata edits don't count). Drives the session-list order. 0 = never.
    *  Persisted. */
   lastUserMessageAt: number;
+  /** Start of that message, so a list can say what was last asked. Missing
+   *  until the next message on sessions older than the field. Persisted. */
+  lastUserMessageText?: string;
   claudeSessionId: string | null;
   browserWs: Set<any>;
   providerSession: ProviderSession | null;
@@ -127,6 +130,7 @@ export type PersistedSession = {
   updatedAt?: number;
   /** Missing on files written before it existed: backfilled from the log. */
   lastUserMessageAt?: number;
+  lastUserMessageText?: string;
   claudeSessionId: string | null;
   /** Persisted UI status; defaults to 'open' when missing (legacy files). */
   status?: SessionStatus;

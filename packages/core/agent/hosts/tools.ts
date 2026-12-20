@@ -11,7 +11,11 @@
 
 import { registerPromptSection, registerToolGroup } from '../registry';
 import { jsonResult, textResult } from '../tools';
-import type { AgentTool, CallToolResult } from '../types';
+import type { AgentTool, CallToolResult, ToolContext } from '../types';
+import { buildHandoffPrompt } from '../../provider/handoff';
+import { saveSessions, sessions } from '../../session/sessions';
+import { loadMessages } from '../../session/storage';
+import { AGENT_SESSION_ID } from '../session';
 import { HubApiError, hubApi, hubDevice } from './client';
 import { rankRoutes, type RouteCandidate } from './route';
 
@@ -53,6 +57,21 @@ export const HOST_TOOLS: AgentTool[] = [
         message: { type: 'string', description: 'First message for the new session.' },
       },
       required: ['host', 'cwd'],
+    },
+  },
+  {
+    name: 'host_session_move', scope: 'all',
+    description: 'Move THIS conversation to a machine: it becomes a regular session there, in the folder you give, with what was said here, and keeps working on its own. This temporary chat then closes by itself. Use it when the talk turns into work on one machine, or the owner asks to send it to one; use host_session_spawn for separate work. The machine has to be online. Finish with a link to the new session.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host: HOST,
+        cwd: { type: 'string', description: 'Absolute folder on that machine (route_request or host_sessions finds it).' },
+        name: { type: 'string', description: 'Short name for the session.' },
+        message: { type: 'string', description: 'What it should do next, in the owner\'s language. The conversation goes along, so there is no need to repeat it.' },
+        provider: { type: 'string', description: 'claude, codex, opencode or antigravity (must be enabled on the host).' },
+      },
+      required: ['host', 'cwd', 'name', 'message'],
     },
   },
   {
@@ -108,7 +127,20 @@ function requireOnline(host: Host): void {
   if (host.status !== 'online') throw new HubApiError(`${host.name} is ${host.status === 'needs_update' ? 'outdated' : 'offline'}`, 503);
 }
 
-export async function executeHostTool(name: string, args: Record<string, unknown>): Promise<CallToolResult> {
+/** How long a moved chat stays around, so its last answer can be read. */
+const MOVED_TTL_MS = 5 * 60_000;
+
+/**
+ * The first message of a moved conversation: what to do next, then what was
+ * said. The apps hide everything after the marker (it is the direct chat's
+ * own), so the owner reads just the first part.
+ */
+function movedMessage(sessionId: string, message: string): string {
+  const said = buildHandoffPrompt(loadMessages(sessionId), null);
+  return said ? `${message}\n\n<codiby-direct-context>\n${said}\n</codiby-direct-context>` : message;
+}
+
+export async function executeHostTool(name: string, args: Record<string, unknown>, ctx?: Pick<ToolContext, 'sessionId'>): Promise<CallToolResult> {
   try {
     switch (name) {
       case 'hosts_list':
@@ -155,6 +187,30 @@ export async function executeHostTool(name: string, args: Record<string, unknown
           await hubApi(api(host, `/sessions/${created.id}/messages`), { method: 'POST', body: { text: args.message } });
         }
         return jsonResult({ host: host.name, sessionId: created.id, name: created.name });
+      }
+      case 'host_session_move': {
+        const here = ctx ? sessions.get(ctx.sessionId) : undefined;
+        // The agent's own session is permanent: work leaves it as new sessions.
+        if (!here || here.id === AGENT_SESSION_ID) throw new HubApiError('Only a direct chat can be moved; use host_session_spawn here', 400);
+        const message = String(args.message ?? '').trim();
+        const cwd = String(args.cwd ?? '').trim();
+        if (!message || !cwd) throw new HubApiError('cwd and message are required', 400);
+        const host = await findHost(args.host);
+        requireOnline(host);
+        const created = await hubApi<{ id: string; name: string }>(api(host, '/sessions'), {
+          method: 'POST',
+          body: { cwd, name: String(args.name ?? here.name), ...(args.provider ? { provider: String(args.provider) } : {}), defer_start: true },
+        });
+        // Nothing here changes until the machine has the conversation.
+        try {
+          await hubApi(api(host, `/sessions/${created.id}/messages`), { method: 'POST', body: { text: movedMessage(here.id, message) } });
+        } catch (err) {
+          await hubApi(api(host, `/sessions/${created.id}/delete`), { method: 'POST', body: {} }).catch(() => {});
+          throw err;
+        }
+        here.disposableTtlMs = MOVED_TTL_MS;
+        saveSessions();
+        return jsonResult({ moved: true, host: host.name, sessionId: created.id, name: created.name, link: `[${created.name}](codiby-session:${created.id})`, note: 'It works there now. Do not do the work here as well; answer with the link. This chat closes by itself in a few minutes.' });
       }
       case 'host_session_send': {
         const host = await findHost(args.host);
@@ -228,7 +284,7 @@ export function registerHostTools(): void {
   registerToolGroup({
     id: 'hosts',
     tools: () => (hubDevice() ? HOST_TOOLS : []),
-    execute: (name, args) => executeHostTool(name, args),
+    execute: (name, args, ctx) => executeHostTool(name, args, ctx),
   });
   registerPromptSection({
     id: 'hosts',
