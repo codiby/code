@@ -30,6 +30,8 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return host ? `Looking at ${host}'s sessions` : 'Looking at your sessions';
     case 'host_session_read':
       return `Reading a session${on}`;
+    case 'host_session_move':
+      return `Moving this chat${str(args.host) ? ` to ${str(args.host)}` : ''}`;
     case 'host_session_spawn':
       return `Starting a session${on}`;
     case 'host_session_send':
@@ -71,22 +73,6 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return 'Reading a WhatsApp chat';
     case 'whatsapp_send':
       return str(args.name) ? `Messaging ${str(args.name)} on WhatsApp` : 'Sending a WhatsApp message';
-    case 'slack_search':
-      return 'Searching Slack';
-    case 'slack_channels':
-    case 'slack_users':
-      return 'Looking around Slack';
-    case 'slack_read':
-      return str(args.channel) ? `Reading ${str(args.channel)} on Slack` : 'Reading Slack';
-    case 'slack_send':
-      return str(args.channel) ? `Posting in ${str(args.channel)} on Slack` : 'Posting on Slack';
-    case 'slack_whoami':
-    case 'slack_self':
-      return 'Checking Slack';
-    case 'slack_edit':
-      return 'Editing a Slack message';
-    case 'slack_upload':
-      return str(args.channel) ? `Uploading to ${str(args.channel)} on Slack` : 'Uploading to Slack';
     default:
       return 'Working on it';
   }
@@ -101,6 +87,8 @@ export function describeApproval(name: string, input: Record<string, unknown> | 
   const host = str(args.host) ?? 'a machine';
   const text = str(args.prompt) ?? str(args.text) ?? str(args.message);
   switch (bareToolName(name)) {
+    case 'host_session_move':
+      return { title: `Move this chat to ${host}?`, detail: text ? clip(text, 160) : str(args.cwd) };
     case 'host_session_spawn':
       return { title: `Start a session on ${host}?`, detail: text ? clip(text, 160) : str(args.cwd) };
     case 'host_session_send':
@@ -122,12 +110,6 @@ export function describeApproval(name: string, input: Record<string, unknown> | 
       return { title: 'Forget this?', detail: str(args.what) ?? null };
     case 'whatsapp_send':
       return { title: `Send a WhatsApp message to ${str(args.name) ?? str(args.jid) ?? 'someone'}?`, detail: text ? clip(text, 200) : null };
-    case 'slack_send':
-      return { title: `Post on Slack in ${str(args.channel) ?? 'a channel'}?`, detail: text ? clip(text, 200) : null };
-    case 'slack_edit':
-      return { title: 'Edit your Slack message?', detail: text ? clip(text, 200) : null };
-    case 'slack_upload':
-      return { title: `Upload ${str(args.path)?.split('/').pop() ?? 'a file'} to Slack?`, detail: str(args.comment) ?? null };
     default:
       return { title: `${describeToolUse(name, input)}?`, detail: null };
   }

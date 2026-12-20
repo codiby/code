@@ -1,5 +1,6 @@
 import { ServerError, requestJson } from './client';
 import type { HealthResponse, SessionSummary } from './types';
+import { ownText } from '../lib/ownText';
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return typeof value === 'object' && value !== null
@@ -39,6 +40,10 @@ function toSessionSummary(
     updatedAt: updated,
     lastSentAt:
       typeof raw.last_sent_at === 'number' ? raw.last_sent_at : updated,
+    lastSentText:
+      typeof raw.last_sent_text === 'string'
+        ? ownText(raw.last_sent_text)
+        : null,
     isOpen: raw.status === 'open',
     isRunning: raw.runtime_status === 'running',
     provider: typeof raw.provider === 'string' ? raw.provider : null,

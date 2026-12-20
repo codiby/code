@@ -8,14 +8,14 @@ import {
 } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   Animated as RNAnimated,
   FlatList,
-  Pressable,
   Text,
+  useWindowDimensions,
   View,
 } from 'react-native';
 import Animated, {
-  useAnimatedKeyboard,
   useAnimatedStyle,
 } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -44,11 +44,12 @@ import {
 } from '../api/messageStore';
 import { fetchSuggestions, type Suggestion } from '../api/suggestions';
 import { directMessageText } from '../api/directChat';
+import { useSockets } from '../api/SocketProvider';
 import { useSessionSocket } from '../api/useSessionSocket';
 import { useTaskFeed } from '../api/subagents';
 import { AgentsButton } from '../components/Subagents';
 import {
-  BackIcon,
+  ChatHeader,
   Composer,
   MessageBubble,
   MockupCard,
@@ -56,6 +57,7 @@ import {
   NewSessionCard,
   isAskQuestion,
   PermissionCard,
+  SessionControls,
   StreamingPreview,
   SuggestionRow,
   ToolGroup,
@@ -89,12 +91,13 @@ import {
   type MessageReply,
 } from '../lib/messageReply';
 import { useRouteFor, useServers } from '../config/ServerConfigContext';
-import { avatarColorFor, initialsOf } from '../lib/format';
-import { useInk } from '../theme';
+import { accentVarsOf } from '../lib/accentVars';
+import { paletteFor } from '../lib/spacePalette';
+import { HUB_SWATCH } from '../lib/spaces';
+import { useSpaceStore } from '../lib/spaceStore';
+import { useKeyboardHeight } from '../lib/useKeyboardHeight';
+import { useInk, useIsDark } from '../theme';
 
-
-/** Alto inicial del compositor, hasta que `onLayout` mida el real. */
-const COMPOSER_CLEARANCE = 64;
 
 /**
  * Al tapar un hueco se piden bloques de 60 —~50 KB con salidas de
@@ -110,7 +113,6 @@ export interface SessionChatScreenProps {
   readonly directChat?: {
     readonly header: ReactNode;
     readonly busy?: boolean;
-    readonly context: ReactNode;
     readonly renderDestination: (messages: ChatMessage[]) => ReactNode;
   };
   readonly onClose: () => void;
@@ -128,6 +130,13 @@ export interface SessionChatScreenProps {
   readonly onTotalMessages?: (total: number) => void;
   /** Abre otra sesión; la usa la tarjeta de «nueva sesión». */
   readonly onOpenSession?: (session: SessionSummary) => void;
+  /** Title gesture: the next conversation takes this one's place. */
+  readonly onSwitchSession?: (
+    session: SessionSummary,
+    from: 'left' | 'right',
+  ) => void;
+  /** It arrives from that side, after the title gesture. */
+  readonly enterFrom?: 'left' | 'right' | null;
   /**
    * Lo que el chat directo movió aquí: se envía una vez al montar, como un
    * mensaje propio — burbuja optimista y reintento incluidos — y `note` se
@@ -151,9 +160,35 @@ export function SessionChatScreen({
   onOpenInfo,
   onTotalMessages,
   onOpenSession,
+  onSwitchSession,
+  enterFrom = null,
   handoff,
 }: SessionChatScreenProps) {
   const ink = useInk();
+  const dark = useIsDark();
+  const { width } = useWindowDimensions();
+  const { spaceBySession, recents } = useSpaceStore();
+  const space = spaceBySession[session.key] ?? null;
+  // The hub's chat looks the same before and after its session exists.
+  const swatch = directChat ? HUB_SWATCH : space?.swatch ?? null;
+  const palette = useMemo(
+    () => paletteFor(swatch, dark),
+    [swatch, dark],
+  );
+  // Las clases `bg-bubble` y `accent` toman aquí el color del Space.
+  const accentVars = useMemo(() => accentVarsOf(palette, dark), [palette, dark]);
+  const cardX = useRef(
+    new RNAnimated.Value(
+      enterFrom === null ? 0 : enterFrom === 'right' ? width : -width,
+    ),
+  ).current;
+  useEffect(() => {
+    RNAnimated.timing(cardX, {
+      toValue: 0,
+      duration: 200,
+      useNativeDriver: true,
+    }).start();
+  }, [cardX]);
   // El borrador se guarda al desmontar, no en cada tecla: escribir no debería
   // provocar una escritura en disco por carácter.
   const draftRef = useRef(draft);
@@ -171,7 +206,19 @@ export function SessionChatScreen({
   const sendBaseUrl = baseUrl || offlineHost?.baseUrl || '';
   const sendToken = token || offlineHost?.token || '';
   const insets = useSafeAreaInsets();
-  const keyboard = useAnimatedKeyboard();
+  const keyboard = useKeyboardHeight();
+  const sockets = useSockets();
+  /** The same `interrupt` the desktop sends; the bridge answers with a status. */
+  const stop = useCallback(() => {
+    if (
+      !sockets.send(session.serverId, {
+        type: 'interrupt',
+        sessionId: session.id,
+      })
+    ) {
+      Alert.alert('Not stopped', 'The connection to the server is down.');
+    }
+  }, [sockets, session.serverId, session.id]);
 
   /**
    * Se mueve todo el bloque con `translateY`, no con `paddingBottom`: animar
@@ -182,7 +229,7 @@ export function SessionChatScreen({
   const keyboardShift = useAnimatedStyle(() => ({
     transform: [
       {
-        translateY: -Math.max(keyboard.height.value - insets.bottom, 0),
+        translateY: -Math.max(keyboard.value - insets.bottom, 0),
       },
     ],
   }));
@@ -247,7 +294,6 @@ export function SessionChatScreen({
   }, []);
   const [permission, setPermission] = useState<PermissionRequest | null>(null);
   const [isResponding, setIsResponding] = useState(false);
-  const [composerHeight, setComposerHeight] = useState(COMPOSER_CLEARANCE);
   const [error, setError] = useState<string | null>(null);
   /** Poniéndose al día con el bridge en segundo plano: lo dice el header. */
   const [isSyncing, setIsSyncing] = useState(false);
@@ -786,89 +832,59 @@ export function SessionChatScreen({
   );
 
   return (
-    <View className="flex-1 bg-white">
+    <View
+      style={[
+        accentVars,
+        {
+          backgroundColor: palette.to,
+          backgroundImage: `linear-gradient(155deg, ${palette.from} 0%, ${palette.to} 78%)`,
+        },
+      ]}
+      className="flex-1"
+    >
       {directChat ? (
         directChat.header
       ) : (
-        <View
-          style={{ paddingTop: insets.top + 4 }}
-          className="flex-row items-center gap-2.5 border-b border-slate-200 bg-white pb-1.5 pl-1.5 pr-2.5"
-        >
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="Back"
-            onPress={onClose}
-            className="h-10 w-10 items-center justify-center rounded-full active:bg-slate-100"
-          >
-            <BackIcon size={22} color={ink('#0f172a')} />
-          </Pressable>
-
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel="View session info"
-            onPress={onOpenInfo}
-            className="flex-1 flex-row items-center gap-2.5 rounded-xl active:bg-slate-100"
-          >
-            <View
-              style={{ backgroundColor: avatarColorFor(session.id) }}
-              className="h-9 w-9 items-center justify-center rounded-full"
-            >
-              <Text className="text-[12px] font-semibold text-white">
-                {initialsOf(session.name)}
-              </Text>
-            </View>
-
-            <View className="flex-1">
-              <Text
-                numberOfLines={1}
-                className="text-[15.5px] font-semibold tracking-[-0.3px] text-slate-900"
-              >
-                {name}
-              </Text>
-              <View className="flex-row items-center gap-1.5">
-                {/* «En vivo» es estar SUSCRITO, no que el socket del servidor
-                exista: con la conexión compartida está abierta desde el Home,
-                y decir en vivo antes de la suscripción sería mentir. */}
-                {permission !== null ? (
-                  <View className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                ) : isLive ? (
-                  <View className="h-1.5 w-1.5 rounded-full bg-[#19c37d]" />
-                ) : null}
-                <Text
-                  numberOfLines={1}
-                  className={`flex-1 text-[11.5px] ${
-                    permission !== null
-                      ? 'text-amber-700'
-                      : isStreaming
-                      ? 'font-medium text-[#19c37d]'
-                      : 'text-slate-500'
-                  }`}
-                >
-                  {permission !== null
-                    ? 'waiting for permission'
-                    : isStreaming
-                    ? 'working…'
-                    : isSyncing
-                    ? 'syncing…'
-                    : isLive
-                    ? `live · ${session.folder}`
-                    : socketStatus === 'closed'
-                    ? session.folder
-                    : 'connecting…'}
-                </Text>
-              </View>
-            </View>
-
-            </Pressable>
-
-          <AgentsButton
-            feed={taskFeed}
-            serverId={session.serverId}
-            sessionId={session.id}
-            baseUrl={baseUrl}
-            token={token}
-          />
-        </View>
+        <ChatHeader
+          session={session}
+          name={name}
+          state={
+            permission !== null ? 'waiting' : isStreaming ? 'working' : null
+          }
+          status={
+            permission !== null
+              ? 'waiting for permission'
+              : isStreaming
+              ? 'working'
+              : isSyncing
+              ? 'syncing'
+              : isLive
+              ? 'live'
+              : socketStatus === 'closed'
+              ? 'not connected'
+              : 'connecting'
+          }
+          space={space}
+          palette={palette}
+          topInset={insets.top}
+          bottomInset={insets.bottom}
+          recents={recents}
+          spaceOf={item => spaceBySession[item.key] ?? null}
+          cardX={cardX}
+          width={width}
+          onBack={onClose}
+          onOpenInfo={onOpenInfo}
+          onSwitch={onSwitchSession}
+          actions={
+            <AgentsButton
+              feed={taskFeed}
+              serverId={session.serverId}
+              sessionId={session.id}
+              baseUrl={baseUrl}
+              token={token}
+            />
+          }
+        />
       )}
 
       {handoff !== undefined ? <ArrivalNote text={handoff.note} /> : null}
@@ -882,6 +898,11 @@ export function SessionChatScreen({
       {/* Recorta lo que se sale por arriba al subir el bloque. */}
       <View className="flex-1 overflow-hidden">
         <Animated.View className="flex-1" style={keyboardShift}>
+          {/* Lo que dice el agente va en la tarjeta; lo tuyo, fuera de ella. */}
+          <RNAnimated.View
+            style={{ transform: [{ translateX: cardX }] }}
+            className="mx-[5px] flex-1 overflow-hidden rounded-[18px] border border-slate-500/20 bg-white"
+          >
           {isLoading ? (
             <View className="flex-1 items-center justify-center">
               <ActivityIndicator color={ink('#64748b')} />
@@ -971,13 +992,9 @@ export function SessionChatScreen({
                       isStreaming={isStreaming}
                     />
                   )}
-                  {/* Deja libre lo que ocupa el compositor flotante. Se mide
-                      en vez de fijarse: al escribir varias líneas crece, y con
-                      una altura fija taparía los últimos mensajes. */}
                   {!isStreaming
                     ? directChat?.renderDestination(messages)
                     : null}
-                  <View style={{ height: composerHeight }} />
                 </>
               }
               ListFooterComponent={
@@ -997,16 +1014,9 @@ export function SessionChatScreen({
             />
           )}
 
-          {/* Flotante sobre la lista: el hilo corre por debajo. El hueco al
-              final lo reserva el ListHeaderComponent, que en una lista
-              invertida se dibuja abajo. */}
-          <View
-            pointerEvents="box-none"
-            className="absolute inset-x-0 bottom-0"
-            onLayout={event =>
-              setComposerHeight(event.nativeEvent.layout.height)
-            }
-          >
+          </RNAnimated.View>
+
+          <View className="pt-1.5">
             {/* Se esconde mientras escribes: con el teclado abierto la
                 pantalla ya está apretada y los chips empujarían el hilo. */}
             {!directChat && !hasDraftText && !isStreaming && replies.length === 0 ? (
@@ -1023,10 +1033,16 @@ export function SessionChatScreen({
             ) : null}
 
             <Composer
+              accent={palette}
+              onStop={isStreaming ? stop : undefined}
               onSend={handleSend}
               replies={replies}
               onChangeReplies={next => setReplies(next)}
-              context={directChat?.context}
+              context={<SessionControls
+                    session={session}
+                    baseUrl={baseUrl}
+                    token={token}
+                  />}
               placeholder={directChat ? 'What do you want to do?' : undefined}
               disabled={isLoading || sendBaseUrl.length === 0 || directChat?.busy}
               initialText={draft}
@@ -1037,7 +1053,7 @@ export function SessionChatScreen({
                 setHasDraftText(next.trim().length > 0);
               }}
             />
-            <View style={{ height: insets.bottom }} className="bg-white" />
+            <View style={{ height: insets.bottom }} />
           </View>
         </Animated.View>
       </View>

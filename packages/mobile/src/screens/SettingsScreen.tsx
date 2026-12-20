@@ -7,6 +7,7 @@ import { HostCard } from '../components/HostCard';
 import { PhoneAccessSection } from '../components/PhoneAccessSection';
 import { AssistLockSetting } from '../components/AssistLockSetting';
 import { PhoneToolsSection } from '../components/PhoneToolsSection';
+import { UsageIndicator } from '../components/UsageIndicator';
 import { VoiceSection } from '../components/VoiceSection';
 import {
   loadThemePreference,
@@ -29,7 +30,11 @@ const THEMES: [ThemePreference, string][] = [
   ['dark', 'Dark'],
 ];
 
-export function SettingsScreen() {
+export interface SettingsScreenProps {
+  readonly onBack?: () => void;
+}
+
+export function SettingsScreen({ onBack }: SettingsScreenProps) {
   const {
     servers,
     routes,
@@ -124,7 +129,7 @@ export function SettingsScreen() {
 
   return (
     <>
-      <ScreenLayout title="Settings">
+      <ScreenLayout title="Settings" onBack={onBack} actions={<UsageIndicator />}>
         <Text className="mb-4 text-xs leading-5 text-slate-500">
           Every machine reaches this phone through your hub
           {hub ? ` (${hub.url.replace(/^https?:\/\//, '')})` : ''}. Hosts link

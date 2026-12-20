@@ -28,3 +28,8 @@ export type { PermissionCardProps } from './PermissionCard';
 export { StreamingPreview } from './StreamingPreview';
 export type { StreamingPreviewProps } from './StreamingPreview';
 export type { MessageBubbleProps } from './MessageBubble';
+export { ChatHeader } from './ChatHeader';
+export { ControlChip } from './ControlChip';
+export { OptionSheet } from './OptionSheet';
+export { SessionControls } from './SessionControls';
+export type { ChatHeaderProps } from './ChatHeader';

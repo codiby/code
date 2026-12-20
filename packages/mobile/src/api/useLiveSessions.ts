@@ -5,6 +5,7 @@ import { parseLiveMessage } from './messages';
 import { collapse } from './useSessionPreviews';
 import { parsePermission } from './useSessionSocket';
 import { shortToolName } from '../lib/chatItems';
+import { ownText } from '../lib/ownText';
 
 export interface LiveSession {
   /** Herramienta que espera aprobación; la sesión está detenida. */
@@ -22,6 +23,8 @@ export interface LiveSession {
   readonly lastAt: number | null;
   /** Cuándo envió el usuario su último mensaje: el orden de la lista. */
   readonly lastSentAt: number | null;
+  /** Lo que decía ese mensaje. */
+  readonly lastSentText: string | null;
 }
 
 export type LiveSessions = Readonly<Record<string, LiveSession>>;
@@ -38,6 +41,7 @@ const IDLE: LiveSession = {
   preview: null,
   lastAt: null,
   lastSentAt: null,
+  lastSentText: null,
 };
 
 /** Suscribirse a demasiadas sesiones por servidor no aporta nada en una lista. */
@@ -135,7 +139,8 @@ export function useLiveSessions(
           next.activity === previous.activity &&
           next.preview === previous.preview &&
           next.lastAt === previous.lastAt &&
-          next.lastSentAt === previous.lastSentAt
+          next.lastSentAt === previous.lastSentAt &&
+          next.lastSentText === previous.lastSentText
         ) {
           return current;
         }
@@ -199,7 +204,10 @@ export function useLiveSessions(
             message.isToolResult !== true &&
             message.toolName === null
           ) {
-            patch(sessionId, { lastSentAt: at });
+            patch(sessionId, {
+              lastSentAt: at,
+              lastSentText: ownText(message.content),
+            });
           }
           if (message.toolName !== null) {
             patch(sessionId, { activity: shortToolName(message.toolName) });

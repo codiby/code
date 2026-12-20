@@ -101,3 +101,22 @@ export function avatarColorFor(seed: string): string {
   }
   return AVATAR_COLORS[hash % AVATAR_COLORS.length]!;
 }
+
+/** Cuánto hace, en corto: `now`, `12m`, `3h`, `2d`, y la fecha tras un mes. */
+export function formatAge(timestamp: number, now: number = Date.now()): string {
+  if (timestamp <= 0) {
+    return '';
+  }
+  const minutes = Math.floor((now - timestamp) / 60_000);
+  if (minutes < 1) {
+    return 'now';
+  }
+  if (minutes < 60) {
+    return `${minutes}m`;
+  }
+  if (minutes < 24 * 60) {
+    return `${Math.floor(minutes / 60)}h`;
+  }
+  const days = Math.floor(minutes / (24 * 60));
+  return days <= 30 ? `${days}d` : formatChatTimestamp(timestamp, new Date(now));
+}

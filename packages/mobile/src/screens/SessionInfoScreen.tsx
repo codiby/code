@@ -18,9 +18,14 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { fetchPreferences, savePinned } from '../api/preferences';
 import { fetchResources, type SessionResource } from '../api/resources';
-import { useSockets } from '../api/SocketProvider';
 import { deleteSession, renameSession, setSessionStatus } from '../api/sessions';
 import type { SessionSummary } from '../api/types';
+import {
+  MODE_ORDER,
+  MODE_TEXT,
+  useSessionControls,
+  type PermissionMode,
+} from '../api/useSessionControls';
 import { ImageLightbox } from '../components/Gallery';
 import { ModelPicker } from '../components/ModelPicker';
 import {
@@ -50,22 +55,11 @@ export interface SessionInfoScreenProps {
 
 const STRIP_COUNT = 8;
 
-type PermissionMode = 'default' | 'acceptEdits' | 'plan' | 'bypassPermissions';
-
-const MODE_ORDER: readonly PermissionMode[] = [
-  'default',
-  'acceptEdits',
-  'plan',
-  'bypassPermissions',
-];
-
 /** Mismos modos y nombres que el selector del escritorio. */
 const MODES: Record<
   PermissionMode,
   {
-    readonly label: string;
     readonly short: string;
-    readonly description: string;
     readonly activeBg: string;
     readonly activeText: string;
     readonly tone: ChipTone;
@@ -73,46 +67,34 @@ const MODES: Record<
   }
 > = {
   default: {
-    label: 'Default',
     short: 'Ask',
-    description: 'Asks before running commands or editing files.',
     activeBg: 'border-slate-300 bg-white',
     activeText: 'text-slate-900',
     tone: 'neutral',
     chipText: 'text-slate-600',
   },
   acceptEdits: {
-    label: 'Accept Edits',
     short: 'Edits',
-    description: 'Edits files without asking; still asks before commands.',
     activeBg: 'border-slate-300 bg-white',
     activeText: 'text-emerald-700',
     tone: 'emerald',
     chipText: 'text-emerald-700',
   },
   plan: {
-    label: 'Plan',
     short: 'Plan',
-    description: 'Read-only: explores and proposes a plan before changing anything.',
     activeBg: 'border-slate-300 bg-white',
     activeText: 'text-violet-700',
     tone: 'violet',
     chipText: 'text-violet-700',
   },
   bypassPermissions: {
-    label: 'Bypass All',
     short: 'Bypass',
-    description: 'Runs every command and edit without asking. Use with care.',
     activeBg: 'border-amber-500 bg-amber-500',
     activeText: 'text-white',
     tone: 'amber',
     chipText: 'text-amber-700',
   },
 };
-
-function toPermissionMode(value: string | null | undefined): PermissionMode {
-  return MODE_ORDER.find(option => option === value) ?? 'default';
-}
 
 type ChipTone = 'neutral' | 'emerald' | 'violet' | 'amber';
 
@@ -238,9 +220,8 @@ export function SessionInfoScreen({
   const [isRenaming, setIsRenaming] = useState(false);
   const [isWorking, setIsWorking] = useState(false);
   const [zoomedIndex, setZoomedIndex] = useState<number | null>(null);
-  const [model, setModel] = useState<string | null>(session.model ?? null);
+  const { model, mode, selectModel, selectMode } = useSessionControls(session);
   const [isPickingModel, setIsPickingModel] = useState(false);
-  const sockets = useSockets();
 
   useEffect(() => {
     let cancelled = false;
@@ -298,75 +279,6 @@ export function SessionInfoScreen({
       ],
     );
   }, [baseUrl, token, session.id, onGone]);
-
-  /**
-   * El mismo `set_model` que manda el escritorio: el bridge lo guarda, se lo
-   * pasa al proveedor si está corriendo y deja una nota en el chat.
-   */
-  const selectModel = useCallback(
-    (next: string | null) => {
-      setIsPickingModel(false);
-      const sent = sockets.send(session.serverId, {
-        type: 'set_model',
-        sessionId: session.id,
-        model: next ?? '',
-      });
-      if (sent) {
-        setModel(next);
-      } else {
-        Alert.alert('Model not changed', 'The connection to the server is down.');
-      }
-    },
-    [sockets, session.serverId, session.id],
-  );
-
-  const [mode, setMode] = useState<PermissionMode>(
-    toPermissionMode(session.permissionMode),
-  );
-  // La lista se refresca por el socket; un cambio hecho en otro lado (el
-  // escritorio, «Approve & Bypass») debe verse aquí.
-  useEffect(() => {
-    setMode(toPermissionMode(session.permissionMode));
-  }, [session.permissionMode]);
-
-  /** El mismo `set_permission_mode` del escritorio: el bridge lo guarda y lo aplica en vivo. */
-  const applyMode = useCallback(
-    (next: PermissionMode) => {
-      const sent = sockets.send(session.serverId, {
-        type: 'set_permission_mode',
-        sessionId: session.id,
-        mode: next,
-      });
-      if (sent) {
-        setMode(next);
-      } else {
-        Alert.alert('Mode not changed', 'The connection to the server is down.');
-      }
-    },
-    [sockets, session.serverId, session.id],
-  );
-
-  const selectMode = useCallback(
-    (next: PermissionMode) => {
-      if (next === mode) {
-        return;
-      }
-      if (next !== 'bypassPermissions') {
-        applyMode(next);
-        return;
-      }
-      // Igual que el aviso del escritorio: bypass aprueba todo sin preguntar.
-      Alert.alert(
-        'Bypass permissions?',
-        'The agent will run every command and edit without asking, for the rest of this session.',
-        [
-          { text: 'Cancel', style: 'cancel' },
-          { text: 'Bypass', style: 'destructive', onPress: () => applyMode(next) },
-        ],
-      );
-    },
-    [mode, applyMode],
-  );
 
   const modelLabel =
     model ?? (session.defaultModel ? `Default (${session.defaultModel})` : 'Default');
@@ -455,7 +367,7 @@ export function SessionInfoScreen({
             ) : null}
             <Chip tone={MODES[mode].tone}>
               <Text className={`text-[11px] font-semibold ${MODES[mode].chipText}`}>
-                {MODES[mode].label}
+                {MODE_TEXT[mode].label}
               </Text>
             </Chip>
           </View>
@@ -474,7 +386,7 @@ export function SessionInfoScreen({
                     key={option}
                     accessibilityRole="radio"
                     accessibilityState={{ selected: isActive }}
-                    accessibilityLabel={`Permission mode ${MODES[option].label}`}
+                    accessibilityLabel={`Permission mode ${MODE_TEXT[option].label}`}
                     onPress={() => selectMode(option)}
                     className={`flex-1 items-center rounded-lg border py-2 ${
                       isActive ? MODES[option].activeBg : 'border-transparent active:opacity-60'
@@ -493,7 +405,7 @@ export function SessionInfoScreen({
               })}
             </View>
             <Text className="mt-2 text-[11.5px] leading-[16px] text-slate-400">
-              {MODES[mode].description}
+              {MODE_TEXT[mode].description}
             </Text>
           </View>
           <Pressable
@@ -648,7 +560,10 @@ export function SessionInfoScreen({
         token={token}
         provider={session.provider}
         current={model}
-        onSelect={selectModel}
+        onSelect={next => {
+          setIsPickingModel(false);
+          selectModel(next);
+        }}
         onClose={() => setIsPickingModel(false)}
       />
 

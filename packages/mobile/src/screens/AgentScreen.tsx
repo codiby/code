@@ -44,6 +44,7 @@ interface AgentHost {
 
 export interface AgentScreenProps {
   readonly onOpenChat: (request: PushOpenRequest) => void;
+  readonly onBack?: () => void;
 }
 
 function inMinutes(at: number | null, now: number): string | null {
@@ -59,7 +60,7 @@ function inMinutes(at: number | null, now: number): string | null {
  * this phone. Answers given here go through the same approvals endpoint the
  * desktop and the chat channels use.
  */
-export function AgentScreen({ onOpenChat }: AgentScreenProps) {
+export function AgentScreen({ onOpenChat, onBack }: AgentScreenProps) {
   const { servers, routes } = useServers();
   const active = useAppActive();
   const push = usePushState();
@@ -238,7 +239,7 @@ export function AgentScreen({ onOpenChat }: AgentScreenProps) {
   const now = Date.now();
 
   return (
-    <ScreenLayout title="Agent">
+    <ScreenLayout title="Agent" onBack={onBack}>
       <Text className="mb-4 text-xs leading-5 text-slate-500">
         Your always-on agent: what it's doing, what it needs you to approve, and
         whether it can reach this phone.

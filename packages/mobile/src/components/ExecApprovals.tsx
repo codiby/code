@@ -96,7 +96,7 @@ export function ExecApprovals() {
               onPress={() => confirmRun(approval)}
               className="h-10 flex-1 items-center justify-center rounded-[20px] bg-slate-900 active:opacity-80"
             >
-              <Text className="text-xs font-semibold text-white">
+              <Text className="text-xs font-semibold text-slate-50">
                 {busy === approval.id ? 'Signing…' : 'Sign and run'}
               </Text>
             </Pressable>

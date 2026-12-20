@@ -18,8 +18,11 @@ import {
 import type { MessageImage } from '../../api/types';
 import type { MessageReply } from '../../lib/messageReply';
 import { ReplyQuote } from './ReplyQuote';
-import { AttachIcon, CloseIcon, SendIcon } from './icons';
-import { useInk } from '../../theme';
+import { PlusIcon } from '../SessionList/icons';
+import { CloseIcon, SendIcon } from './icons';
+import type { SpacePalette } from '../../lib/spacePalette';
+import { useInk, useIsDark } from '../../theme';
+import { surfaces } from '../Spaces/surfaces';
 
 export interface ComposerProps {
   readonly onSend: (text: string, images: MessageImage[]) => Promise<void>;
@@ -29,7 +32,7 @@ export interface ComposerProps {
   readonly initialImages?: MessageImage[];
   readonly allowAttachments?: boolean;
   readonly placeholder?: string;
-  /** Host o modo del chat, dentro de la fila de acciones. */
+  /** Lo que va entre adjuntar y enviar: modo, modelo o destino. */
   readonly context?: ReactNode;
   /** Citas pendientes; salen todas, cada una con su nota, en el próximo mensaje. */
   readonly replies?: readonly MessageReply[];
@@ -48,6 +51,10 @@ export interface ComposerProps {
    */
   readonly insertText?: string;
   readonly insertNonce?: number;
+  /** Colour of the Space it writes to; without it, the app's green. */
+  readonly accent?: SpacePalette;
+  /** The agent is working: with nothing written, the button stops it. */
+  readonly onStop?: () => void;
 }
 
 /**
@@ -78,8 +85,12 @@ export function Composer({
   onTextChange,
   insertText,
   insertNonce = 0,
+  accent,
+  onStop,
 }: ComposerProps) {
   const ink = useInk();
+  const surface = surfaces(useIsDark());
+  const solid = accent?.solid ?? '#0b7d5c';
   const [text, setText] = useState(initialText);
   const inputRef = useRef<ComponentRef<typeof TextInput>>(null);
   const replyCount = replies.length;
@@ -142,6 +153,10 @@ export function Composer({
     setImages(current => current.filter((_, i) => i !== index));
   };
 
+  // Con algo escrito el botón envía: lo tuyo espera a que termine su paso.
+  const isStop =
+    onStop !== undefined && trimmed.length === 0 && images.length === 0 && !hasNotes;
+
   const submit = () => {
     if (!canSend || sendingRef.current) {
       return;
@@ -171,7 +186,7 @@ export function Composer({
   };
 
   return (
-    <View pointerEvents="box-none" className="bg-white px-3 pb-3 pt-2">
+    <View pointerEvents="box-none" className="px-1.5 pb-[7px]">
       {error !== null ? (
         <View className="mb-1.5 self-start rounded-full bg-rose-100 px-3 py-1">
           <Text className="text-[11px] font-medium text-rose-700">{error}</Text>
@@ -204,10 +219,14 @@ export function Composer({
         </ScrollView>
       ) : null}
 
-      {/* Mismo lenguaje que la barra del visor en la app de chats: campo
-          redondo de 44 px y un botón circular aparte para enviar. */}
-      <View className="flex-row items-end gap-2">
-        <View className="min-h-11 flex-1 overflow-hidden rounded-[22px] bg-slate-100">
+      {/* La caja de Claude Code: lo que escribes arriba, a todo el ancho, y
+          una fila de controles debajo. */}
+      <View
+        style={accent ? { backgroundColor: surface.tile, borderColor: surface.edge } : undefined}
+        className={`overflow-hidden rounded-[22px] border ${
+          accent ? '' : 'border-slate-200 bg-slate-100'
+        }`}
+      >
           {replyCount > 0 ? (
             <ScrollView
               className="mx-2 mt-2 max-h-56"
@@ -231,57 +250,61 @@ export function Composer({
               ))}
             </ScrollView>
           ) : null}
-          <View className="flex-row items-end">
+          <TextInput
+            ref={inputRef}
+            value={text}
+            onChangeText={next => {
+              setText(next);
+              onTextChange?.(next);
+            }}
+            placeholder={placeholder}
+            accessibilityLabel="Message"
+            placeholderTextColor={ink('#64748b')}
+            multiline
+            maxLength={8000}
+            editable={!disabled && !isSending}
+            className="max-h-40 min-h-[44px] bg-transparent px-4 pb-1.5 pt-3 text-[14.5px] leading-5 text-slate-900"
+          />
+          <View className="h-11 flex-row items-center gap-1 px-1.5 pb-1">
             {allowAttachments ? (
               <Pressable
                 accessibilityRole="button"
                 accessibilityLabel="Attach image"
+                hitSlop={4}
                 onPress={pickImages}
                 disabled={disabled || isSending}
-                className="mb-1 ml-1 h-9 w-9 items-center justify-center rounded-full active:bg-slate-200"
+                className="h-8 w-8 items-center justify-center rounded-full border border-slate-500/25 active:bg-slate-500/15"
               >
-                <AttachIcon size={19} color={ink('#6a707a')} />
+                <PlusIcon size={15} color={ink('#475569')} />
               </Pressable>
             ) : null}
-            <TextInput
-              ref={inputRef}
-              value={text}
-              onChangeText={next => {
-                setText(next);
-                onTextChange?.(next);
-              }}
-              placeholder={placeholder}
-              accessibilityLabel="Message"
-              placeholderTextColor={ink('#a2a8b2')}
-              multiline
-              maxLength={8000}
-              editable={!disabled && !isSending}
-              className={`max-h-32 min-h-11 flex-1 bg-transparent py-3 pr-3.5 text-[14.5px] leading-5 text-slate-900 ${
-                allowAttachments ? 'pl-1' : 'pl-4'
+            <View className="min-w-0 flex-1 flex-row items-center px-0.5">
+              {context}
+            </View>
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={isStop ? 'Stop' : 'Send'}
+              accessibilityState={{ disabled: !isStop && !canSend }}
+              hitSlop={6}
+              onPress={isStop ? onStop : submit}
+              disabled={!isStop && !canSend}
+              style={isStop || canSend ? { backgroundColor: solid } : undefined}
+              className={`h-8 w-8 items-center justify-center rounded-full ${
+                isStop || canSend ? 'active:opacity-80' : 'bg-slate-500/15'
               }`}
-            />
+            >
+              {isStop ? (
+                <View className="h-[11px] w-[11px] rounded-[2.5px] bg-[#ffffff]" />
+              ) : isSending ? (
+                <ActivityIndicator size="small" color={ink('#6a707a')} />
+              ) : (
+                <SendIcon
+                  size={17}
+                  color={canSend ? '#ffffff' : ink('#94a3b8')}
+                />
+              )}
+            </Pressable>
           </View>
-          {context ? <View className="px-3 pb-2">{context}</View> : null}
-        </View>
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Send"
-          accessibilityState={{ disabled: !canSend }}
-          onPress={submit}
-          disabled={!canSend}
-          className={`h-11 w-11 items-center justify-center rounded-full ${
-            canSend ? 'bg-accent active:opacity-80' : 'bg-slate-100'
-          }`}
-        >
-          {isSending ? (
-            <ActivityIndicator size="small" color={ink('#6a707a')} />
-          ) : (
-            <SendIcon
-              size={19}
-              color={canSend ? ink('#ffffff') : ink('#a2a8b2')}
-            />
-          )}
-        </Pressable>
       </View>
     </View>
   );

@@ -126,3 +126,19 @@ test('un envío fallido restaura el borrador y no permite doble envío simultán
     tree.unmount();
   });
 });
+
+test('while the agent works the button stops it, until there is something to send', async () => {
+  const onStop = jest.fn();
+  const onSend = jest.fn().mockResolvedValue(undefined);
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<Composer onSend={onSend} onStop={onStop} />);
+  });
+  await act(async () => button(tree, 'Stop').props.onPress());
+  expect(onStop).toHaveBeenCalledTimes(1);
+  await act(async () => button(tree, 'Message').props.onChangeText('also this'));
+  await act(async () => button(tree, 'Send').props.onPress());
+  expect(onSend).toHaveBeenCalledWith('also this', []);
+  expect(onStop).toHaveBeenCalledTimes(1);
+  await act(async () => tree.unmount());
+});

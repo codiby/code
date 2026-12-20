@@ -106,6 +106,8 @@ export interface SessionSummary {
    * move it. Falls back to `updatedAt` on bridges older than the field.
    */
   readonly lastSentAt: number;
+  /** Start of that message. Missing on bridges older than the field. */
+  readonly lastSentText?: string | null;
   readonly isOpen: boolean;
   readonly isRunning: boolean;
   readonly provider: string | null;

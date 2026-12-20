@@ -41,6 +41,7 @@ jest.mock('../src/api/SocketProvider', () => ({
 jest.mock('../src/api/useMessageCacheSync', () => ({
   useMessageCacheSync: () => undefined,
 }));
+jest.mock('../src/lib/seen', () => ({ markSeen: jest.fn() }));
 jest.mock('../src/push', () => ({
   PushBridge: () => null,
 }));
@@ -66,96 +67,50 @@ jest.mock('../src/screens', () => {
 });
 
 import App from '../src/App';
-import { ChatScreen } from '../src/screens';
-import { DEFAULT_TAB_ITEMS } from '../src/components/GlassTabBar/GlassTabBar';
+import { ChatScreen, HomeScreen } from '../src/screens';
 
-test('volver abre conversaciones y el primer icono abre un chat directo nuevo', async () => {
-  expect(DEFAULT_TAB_ITEMS.map(t => t.label)).toEqual([
-    'Direct',
-    'Sessions',
-    'Agent',
-    'Settings',
-  ]);
+const start = async () => {
   let tree!: ReactTestRenderer.ReactTestRenderer;
   await act(async () => {
     tree = ReactTestRenderer.create(<App />);
   });
-  const tabs = () =>
-    tree.root.findAll(
-      node =>
-        node.props.accessibilityRole === 'tab' &&
-        typeof node.props.onPress === 'function',
-      { deep: false },
-    );
-  expect(tabs()).toHaveLength(0);
-  const direct = tree.root.findByProps({ testID: 'direct-screen' });
-  await act(async () => {
-    tree.root.findByType(ChatScreen).props.onBack();
-  });
-  expect(tabs().map(t => t.props.accessibilityState.selected)).toEqual([
-    false,
-    true,
-    false,
-    false,
-  ]);
+  return tree;
+};
+const home = (tree: ReactTestRenderer.ReactTestRenderer) =>
+  tree.root.findByType(HomeScreen).props as {
+    onOpenDirect: (text: string) => void;
+    onOpenSettings: () => void;
+  };
+
+test('abre en los Spaces; Direct recibe lo escrito y vuelve a ellos', async () => {
+  const tree = await start();
+  expect(tree.root.findByProps({ testID: 'conversations-screen' })).toBeDefined();
   expect(tree.root.findAllByType(ChatScreen)).toHaveLength(0);
-  await act(async () => {
-    tabs()[3]!.props.onPress();
-  });
-  expect(tree.root.findByProps({ testID: 'settings-screen' })).toBeDefined();
-  await act(async () => {
-    tabs()[0]!.props.onPress();
-  });
-  expect(tabs()).toHaveLength(0);
-  expect(tree.root.findByProps({ testID: 'direct-screen' })).not.toBe(direct);
-  await act(async () => {
-    tree.unmount();
-  });
+  await act(async () => home(tree).onOpenDirect('why is staging slow'));
+  expect(tree.root.findByType(ChatScreen).props.initialPrompt).toBe(
+    'why is staging slow',
+  );
+  await act(async () => tree.root.findByType(ChatScreen).props.onBack());
+  expect(tree.root.findAllByType(ChatScreen)).toHaveLength(0);
+  await act(async () => tree.unmount());
 });
 
-test.each(['chat', 'settings'])(
-  'Atrás desde %s vuelve a conversaciones',
-  async target => {
-    const listener = jest.spyOn(BackHandler, 'addEventListener');
-    let tree!: ReactTestRenderer.ReactTestRenderer;
-    await act(async () => {
-      tree = ReactTestRenderer.create(<App />);
-    });
-    if (target === 'settings') {
-      await act(async () => {
-        tree.root.findByType(ChatScreen).props.onBack();
-      });
-      await act(async () => {
-        tree.root
-          .findAll(
-            node =>
-              node.props.accessibilityRole === 'tab' &&
-              typeof node.props.onPress === 'function',
-            { deep: false },
-          )[3]!
-          .props.onPress();
-      });
-      expect(
-        tree.root.findByProps({ testID: 'settings-screen' }),
-      ).toBeDefined();
-    }
-    const back = [...listener.mock.calls]
-      .reverse()
-      .find(([name]) => name === 'hardwareBackPress')?.[1];
-    expect(back).toBeDefined();
-    await act(async () => {
-      expect(back!({ type: 'hardwareBackPress', timeStamp: 0 })).toBe(true);
-    });
-    expect(tree.root.findAllByType(ChatScreen)).toHaveLength(0);
-    expect(
-      tree.root.findAllByProps({ testID: 'settings-screen' }),
-    ).toHaveLength(0);
-    expect(
-      tree.root.findByProps({ testID: 'conversations-screen' }),
-    ).toBeDefined();
-    await act(async () => {
-      tree.unmount();
-    });
-    listener.mockRestore();
-  },
-);
+test.each(['chat', 'settings'])('Atrás desde %s vuelve a los Spaces', async target => {
+  const listener = jest.spyOn(BackHandler, 'addEventListener');
+  const tree = await start();
+  await act(async () =>
+    target === 'chat' ? home(tree).onOpenDirect('') : home(tree).onOpenSettings(),
+  );
+  const screen = target === 'chat' ? 'direct-screen' : 'settings-screen';
+  expect(tree.root.findByProps({ testID: screen })).toBeDefined();
+  const back = [...listener.mock.calls]
+    .reverse()
+    .find(([event]) => event === 'hardwareBackPress')?.[1];
+  await act(async () => {
+    expect(back!({ type: 'hardwareBackPress', timeStamp: 0 })).toBe(true);
+  });
+  expect(tree.root.findAllByProps({ testID: screen })).toHaveLength(0);
+  expect(tree.root.findByProps({ testID: 'conversations-screen' })).toBeDefined();
+  await act(async () => tree.unmount());
+  listener.mockRestore();
+});

@@ -27,6 +27,8 @@ jest.mock('react-native-safe-area-context', () => ({
 }));
 jest.mock('../src/components/Chat', () => ({
   Composer: jest.fn(() => null),
+  ControlChip: () => null,
+  OptionSheet: () => null,
   SparkIcon: () => null,
   BackIcon: () => null,
 }));

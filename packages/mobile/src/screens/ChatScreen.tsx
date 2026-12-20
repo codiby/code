@@ -5,9 +5,7 @@ import {
   Alert,
   Animated,
   KeyboardAvoidingView,
-  Modal,
   Pressable,
-  ScrollView,
   Text,
   TextInput,
   View,
@@ -25,7 +23,7 @@ import {
 import { invalidateHome } from '../api/home';
 import { LATEST_SEQ, fetchMessages, sendMessage } from '../api/messages';
 import { readMessages, writeMessages } from '../api/messageStore';
-import { fetchProviderModels, PROVIDERS, type ProviderModel, type ProviderName } from '../api/providers';
+import { PROVIDERS, type ProviderName } from '../api/providers';
 import { DIRECT_MODEL_KEY, DIRECT_PROVIDER_KEY, savedDirectChoice } from '../api/directChoice';
 import {
   createSession,
@@ -35,9 +33,14 @@ import {
   setSessionStatus,
 } from '../api/sessions';
 import type { ChatMessage, MessageImage, SessionSummary } from '../api/types';
-import { BackIcon, Composer, SparkIcon } from '../components/Chat';
+import { BackIcon, Composer, ControlChip, OptionSheet, SparkIcon } from '../components/Chat';
 import { useServers } from '../config/ServerConfigContext';
-import { useInk } from '../theme';
+import { modelName } from '../lib/modelName';
+import { paletteFor } from '../lib/spacePalette';
+import { HUB_SWATCH } from '../lib/spaces';
+import { ChatIcon } from '../components/GlassTabBar';
+import { ModelPicker } from '../components/ModelPicker';
+import { useInk, useIsDark } from '../theme';
 import { NewSessionSheet, type NewSessionSheetProps } from './NewSessionSheet';
 import { SessionChatScreen } from './SessionChatScreen';
 import type { OpenSessionOptions } from '../App';
@@ -49,12 +52,21 @@ const MORPH_MS = 220;
 
 const sleep = (ms: number) => new Promise<null>(resolve => setTimeout(() => resolve(null), ms));
 
+const AGENT_NAMES: Record<ProviderName, string> = {
+  claude: 'Claude',
+  codex: 'Codex',
+  opencode: 'OpenCode',
+  antigravity: 'Antigravity',
+};
+
 interface ChatScreenProps {
   readonly onOpenSession: (
     session: SessionSummary,
     options?: OpenSessionOptions,
   ) => void;
   readonly onBack: () => void;
+  /** Written in the Home's bar: sent as soon as the agent can take it. */
+  readonly initialPrompt?: string;
 }
 
 
@@ -290,8 +302,13 @@ function Destination({
   );
 }
 
-export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
+export function ChatScreen({
+  onOpenSession,
+  onBack,
+  initialPrompt = '',
+}: ChatScreenProps) {
   const ink = useInk();
+  const palette = paletteFor(HUB_SWATCH, useIsDark());
   const insets = useSafeAreaInsets();
   const [headerHeight, setHeaderHeight] = useState(insets.top + 72);
   const { servers, routes, isLoaded } = useServers();
@@ -301,7 +318,7 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   const busyRef = useRef(false);
   const [busy, setBusy] = useState(false);
   const [stage, setStage] = useState('');
-  const [showHosts, setShowHosts] = useState(false);
+  const [sheet, setSheet] = useState<'agent' | 'model' | null>(null);
   const [initial, setInitial] = useState<NewSessionSheetProps['initial']>();
   const attempted = useRef(new Set<string>());
   const createdNew = useRef(new Map<string, SessionSummary>());
@@ -316,27 +333,17 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   const selected = agentHost && routes[agentHost.id]?.baseUrl ? agentHost : undefined;
   const [provider, setProvider] = useState<ProviderName>('claude');
   const [model, setModel] = useState<string | null>(null);
-  const [models, setModels] = useState<ProviderModel[]>([]);
+  /** The saved agent and model are known: what is sent now uses them. */
+  const [isChoiceReady, setIsChoiceReady] = useState(false);
+  const [promptError, setPromptError] = useState('');
   useEffect(() => {
     savedDirectChoice().then(choice => {
       setProvider(choice.provider);
       setModel(choice.model);
+      setIsChoiceReady(true);
     });
   }, []);
   const agentRoute = agentHost ? routes[agentHost.id] : undefined;
-  useEffect(() => {
-    if (!agentRoute?.baseUrl) {
-      setModels([]);
-      return;
-    }
-    let cancelled = false;
-    fetchProviderModels(agentRoute.baseUrl, agentRoute.token, provider)
-      .then(found => !cancelled && setModels(found))
-      .catch(() => !cancelled && setModels([]));
-    return () => {
-      cancelled = true;
-    };
-  }, [agentRoute?.baseUrl, agentRoute?.token, provider]);
   const offered = PROVIDERS.filter(p => !agentHost?.providers?.length || agentHost.providers.includes(p));
   const chooseProvider = (next: ProviderName) => {
     setProvider(next);
@@ -447,6 +454,25 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
       setStage('');
     }
   };
+
+  // What came from the Home's bar goes out on its own, once. Until then (or if
+  // it fails) it sits in the composer, so nothing written is ever lost.
+  const promptSent = useRef(false);
+  const startRef = useRef(start);
+  startRef.current = start;
+  const canSendPrompt =
+    initialPrompt.length > 0 && isLoaded && isChoiceReady && selected !== undefined;
+  useEffect(() => {
+    if (!canSendPrompt || promptSent.current) {
+      return;
+    }
+    promptSent.current = true;
+    startRef
+      .current(initialPrompt, [])
+      .catch((cause: unknown) =>
+        setPromptError(cause instanceof Error ? cause.message : 'Could not send'),
+      );
+  }, [canSendPrompt, initialPrompt]);
 
   /**
    * El chat temporal ya entregó su petición: se elimina, no se archiva —todo
@@ -655,50 +681,44 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
     });
   };
 
-  const hostName = servers.find(s => s.id === chat?.session.serverId)?.name;
-  const hostControl = (
-    <Pressable
-      accessibilityRole="button"
-      accessibilityLabel="Choose the direct chat's agent and model"
-      disabled={busy || !!started.current}
-      onPress={() => setShowHosts(true)}
-      className="min-h-10 flex-row items-center gap-1"
-    >
-      <SparkIcon size={13} color={ink('#64748b')} />
-      <Text
-        numberOfLines={1}
-        className="flex-shrink text-[11px] text-slate-500"
-      >
-        {`${provider}${model ? ` · ${models.find(m => m.id === model)?.label ?? model}` : ''} · ${chat ? hostName ?? 'hub' : 'hub'}`}{' '}
-        {chat ? '' : '⌄'}
-      </Text>
-    </Pressable>
+  const controls = (
+    <View className="min-w-0 flex-1 flex-row items-center justify-between">
+      <ControlChip
+        text={AGENT_NAMES[provider]}
+        label={`Agent: ${AGENT_NAMES[provider]}`}
+        disabled={busy}
+        onPress={() => setSheet('agent')}
+      />
+      <ControlChip
+        text={model === null ? 'Default' : modelName(model)}
+        label={`Model: ${model ?? 'default'}`}
+        disabled={busy}
+        onPress={() => setSheet('model')}
+      />
+    </View>
   );
   const header = (
     <View
-      style={{ paddingTop: insets.top + 4 }}
+      style={{ paddingTop: insets.top }}
       onLayout={event => setHeaderHeight(event.nativeEvent.layout.height)}
-      className="flex-row items-center gap-1 border-b border-slate-200 bg-white pb-1.5 pl-1.5 pr-4"
+      className="flex-row items-center px-1 pb-0.5"
     >
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Back to conversations"
         onPress={onBack}
-        className="h-10 w-10 items-center justify-center rounded-full active:bg-slate-100"
+        className="h-10 w-10 items-center justify-center rounded-full active:bg-slate-500/15"
       >
-        <BackIcon size={22} color={ink('#0f172a')} />
+        <BackIcon size={19} color={ink('#0f172a')} />
       </Pressable>
-      <View className="h-12 flex-1 justify-center">
+      <View className="h-10 flex-1 justify-center">
         <Animated.View
           style={{
             opacity: morph.interpolate({ inputRange: [0, 0.5, 1], outputRange: [1, 0, 0] }),
           }}
         >
-          <Text className="text-[23px] font-bold leading-7 tracking-[-0.9px] text-slate-900">
-            Direct
-          </Text>
-          <Text className="text-[11.5px] text-slate-500">
-            Temporary agent · ends after 1 h idle
+          <Text className="text-[14px] font-semibold tracking-[-0.2px] text-slate-900">
+            Hub
           </Text>
         </Animated.View>
         {fusing !== null ? (
@@ -721,12 +741,9 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
           >
             <Text
               numberOfLines={1}
-              className="text-[15.5px] font-semibold tracking-[-0.3px] text-slate-900"
+              className="text-[14px] font-semibold tracking-[-0.2px] text-slate-900"
             >
               {fusing.name}
-            </Text>
-            <Text className="text-[11.5px] text-slate-500">
-              {`Continuing · ${fusing.folder}`}
             </Text>
           </Animated.View>
         ) : null}
@@ -735,7 +752,13 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
   );
 
   return (
-    <View className="flex-1 bg-white">
+    <View
+      style={{
+        backgroundColor: palette.to,
+        backgroundImage: `linear-gradient(155deg, ${palette.from} 0%, ${palette.to} 78%)`,
+      }}
+      className="flex-1"
+    >
       {chat ? (
         <SessionChatScreen
           key={chat.session.key}
@@ -744,7 +767,6 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
           directChat={{
             header,
             busy,
-            context: hostControl,
             renderDestination: messages => (
               <Destination
                 messages={messages}
@@ -770,111 +792,62 @@ export function ChatScreen({ onOpenSession, onBack }: ChatScreenProps) {
               keyboardVerticalOffset={headerHeight}
               className="flex-1"
             >
-              <ScrollView
-                keyboardShouldPersistTaps="handled"
-                contentContainerClassName="grow px-5 pt-8 pb-5"
-              >
-                <View className="mb-4 h-11 w-11 items-center justify-center rounded-full bg-tint">
-                  <SparkIcon size={20} color={ink('#0b7d5c')} />
-                </View>
-                <Text className="text-[23px] font-bold leading-7 tracking-[-0.9px] text-slate-900">
-                  What are we doing today?
-                </Text>
-                <Text className="mt-2 text-[13.5px] leading-5 text-slate-500">
-                  Tell me your idea. If a conversation already covers it, I'll
-                  take it there; if it's new, I'll start on it right here.
-                </Text>
-                <Text className="mt-[18px] text-[11px] leading-[18px] text-slate-400">
-                  New work stays in this chat and becomes a regular
-                  conversation. Otherwise it expires after 1 h idle.
-                </Text>
+              {/* La misma tarjeta de cualquier conversación, aún vacía. */}
+              <View className="mx-[5px] flex-1 items-center justify-center overflow-hidden rounded-[18px] border border-slate-500/20 bg-white px-8">
                 {busy ? (
-                  <View className="mt-7 flex-row items-center gap-3">
-                    <ActivityIndicator color={ink('#64748b')} />
-                    <Text className="flex-1 text-[12px] text-slate-500">
-                      {stage}
-                    </Text>
-                  </View>
-                ) : null}
-                {isLoaded && !reachable.length ? (
-                  <Text className="mt-6 text-[12px] leading-5 text-amber-700">
+                  <ActivityIndicator
+                    accessibilityLabel={stage}
+                    color={ink('#64748b')}
+                  />
+                ) : promptError.length > 0 ? (
+                  <Text className="text-center text-[13px] leading-5 text-rose-700">
+                    {promptError}
+                  </Text>
+                ) : isLoaded && !reachable.length ? (
+                  <Text className="text-center text-[13px] leading-5 text-amber-700">
                     No host is responding. Check the connections in Settings.
                   </Text>
-                ) : null}
-              </ScrollView>
+                ) : (
+                  <>
+                    <ChatIcon size={26} color={palette.accentInk} />
+                    <Text className="mt-3 text-center text-[17px] font-medium tracking-[-0.3px] text-slate-900">
+                      What's on your mind?
+                    </Text>
+                  </>
+                )}
+              </View>
+              <View className="h-1.5" />
               <Composer
                 onSend={start}
+                initialText={initialPrompt}
+                accent={palette}
                 disabled={busy || !isLoaded || !reachable.length}
                 placeholder="What do you want to do?"
-                context={hostControl}
+                context={controls}
               />
             </KeyboardAvoidingView>
           </View>
         </>
       )}
-      <Modal
-        visible={showHosts}
-        transparent
-        animationType="slide"
-        onRequestClose={() => setShowHosts(false)}
-      >
-        <Pressable
-          accessibilityRole="button"
-          accessibilityLabel="Close host picker"
-          onPress={() => setShowHosts(false)}
-          className="flex-1 bg-black/40"
-        />
-        <View
-          style={{ paddingBottom: insets.bottom + 24 }}
-          className="rounded-t-[26px] bg-white p-5"
-        >
-          <Text className="mb-2 text-[20px] font-bold tracking-[-0.6px] text-slate-900">
-            Agent
-          </Text>
-          <Text className="mb-4 text-[12px] leading-5 text-slate-500">
-            The chat runs on your hub. Context is gathered from every host, and
-            the work goes wherever it belongs afterwards.
-          </Text>
-          <View className="mb-3 flex-row flex-wrap gap-2">
-            {offered.map(p => (
-              <Pressable
-                key={p}
-                accessibilityRole="button"
-                accessibilityState={{ selected: provider === p }}
-                onPress={() => chooseProvider(p)}
-                className={`h-10 justify-center rounded-[20px] px-4 ${provider === p ? 'bg-slate-900' : 'bg-slate-100'}`}
-              >
-                <Text className={`text-[13px] font-semibold ${provider === p ? 'text-white' : 'text-slate-700'}`}>{p}</Text>
-              </Pressable>
-            ))}
-          </View>
-          {models.length > 0 ? (
-            <>
-              <Text className="mb-2 text-[11px] font-semibold uppercase tracking-widest text-slate-500">Model</Text>
-              <View className="mb-2 flex-row flex-wrap gap-2">
-                {[{ id: '', label: 'Default' }, ...models].map(m => (
-                  <Pressable
-                    key={m.id || 'default'}
-                    accessibilityRole="button"
-                    accessibilityState={{ selected: (model ?? '') === m.id }}
-                    onPress={() => chooseModel(m.id || null)}
-                    className={`h-9 justify-center rounded-[18px] px-3 ${(model ?? '') === m.id ? 'bg-slate-900' : 'bg-slate-100'}`}
-                  >
-                    <Text className={`text-[12px] ${(model ?? '') === m.id ? 'text-white' : 'text-slate-700'}`}>{m.label}</Text>
-                  </Pressable>
-                ))}
-              </View>
-            </>
-          ) : null}
-          <Pressable
-            accessibilityRole="button"
-            onPress={() => setShowHosts(false)}
-            className="mt-3 h-11 items-center justify-center rounded-[22px] bg-slate-100"
-          >
-            <Text className="text-[13px] font-semibold text-slate-700">Done</Text>
-          </Pressable>
-        </View>
-      </Modal>
+      <OptionSheet
+        visible={sheet === 'agent'}
+        options={offered.map(id => ({ id, label: AGENT_NAMES[id] }))}
+        current={provider}
+        onSelect={chooseProvider}
+        onClose={() => setSheet(null)}
+      />
+      <ModelPicker
+        visible={sheet === 'model'}
+        baseUrl={agentRoute?.baseUrl ?? ''}
+        token={agentRoute?.token ?? ''}
+        provider={provider}
+        current={model}
+        onSelect={next => {
+          setSheet(null);
+          chooseModel(next);
+        }}
+        onClose={() => setSheet(null)}
+      />
       <NewSessionSheet
         visible={initial !== undefined}
         sessions={chat?.context.sessions ?? []}

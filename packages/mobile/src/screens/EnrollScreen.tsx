@@ -180,7 +180,7 @@ export function EnrollScreen() {
               disabled={isBusy}
               className="mt-5 h-12 items-center justify-center rounded-[24px] bg-slate-900 active:opacity-80"
             >
-              <Text className="text-sm font-semibold text-white">Connect</Text>
+              <Text className="text-sm font-semibold text-slate-50">Connect</Text>
             </Pressable>
           </View>
         )}

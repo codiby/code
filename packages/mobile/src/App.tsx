@@ -28,13 +28,13 @@ import Animated, {
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 
 import type { MessageImage, SessionSummary } from './api/types';
-import { GlassTabBar, type TabKey } from './components/GlassTabBar';
 import {
   ServerConfigProvider,
   useRouteFor,
   useServers,
 } from './config/ServerConfigContext';
 import { loadDrafts, saveDraft, type Drafts } from './lib/drafts';
+import { markSeen } from './lib/seen';
 import * as PredictiveBack from './lib/predictiveBack';
 import { PushBridge, type PushOpenRequest } from './push';
 import { EnrollScreen } from './screens/EnrollScreen';
@@ -49,6 +49,9 @@ import {
   SettingsScreen,
   type GalleryTab,
 } from './screens';
+
+/** `home` son los Spaces; las demás se abren desde ahí y vuelven ahí. */
+type Screen = 'home' | 'chat' | 'agent' | 'settings';
 
 /** Capas apiladas sobre la conversación. */
 type Layer =
@@ -90,6 +93,8 @@ const FUSE = {
 export interface OpenSessionOptions {
   /** Aparece en su lugar con un fundido en vez de entrar deslizándose. */
   readonly inPlace?: boolean;
+  /** Toma el sitio de la que está abierta, entrando por ese lado. */
+  readonly swapFrom?: 'left' | 'right';
   /** La petición que viaja: el destino la envía como mensaje propio. */
   readonly handoff?: {
     readonly text: string;
@@ -156,7 +161,7 @@ function HubGate({ children }: { children: ReactNode }) {
 
 function AppContent() {
   const { width } = useWindowDimensions();
-  const [activeTab, setActiveTab] = useState<TabKey>('chat');
+  const [activeTab, setActiveTab] = useState<Screen>('home');
   const [openSession, setOpenSession] = useState<SessionSummary | null>(null);
   /** El envío que el chat directo dejó encargado a `openSession`, si lo hay. */
   const [handoff, setHandoff] = useState<{
@@ -166,6 +171,10 @@ function AppContent() {
     readonly note: string;
   } | null>(null);
   const [drafts, setDrafts] = useState<Drafts>({});
+  /** Lo escrito en «Jump or run…» para el chat directo: se envía al abrirlo. */
+  const [directPrompt, setDirectPrompt] = useState('');
+  /** Por qué lado entra la conversación al cambiar desde el título. */
+  const [enterFrom, setEnterFrom] = useState<'left' | 'right' | null>(null);
   /** true mientras la conversación entra: retiene el trabajo pesado. */
   const [isEntering, setIsEntering] = useState(false);
   /**
@@ -180,6 +189,7 @@ function AppContent() {
   // La ruta sale de la sesión abierta: con varios servidores, «el servidor»
   // ya no es uno solo.
   const { baseUrl, token } = useRouteFor(openSession?.serverId ?? '');
+  const { routes } = useServers();
 
   /** 0 = la conversación está fuera de pantalla; 1 = cubre la lista. */
   const progress = useSharedValue(0);
@@ -212,6 +222,7 @@ function AppContent() {
       setLayers([]);
       setOpenSession(null);
       progress.value = 0;
+      setDirectPrompt('');
       setActiveTab('chat');
     };
     Linking.getInitialURL().then(go).catch(() => undefined);
@@ -226,6 +237,18 @@ function AppContent() {
    */
   const openSessionAnimated = useCallback(
     (session: SessionSummary, options: OpenSessionOptions = {}) => {
+      markSeen(session.key, Math.max(Date.now(), session.updatedAt));
+      setEnterFrom(options.swapFrom ?? null);
+      if (options.swapFrom) {
+        // La pantalla no se mueve, solo la tarjeta: se cambia de conversación
+        // sin pasar por la lista.
+        setHandoff(null);
+        setIsEntering(false);
+        fade.value = 1;
+        progress.value = 1;
+        setOpenSession(session);
+        return;
+      }
       setHandoff(
         options.handoff ? { key: session.key, ...options.handoff } : null,
       );
@@ -273,6 +296,19 @@ function AppContent() {
         }
       }
       if (target === null) {
+        // Just moved to another machine: the list has not caught up with it.
+        const found = await Promise.all(
+          Object.values(routes ?? {})
+            .filter(route => route.baseUrl && route.server.id !== serverId)
+            .map(route =>
+              fetchSession(route.baseUrl, route.token, route.server.id, id).catch(
+                () => null,
+              ),
+            ),
+        );
+        target = found.find(session => session !== null) ?? null;
+      }
+      if (target === null) {
         Alert.alert('Session not found', 'It may have been deleted.');
         return;
       }
@@ -280,7 +316,7 @@ function AppContent() {
       setTotalMessages(null);
       openSessionAnimated(target);
     },
-    [openSession, baseUrl, token, openSessionAnimated],
+    [openSession, baseUrl, token, routes, openSessionAnimated],
   );
 
   /**
@@ -319,7 +355,6 @@ function AppContent() {
 
   // "Open in app" from the voice panel: codiby://open?host=…&session=…. The
   // host's route may not be known yet right after launch, so it waits for it.
-  const { routes } = useServers();
   const [linkedOpen, setLinkedOpen] = useState<{ serverId: string; sessionId: string } | null>(null);
   useEffect(() => {
     const go = (url: string | null | undefined) => {
@@ -365,7 +400,12 @@ function AppContent() {
 
   // La sesión se desmonta al terminar la animación, no al pedir el cierre: si
   // se quitara antes, la pantalla desaparecería de golpe a media transición.
+  const openKey = openSession?.key;
   const closeSession = useCallback(() => {
+    if (openKey !== undefined) {
+      // Lo que llegó mientras mirabas también está leído.
+      markSeen(openKey);
+    }
     setLayers([]);
     setTotalMessages(null);
     progress.value = withTiming(0, EXIT, finished => {
@@ -373,7 +413,7 @@ function AppContent() {
         runOnJS(setOpenSession)(null);
       }
     });
-  }, [progress]);
+  }, [progress, openKey]);
 
   /** Cierra la capa de más arriba; solo con la pila vacía cierra la sesión. */
   const goBack = useCallback(() => {
@@ -474,20 +514,29 @@ function AppContent() {
             estado y al volver pedía todo otra vez a las dos máquinas. Se
             esconde y ya. */}
         <View className="flex-1" style={activeTab === 'home' ? SHOWN : HIDDEN}>
-          <HomeScreen onOpenSession={openSessionAnimated} drafts={drafts} />
+          <HomeScreen
+            onOpenSession={openSessionAnimated}
+            drafts={drafts}
+            onOpenDirect={text => {
+              setDirectPrompt(text);
+              setActiveTab('chat');
+            }}
+            onOpenAgent={() => setActiveTab('agent')}
+            onOpenSettings={() => setActiveTab('settings')}
+          />
         </View>
         {activeTab === 'chat' ? (
           <ChatScreen
             onOpenSession={openSessionAnimated}
             onBack={backToConversations}
+            initialPrompt={directPrompt}
           />
         ) : null}
         {activeTab === 'agent' ? (
-          <AgentScreen onOpenChat={openOnServer} />
+          <AgentScreen onOpenChat={openOnServer} onBack={backToConversations} />
         ) : null}
-        {activeTab === 'settings' ? <SettingsScreen /> : null}
-        {activeTab !== 'chat' ? (
-          <GlassTabBar activeKey={activeTab} onChange={setActiveTab} />
+        {activeTab === 'settings' ? (
+          <SettingsScreen onBack={backToConversations} />
         ) : null}
       </Animated.View>
 
@@ -518,6 +567,13 @@ function AppContent() {
               onOpenInfo={() => push({ kind: 'info' })}
               onOpenMockup={name => push({ kind: 'mockup', name })}
               onTotalMessages={setTotalMessages}
+              enterFrom={enterFrom}
+              onSwitchSession={(target, swapFrom) => {
+                markSeen(openSession.key);
+                setLayers([]);
+                setTotalMessages(null);
+                openSessionAnimated(target, { swapFrom });
+              }}
               onOpenSession={target => {
                 setLayers([]);
                 setTotalMessages(null);

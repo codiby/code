@@ -63,7 +63,7 @@ export function RenameHostSheet({ server, onClose, onSave }: RenameHostSheetProp
             disabled={isBusy || !name.trim()}
             className="mt-4 h-11 items-center justify-center rounded-[22px] bg-slate-900 active:opacity-80"
           >
-            <Text className="text-sm font-semibold text-white">{isBusy ? 'Saving…' : 'Save'}</Text>
+            <Text className="text-sm font-semibold text-slate-50">{isBusy ? 'Saving…' : 'Save'}</Text>
           </Pressable>
         </View>
       </KeyboardAvoidingView>

@@ -11,8 +11,10 @@ import { readReplies, replyFromMessage } from '../src/lib/messageReply';
 jest.mock('react-native-reanimated', () => ({
   __esModule: true,
   default: { View: require('react-native').View },
-  useAnimatedKeyboard: () => ({ height: { value: 0 } }),
   useAnimatedStyle: () => ({}),
+}));
+jest.mock('../src/lib/useKeyboardHeight', () => ({
+  useKeyboardHeight: () => ({ value: 0 }),
 }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
@@ -21,8 +23,18 @@ jest.mock('../src/config/ServerConfigContext', () => ({
   useRouteFor: () => ({ baseUrl: 'http://host', token: 'token' }),
   useServers: () => ({ servers: [] }),
 }));
+let mockHandlers: { onStatus: (status: string) => void };
 jest.mock('../src/api/useSessionSocket', () => ({
-  useSessionSocket: () => ({ status: 'open', isLive: true }),
+  useSessionSocket: (...args: unknown[]) => {
+    mockHandlers = args.find(
+      arg => typeof (arg as { onStatus?: unknown } | null)?.onStatus === 'function',
+    ) as typeof mockHandlers;
+    return { status: 'open', isLive: true };
+  },
+}));
+const mockSocketSend = jest.fn((..._args: unknown[]) => true);
+jest.mock('../src/api/SocketProvider', () => ({
+  useSockets: () => ({ send: mockSocketSend }),
 }));
 jest.mock('../src/api/messages', () => ({
   fetchNewerMessages: jest.fn(),
@@ -46,7 +58,8 @@ jest.mock('../src/api/sessions', () => ({
 jest.mock('../src/components/Chat', () => ({
   Composer: jest.fn(() => null),
   MessageBubble: jest.fn(() => null),
-  BackIcon: () => null,
+  ChatHeader: () => null,
+  SessionControls: () => null,
   SuggestionRow: () => null,
   StreamingPreview: () => null,
   NewSessionCard: () => null,
@@ -99,7 +112,7 @@ test.each([false, true])(
           onClose={() => {}}
           directChat={
             direct
-              ? { header: null, context: null, renderDestination: () => null }
+              ? { header: null, renderDestination: () => null }
               : undefined
           }
         />,
@@ -209,5 +222,20 @@ test('reentrar al chat muestra de inmediato la cola recordada sin duplicar la bu
     ['q1', 'sigue con eso', 'waiting'],
     ['original', message.content, undefined],
   ]);
+  await act(async () => tree.unmount());
+});
+
+test('the agent can be stopped only while it works', async () => {
+  let tree!: ReactTestRenderer.ReactTestRenderer;
+  await act(async () => {
+    tree = ReactTestRenderer.create(<SessionChatScreen session={session} onClose={() => {}} />);
+  });
+  const stop = () => tree.root.findByType(Composer).props.onStop;
+  expect(stop()).toBeUndefined();
+  await act(async () => mockHandlers.onStatus('streaming'));
+  await act(async () => stop()());
+  expect(mockSocketSend).toHaveBeenCalledWith('host', { type: 'interrupt', sessionId: 's1' });
+  await act(async () => mockHandlers.onStatus('interrupted'));
+  expect(stop()).toBeUndefined();
   await act(async () => tree.unmount());
 });

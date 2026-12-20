@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import { Pressable, Text, TextInput, View } from 'react-native';
 import Animated, {
   Easing,
-  useAnimatedKeyboard,
   useAnimatedStyle,
   useSharedValue,
   withTiming,
 } from 'react-native-reanimated';
+
+import { useKeyboardHeight } from '../../lib/useKeyboardHeight';
 
 export interface RenameDialogProps {
   readonly visible: boolean;
@@ -40,7 +41,7 @@ export function RenameDialog({
 }: RenameDialogProps) {
   const [name, setName] = useState(initialName);
   const appear = useSharedValue(0);
-  const keyboard = useAnimatedKeyboard();
+  const keyboard = useKeyboardHeight();
 
   useEffect(() => {
     if (visible) {
@@ -55,7 +56,7 @@ export function RenameDialog({
   const cardStyle = useAnimatedStyle(() => ({
     opacity: appear.value,
     transform: [
-      { translateY: (1 - appear.value) * 16 - keyboard.height.value / 2 },
+      { translateY: (1 - appear.value) * 16 - keyboard.value / 2 },
       { scale: 0.96 + appear.value * 0.04 },
     ],
   }));

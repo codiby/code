@@ -39,9 +39,9 @@ export function SuggestionRow({ suggestions, onSend, onEdit }: SuggestionRowProp
             onPress={() => onSend(suggestion.text)}
             onLongPress={() => onEdit(suggestion.text)}
             delayLongPress={300}
-            className="rounded-full border border-slate-300 bg-white px-3.5 py-2 shadow-sm shadow-slate-900/5 active:bg-slate-100"
+            className="rounded-full border border-slate-500/20 bg-white/60 px-3 py-[7px] active:opacity-60"
           >
-            <Text className="text-[12.5px] font-semibold text-slate-700">
+            <Text className="text-[12px] font-medium text-slate-700">
               {suggestion.text}
             </Text>
           </Pressable>
