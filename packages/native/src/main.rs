@@ -37,6 +37,7 @@ mod groups_ui;
 mod layout;
 mod markdown;
 mod sidebar;
+mod sidebar_inbox;
 #[allow(dead_code)]
 mod statusbar;
 mod terminal;
@@ -227,8 +228,8 @@ mod snapshot {
                 cx.notify();
             });
         }
-        // `inbox[:<row>]` / `overview` go through the views' own opener.
-        let named_nav = nav.clone().filter(|n| n.starts_with("inbox") || n == "overview");
+        // `overview` goes through the views' own opener.
+        let named_nav = nav.clone().filter(|n| n == "overview");
         cx.spawn(async move |cx| {
             cx.background_executor().timer(Duration::from_millis(if nav_view.is_some() { 5000 } else { 2500 })).await;
             if let Some(nav) = named_nav {

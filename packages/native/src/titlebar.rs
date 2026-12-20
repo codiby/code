@@ -16,7 +16,7 @@ impl CodibyApp {
         let session = self.active_session();
         let pal = self.active_space_palette();
         let active_space = self.active_space_section();
-        let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "All Spaces".into());
+        let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "Inbox".into());
         let sep = || div().text_size(px(13.)).text_color(theme::zinc_700()).px(px(2.)).child("/");
         div()
             .id("titlebar")
@@ -92,7 +92,7 @@ impl CodibyApp {
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .child(icon(IconName::Layers, 12., theme::zinc_300()))
+                                    .child(icon(IconName::Inbox, 12., theme::zinc_300()))
                                     .into_any_element()
                             })
                             .child(

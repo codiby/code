@@ -1,6 +1,6 @@
 //! Arc Spaces sidebar (`TabBar.tsx` reimagined with spatial chrome):
 //! unified ⌘K pill, global Favorites grid, active Space header with tint
-//! customizer, Pinned vs. Today split (+ Clear), and bottom Space switcher
+//! customizer, the Inbox (`sidebar_inbox.rs`) or Pinned vs. Today split (+ Clear), and bottom Space switcher
 //! rail with live cross-Space activity badges.
 
 use gpui_kit::assets::IconName;
@@ -14,7 +14,7 @@ use crate::format::short_cwd;
 use crate::model::NavView;
 use crate::spaces::{self, MAX_SPLIT_CHATS, SpaceActivity, SpacePalette, partition_pinned_and_today, space_initial};
 use crate::theme;
-use crate::tree::{self, Node, Section};
+use crate::tree::{self, Node};
 use crate::ui::icon;
 use crate::views::activity::Dot;
 
@@ -26,8 +26,8 @@ pub(crate) struct DraggedSession {
 }
 
 /// Floating ghost pill shown under the cursor while dragging a sidebar session.
-struct DraggedSessionView {
-    name: String,
+pub(crate) struct DraggedSessionView {
+    pub name: String,
 }
 
 impl Render for DraggedSessionView {
@@ -69,7 +69,6 @@ impl CodibyApp {
             return div().into_any_element();
         }
         let now = now_ms();
-        let inbox_count = self.inbox_count();
         let agent_online = self.agent.is_online();
 
         // 0. Arc Sidebar Top Chrome Row (clears macOS traffic lights on the left,
@@ -177,29 +176,6 @@ impl CodibyApp {
                 .children(badge)
         };
 
-        let inbox_badge = (inbox_count > 0).then(|| {
-            let txt = if inbox_count > 99 { "99+".to_string() } else { inbox_count.to_string() };
-            div()
-                .absolute()
-                .top(px(-4.))
-                .right(px(-3.))
-                .min_w(px(14.))
-                .h(px(14.))
-                .px(px(3.5))
-                .rounded_full()
-                .bg(pal.accent)
-                .border_1()
-                .border_color(pal.shell_bg)
-                .text_size(px(8.5))
-                .font_weight(FontWeight::BOLD)
-                .text_color(gpui_kit::white())
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(txt)
-                .into_any_element()
-        });
-
         let agent_dot = agent_online.then(|| {
             div()
                 .absolute()
@@ -216,11 +192,10 @@ impl CodibyApp {
             .flex()
             .items_center()
             .gap(px(5.))
-            .child(fav_tile("fav-inbox", IconName::Inbox, "Inbox", NavView::Inbox, inbox_badge))
             .child(fav_tile("fav-board", IconName::SquareKanban, "Board", NavView::Board, None))
             .child(fav_tile("fav-agent", IconName::Bot, "Agent", NavView::Agent, agent_dot));
 
-        // 3. Active Space Header + Scrollable Content (Pinned vs. Today, or All Spaces).
+        // 3. Active Space Header + Scrollable Content (the Inbox, or Pinned vs. Today).
         let space_header = self.render_space_header(&pal, cx);
         let mut tree_scroll = div()
             .id("sidebar-tree")
@@ -233,6 +208,9 @@ impl CodibyApp {
             .flex_col()
             .gap(px(2.));
 
+        // Folders belong to a project: the Inbox and the Hub have none.
+        let is_inbox = self.active_space_section().is_none();
+        let is_hub = self.active_space_section().is_some_and(|s| s.key == tree::HUB_KEY);
         // Compact group management bar (+ Group, Auto-group, Folder/Status mode toggle).
         let by_status = self.groups_ui.group_by_status;
         let grp_bar = div()
@@ -305,7 +283,9 @@ impl CodibyApp {
                     .child(if by_status { "By Status" } else { "By Folder" }),
             );
 
-        if by_status {
+        if is_inbox {
+            tree_scroll = tree_scroll.child(self.render_new_session_button(&pal, cx)).children(self.render_inbox_rows(now, &pal, cx));
+        } else if by_status && !is_hub {
             tree_scroll = tree_scroll.child(self.render_new_session_button(&pal, cx));
             let mut attention: Vec<&SessionInfo> = Vec::new();
             let mut working: Vec<&SessionInfo> = Vec::new();
@@ -403,7 +383,9 @@ impl CodibyApp {
                     }),
             );
 
-            tree_scroll = tree_scroll.child(self.render_new_session_button(&pal, cx));
+            if !is_hub {
+                tree_scroll = tree_scroll.child(self.render_new_session_button(&pal, cx));
+            }
 
             if today_sessions.is_empty() && sec.nodes.is_empty() {
                 tree_scroll = tree_scroll.child(
@@ -420,12 +402,6 @@ impl CodibyApp {
                         tree_scroll = tree_scroll.child(el);
                     }
                 }
-            }
-        } else {
-            // All Spaces mode: full multi-project tree with Space color badges.
-            tree_scroll = tree_scroll.child(self.render_new_session_button(&pal, cx));
-            for (i, sec) in self.sections.iter().enumerate() {
-                tree_scroll = tree_scroll.child(self.render_section(sec, i == 0, now, &pal, cx));
             }
         }
 
@@ -445,7 +421,7 @@ impl CodibyApp {
             .child(cmd_pill)
             .child(favorites)
             .child(space_header)
-            .child(grp_bar)
+            .when(!is_inbox && !is_hub, |d| d.child(grp_bar))
             .child(tree_scroll)
             .child(footer)
             // Last, so it sits over the tree's scrollbar.
@@ -535,8 +511,7 @@ impl CodibyApp {
                 )
                 .into_any_element()
         } else {
-            let total: usize = self.space_sections().iter().map(|s| s.count).sum();
-            let space_count = self.space_sections().len();
+            let waiting = self.inbox_waiting();
             div()
                 .px(px(10.))
                 .pt(px(2.))
@@ -554,7 +529,7 @@ impl CodibyApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(IconName::Layers, 13., theme::zinc_300())),
+                        .child(icon(IconName::Inbox, 13., theme::zinc_300())),
                 )
                 .child(
                     div()
@@ -562,13 +537,17 @@ impl CodibyApp {
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child("All Spaces"))
+                        .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child("Inbox"))
                         .child(
                             div()
                                 .font_family(theme::FONT_MONO)
                                 .text_size(px(10.))
                                 .text_color(theme::zinc_500())
-                                .child(format!("{space_count} spaces · {total} open")),
+                                .child(match waiting {
+                                    0 => "from every Space".to_owned(),
+                                    1 => "1 needs you".to_owned(),
+                                    n => format!("{n} need you"),
+                                }),
                         ),
                 )
                 .into_any_element()
@@ -610,7 +589,7 @@ impl CodibyApp {
             .items_center()
             .gap(px(3.));
 
-        // "All Spaces" pill (⌃`).
+        // The Inbox comes first (⌃`).
         let all_active = self.spaces.active.is_none();
         pills = pills.child(
             div()
@@ -628,7 +607,10 @@ impl CodibyApp {
                 .items_center()
                 .justify_center()
                 .on_click(cx.listener(|this, _, _, cx| this.select_space(None, cx)))
-                .child(icon(IconName::Layers, 13., if all_active { theme::zinc_100() } else { theme::zinc_400() }))
+                .child(icon(IconName::Inbox, 13., if all_active { theme::zinc_100() } else { theme::zinc_400() }))
+                .when(self.inbox_waiting() > 0, |d| {
+                    d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(5.5)).rounded_full().bg(theme::dot_wait()))
+                })
                 .when(all_active, |d| {
                     d.child(div().absolute().bottom(px(2.)).w(px(10.)).h(px(2.)).rounded_full().bg(pal.accent))
                 }),
@@ -682,6 +664,30 @@ impl CodibyApp {
             );
         }
 
+        // The Hub is a Space too, but a quiet one: off the rail, beside Usage,
+        // with a dot only when one of its chats waits on you.
+        let hub = self.hub_section().map(|sec| {
+            let active = self.spaces.active.as_deref() == Some(sec.key.as_str());
+            let waiting = self.space_activity(sec) == SpaceActivity::Attention;
+            let key = sec.key.clone();
+            div()
+                .id("space-hub")
+                .relative()
+                .size(px(26.))
+                .flex_none()
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(active, |d| d.bg(pal.row_active))
+                .hover(move |s| s.bg(pal.row_hover))
+                .cursor_pointer()
+                .tooltip(|window, cx| gpui_kit::component::tooltip::Tooltip::new("Hub: temporary chats").build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.select_space(Some(key.clone()), cx)))
+                .child(icon(IconName::MessageCircle, 14., if active { theme::zinc_100() } else { theme::zinc_500() }))
+                .when(waiting, |d| d.child(div().absolute().top(px(3.)).right(px(3.)).size(px(5.5)).rounded_full().bg(theme::dot_wait())))
+        });
+
         let util_btn = |id: &'static str, glyph: IconName| {
             div()
                 .id(id)
@@ -705,7 +711,7 @@ impl CodibyApp {
             .flex()
             .flex_col()
             .gap(px(5.))
-            .child(self.render_usage_chip(cx))
+            .child(div().flex().items_center().gap(px(4.)).child(div().flex_1().min_w_0().child(self.render_usage_chip(cx))).children(hub))
             .child(
                 div()
                     .flex()
@@ -740,87 +746,6 @@ impl CodibyApp {
                             }))),
                     ),
             )
-    }
-
-    pub(crate) fn render_section(&self, sec: &Section, first: bool, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> impl IntoElement {
-        let open = !self.collapsed_projects.contains(&sec.key);
-        let sp_pal = spaces::palette_for(Some(self.space_swatch(sec)));
-        let key = sec.key.clone();
-        let focus_key = sec.key.clone();
-        let badge = if sec.key == "__none__" {
-            div().size(px(16.)).rounded(px(4.)).border_1().border_dashed().border_color(theme::zinc_600())
-        } else {
-            div()
-                .size(px(16.))
-                .rounded(px(4.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(9.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .bg(sp_pal.accent_soft)
-                .border_1()
-                .border_color(sp_pal.accent_border)
-                .text_color(sp_pal.accent)
-                .child(space_initial(&sec.name))
-        };
-        let header = div()
-            .id(SharedString::from(format!("proj-{}", sec.key)))
-            .w_full()
-            .h(px(27.))
-            .px(px(6.))
-            .rounded(px(6.))
-            .flex()
-            .items_center()
-            .gap(px(7.))
-            .text_size(px(11.5))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(theme::zinc_400())
-            .hover(move |s| s.bg(pal.row_hover).text_color(theme::zinc_200()))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if !this.collapsed_projects.remove(&key) {
-                    this.collapsed_projects.insert(key.clone());
-                }
-                cx.notify();
-            }))
-            .child(badge)
-            .child(div().flex_1().truncate().child(sec.name.clone()))
-            .when(sec.key != "__disposables__", |d| {
-                d.child(
-                    div()
-                        .id(SharedString::from(format!("proj-enter-{}", sec.key)))
-                        .px(px(5.))
-                        .py(px(1.))
-                        .rounded(px(4.))
-                        .text_size(px(9.5))
-                        .text_color(theme::zinc_500())
-                        .hover(move |s| s.bg(sp_pal.accent_soft).text_color(sp_pal.accent))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.stop_propagation();
-                            this.select_space(Some(focus_key.clone()), cx);
-                        }))
-                        .child("Focus"),
-                )
-            })
-            .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_600()).child(sec.count.to_string()))
-            .child(chevron(open));
-        let mut body = div().flex().flex_col().gap(px(1.)).when(!first, |d| d.mt(px(8.))).child(header);
-        if open {
-            let mut r = rail(0, pal.divider);
-            if sec.nodes.is_empty() {
-                r = r.child(div().px(px(8.)).py(px(4.)).text_size(px(12.)).text_color(theme::zinc_600()).child("No open sessions"));
-            }
-            for node in &sec.nodes {
-                if let Some(el) = self.render_node(node, now, pal, cx) {
-                    r = r.child(el);
-                }
-            }
-            body = body.child(r);
-        }
-        body
     }
 
     pub(crate) fn render_node(&self, node: &Node, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> Option<AnyElement> {

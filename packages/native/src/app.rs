@@ -24,7 +24,6 @@ pub struct CodibyApp {
     pub(crate) prefs: Option<Prefs>,
     pub(crate) sections: Vec<Section>,
     pub(crate) expanded_groups: HashSet<String>,
-    pub(crate) collapsed_projects: HashSet<String>,
     pub(crate) active: Option<String>,
     pub(crate) nav: NavView,
     pub(crate) chats: HashMap<String, Chat>,
@@ -86,8 +85,6 @@ pub struct CodibyApp {
     pub(crate) automations: crate::views::automations::AutomationsState,
     pub(crate) agent: crate::views::agent::AgentState,
     pub(crate) activity: crate::views::activity::Activity,
-    pub(crate) avatars: crate::views::avatars::Avatars,
-    pub(crate) inbox: crate::views::inbox::InboxState,
     pub(crate) overview: crate::views::overview::OverviewState,
     pub(crate) terminals: crate::terminal::Terminals,
     pub(crate) overlays: crate::overlays::Overlays,
@@ -216,7 +213,6 @@ impl CodibyApp {
                 Err(e) => eprintln!("codiby: model list: {e}"),
             }
         });
-        let (inbox, inbox_sub) = crate::views::inbox::InboxState::new(window, cx);
         let mut app = Self {
             client,
             connected: false,
@@ -224,7 +220,6 @@ impl CodibyApp {
             prefs: None,
             sections: Vec::new(),
             expanded_groups: HashSet::new(),
-            collapsed_projects: HashSet::new(),
             active: None,
             nav: NavView::Sessions,
             chats: HashMap::new(),
@@ -271,8 +266,6 @@ impl CodibyApp {
             automations: Default::default(),
             agent: Default::default(),
             activity: Default::default(),
-            avatars: Default::default(),
-            inbox,
             overview: Default::default(),
             terminals: Default::default(),
             overlays: Default::default(),
@@ -294,7 +287,7 @@ impl CodibyApp {
             esc_armed: None,
             history: None,
             _tasks: vec![pump, tick, models],
-            _subs: vec![sub, inbox_sub],
+            _subs: vec![sub],
         };
         app.load_spaces_state();
         if let Some(z) = app.layout.stored("ui-zoom").and_then(|s| s.parse::<f32>().ok()) {
@@ -343,7 +336,6 @@ impl CodibyApp {
                     self.apply_theme(t == "light", cx);
                 }
                 self.prefs = Some(Prefs::parse(&p));
-                self.views_on_prefs(&p);
                 self.overlays_on_prefs(&p);
                 self.rebuild_sections();
                 self.expand_to_created();
@@ -439,7 +431,7 @@ impl CodibyApp {
             }
             Event::Raw { kind, frame } => self.on_raw_frame(&kind, &frame, cx),
         }
-        self.views_sync(cx);
+        self.views_sync();
         cx.notify();
     }
 
@@ -848,10 +840,9 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// The session the composer sends to: the open chat, or the session the
-    /// Inbox shows inline.
+    /// The session the composer sends to: the open chat.
     pub(crate) fn composer_target(&self) -> Option<String> {
-        self.inbox_composer_target().or_else(|| self.active.clone())
+        self.active.clone()
     }
 
     /// `defaultModelLabel` in `ChatComposer.tsx`: the server's label when it

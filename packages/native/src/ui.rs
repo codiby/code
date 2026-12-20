@@ -38,24 +38,6 @@ pub fn nav_chip(
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
-/// `.nav-count`: the counter on the right of a chip (`99+` on Inbox).
-pub fn pill_badge(text: impl Into<SharedString>) -> Div {
-    div()
-        .flex_none()
-        .min_w(px(18.))
-        .h(px(17.))
-        .px(px(5.))
-        .rounded(px(9.))
-        .bg(theme::ib_k_session())
-        .text_size(px(11.))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(gpui_kit::white())
-        .flex()
-        .items_center()
-        .justify_center()
-        .child(text.into())
-}
-
 /// Icon-only titlebar button, 28×28, rounded-6.
 pub fn icon_button(id: impl Into<ElementId>, glyph: IconName, active: bool) -> Stateful<Div> {
     div()

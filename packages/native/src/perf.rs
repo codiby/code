@@ -166,27 +166,14 @@ pub fn run_nav(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String,
                 })
             });
             timer(2000).await;
-        } else if target == "inbox" {
-            let _ = cx.update(|cx| view.update(cx, |v, cx| v.open_nav("inbox", cx)));
-            timer(2000).await;
         }
 
         let stats = cx.update(|cx| {
             let app = view.read(cx);
             let open_sessions = app.sessions.iter().filter(|s| s.status == "open").count();
-            let inline_msgs = app
-                .inbox
-                .inline_session
-                .as_ref()
-                .and_then(|sid| app.chats.get(sid))
-                .map(|c| c.messages.len())
-                .unwrap_or(0);
             json!({
                 "sessions": app.sessions.len(),
                 "open_sessions": open_sessions,
-                "inbox_items": app.inbox.items.len(),
-                "inbox_count": app.inbox_count(),
-                "inbox_inline_msgs": inline_msgs,
                 "viewport": [vp.0, vp.1],
                 "scale": vp.2,
                 "debug_assertions": cfg!(debug_assertions),
@@ -252,7 +239,7 @@ where
 }
 
 pub fn run(view: Entity<CodibyApp>, window: AnyWindowHandle, target: String, cx: &mut App) {
-    if matches!(target.as_str(), "board" | "inbox" | "chat") {
+    if matches!(target.as_str(), "board" | "chat") {
         return run_nav(view, window, target, cx);
     }
     cx.spawn(async move |cx| {

@@ -1,5 +1,5 @@
 //! What every open session is doing, as `ChatApp.tsx` tracks it for the
-//! sidebar, the Inbox and the Overview: connection status, a pending
+//! sidebar and the Overview: connection status, a pending
 //! permission, an interrupted turn, and turns that finished while you were
 //! elsewhere (`awaitingReplyIds`).
 //!

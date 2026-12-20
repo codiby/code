@@ -223,6 +223,9 @@ pub struct SessionInfo {
     pub updated_at: f64,
     #[serde(default)]
     pub last_sent_at: f64,
+    /// Start of that message. `None` until the next one on older sessions.
+    #[serde(default)]
+    pub last_sent_text: Option<String>,
     #[serde(default)]
     pub status: String,
     #[serde(default)]
@@ -507,7 +510,7 @@ pub enum Event {
     /// `todos`: the agent's per-turn todo list changed.
     Todos { session_id: String, todos: Vec<TodoItem> },
     /// Any other frame, untouched, for modules that consume it
-    /// (`inbox_item`, `permission_request`, `todos`, …).
+    /// (`permission_request`, `todos`, …).
     Raw { kind: String, frame: Value },
 }
 

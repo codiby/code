@@ -435,7 +435,7 @@ impl CodibyApp {
                 r.prefs = Some(Prefs::parse(&p));
                 self.rebuild_sections();
             }
-            // A remote's own remotes, Slack, inbox and the like belong to that
+            // A remote's own remotes and the like belong to that
             // machine's window, not this one; only session-scoped frames pass.
             Event::Raw { frame, .. } if frame.get("sessionId").and_then(Value::as_str).is_none() => {}
             other => return self.on_event(other, cx),

@@ -1,11 +1,8 @@
-//! Nav views that replace the workspace pane: Inbox and Overview, plus the
-//! per-session activity both of them read (status, permissions, finished
-//! turns), which the web UI keeps in `ChatApp.tsx`.
+//! Nav views that replace the workspace pane, plus the per-session activity
+//! the sidebar and the Overview read (status, permissions, finished turns).
 
 pub(crate) mod activity;
 pub(crate) mod archived;
-pub(crate) mod avatars;
-pub(crate) mod inbox;
 pub(crate) mod overview;
 pub mod agent;
 pub mod automations;
@@ -20,42 +17,26 @@ use crate::model::NavView;
 impl CodibyApp {
     /// Hook for `on_event`'s `Connected`: (re)load what the views fetch over REST.
     pub(crate) fn views_on_connected(&mut self, cx: &mut Context<Self>) {
-        self.inbox_load(cx);
         if self.nav == NavView::Overview {
             self.overview_load(cx);
         }
     }
 
-    /// Hook for `on_event`'s `Preferences`.
-    pub(crate) fn views_on_prefs(&mut self, prefs: &Value) {
-        self.inbox.projects = inbox::parse_projects(prefs);
-    }
-
     /// Frames the views claim (`on_raw_frame` forwards everything here).
     pub(crate) fn views_raw_frame(&mut self, kind: &str, frame: &Value, cx: &mut Context<Self>) {
         self.activity_raw_frame(kind, frame, cx);
-        self.inbox_raw_frame(kind, frame, cx);
     }
 
     /// Called at the end of every server event and after nav changes: keeps
     /// the selection and the subscriptions the views need in step with data.
-    pub(crate) fn views_sync(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn views_sync(&mut self) {
         self.track_open_sessions();
-        if self.nav == NavView::Inbox {
-            self.inbox_sync(cx);
-        }
     }
 
     /// Opens a nav view by name (`CODIBY_SNAPSHOT_NAV`).
     #[allow(dead_code)]
-    /// `inbox:<row id>` also selects that Inbox row.
     pub fn open_nav(&mut self, name: &str, cx: &mut Context<Self>) {
-        let (name, row) = name.split_once(':').map(|(n, r)| (n, Some(r))).unwrap_or((name, None));
-        if let Some(r) = row {
-            self.inbox.selected = Some(r.to_owned());
-        }
         let view = match name {
-            "inbox" => NavView::Inbox,
             "overview" => NavView::Overview,
             "board" => NavView::Board,
             "automations" => NavView::Automations,
@@ -72,13 +53,12 @@ impl CodibyApp {
     pub(crate) fn views_on_nav(&mut self, view: NavView, cx: &mut Context<Self>) {
         match view {
             NavView::Overview => self.overview_load(cx),
-            NavView::Inbox => self.inbox_sync(cx),
             _ => {}
         }
     }
 }
 
-/// `ago` in `Inbox.tsx` / `age` in `Overview.tsx`: now, 5m, 3h, 2d.
+/// `age` in `Overview.tsx`: now, 5m, 3h, 2d.
 pub(crate) fn ago(ts: f64, now: f64) -> String {
     let s = ((now - ts) / 1000.).max(0.);
     if s < 60. {
@@ -133,53 +113,6 @@ pub(crate) fn model_label(id: Option<&str>) -> String {
     }
 }
 
-/// `personColor`: a person's colour, stable per name.
-pub(crate) fn person_color(name: &str) -> Rgba {
-    const PALETTE: [u32; 7] = [0xc2410c, 0x059669, 0x2563eb, 0x7c3aed, 0xdb2777, 0x0891b2, 0xca8a04];
-    let mut h: u32 = 0;
-    for ch in name.encode_utf16() {
-        h = h.wrapping_mul(31).wrapping_add(ch as u32);
-    }
-    rgb(PALETTE[(h % PALETTE.len() as u32) as usize])
-}
-
-/// `initials` in `lib/inbox.ts`.
-pub(crate) fn initials(name: &str) -> String {
-    let cleaned: String = name.chars().map(|c| if c.is_alphanumeric() || c == ' ' { c } else { ' ' }).collect();
-    let parts: Vec<&str> = cleaned.split_whitespace().collect();
-    let first = parts.first().and_then(|p| p.chars().next()).map(String::from).unwrap_or_else(|| "?".into());
-    let second = if parts.len() > 1 {
-        parts.last().and_then(|p| p.chars().next()).map(String::from).unwrap_or_default()
-    } else {
-        parts.first().and_then(|p| p.chars().nth(1)).map(String::from).unwrap_or_default()
-    };
-    (first + &second).to_uppercase()
-}
-
-/// `plainPreview`: Markdown → one readable line for a list row.
-pub(crate) fn plain_preview(md: &str) -> String {
-    use regex::Regex;
-    use std::sync::LazyLock;
-    static RES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
-        vec![
-            (Regex::new(r"\[([^\]]+)\]\([^)]+\)").unwrap(), "$1"),
-            (Regex::new(r"(?s)`{3}.*?`{3}").unwrap(), " "),
-            (Regex::new(r"`([^`]+)`").unwrap(), "$1"),
-            (Regex::new(r"(^|\s)#{1,6}\s+").unwrap(), "$1"),
-            (Regex::new(r"\*\*(.+?)\*\*").unwrap(), "$1"),
-            (Regex::new(r"__(.+?)__").unwrap(), "$1"),
-            (Regex::new(r"(^|[\s(])[*_]([^*_\n]+)[*_]").unwrap(), "$1$2"),
-            (Regex::new(r"(?m)^\s*[-*+]\s+").unwrap(), ""),
-            (Regex::new(r"\s+").unwrap(), " "),
-        ]
-    });
-    let mut s = md.to_owned();
-    for (re, rep) in RES.iter() {
-        s = re.replace_all(&s, *rep).into_owned();
-    }
-    s.trim().to_owned()
-}
-
 /// Broken-down local time (no tz crate: `localtime_r` does the work).
 pub(crate) struct LocalTime {
     pub month: i32,
@@ -215,14 +148,9 @@ pub(crate) fn local_time(secs: i64) -> LocalTime {
 
 pub(crate) const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
-/// `color-mix(in srgb, <c> <pct>%, transparent)`.
-pub(crate) fn mix(c: Rgba, alpha: f32) -> Rgba {
-    Rgba { a: c.a * alpha, ..c }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{initials, model_label, plain_preview};
+    use super::model_label;
 
     #[test]
     fn labels() {
@@ -231,17 +159,5 @@ mod tests {
         assert_eq!(model_label(Some("opus[1m]")), "Opus 1M");
         assert_eq!(model_label(Some("gpt-5.2-codex")), "GPT-5.2 Codex");
         assert_eq!(model_label(None), "—");
-    }
-
-    #[test]
-    fn people() {
-        assert_eq!(initials("Alexis"), "AL");
-        assert_eq!(initials("dependabot[bot]"), "DB");
-        assert_eq!(initials("Alex Gunter"), "AG");
-    }
-
-    #[test]
-    fn previews() {
-        assert_eq!(plain_preview("**Hi** [there](http://x) `code`\n- item"), "Hi there code item");
     }
 }

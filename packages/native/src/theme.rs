@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use gpui_kit::Rgba;
 
 static LIGHT: AtomicBool = AtomicBool::new(false);
-/// Active Space accent RGB (`0` = neutral / All Spaces, uses default rose bubble).
+/// Active Space accent RGB (`0` = neutral / Inbox, uses default rose bubble).
 static SPACE_ACCENT: AtomicU32 = AtomicU32::new(0);
 
 /// Switches every token to its `html.light` value (global.css). The caller
@@ -168,14 +168,10 @@ pub fn scrim() -> Rgba { rgba(0x00000080) }
 /// `<colour>/<n>`: the same colour at `a` opacity.
 pub fn alpha(c: Rgba, a: f32) -> Rgba { Rgba { a, ..c } }
 
-// Inbox (`.inbox` custom properties in global.css).
-pub fn ib_k_session() -> Rgba { pick(0x8b7cf6, 0x5b4bd6) }
-pub fn ib_k_slack() -> Rgba { pick(0xe0457b, 0xc0265f) }
-pub fn ib_k_pr() -> Rgba { pick(0x3fb950, 0x1a7f37) }
+// Status accents (counters, Overview).
 pub fn ib_warn() -> Rgba { pick(0xe3a33b, 0xc27a12) }
 pub fn ib_err() -> Rgba { pick(0xef6b5e, 0xc9483b) }
 pub fn ib_ok() -> Rgba { pick(0x3ccf8e, 0x1f9d6b) }
-pub fn ib_mute() -> Rgba { zinc_600() }
 
 // Overview (`.overview` custom properties in global.css).
 pub fn ov_faint() -> Rgba { pick(0x5c5c66, 0xa3a2ae) }

@@ -4,7 +4,6 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NavView {
     Overview,
-    Inbox,
     Board,
     Automations,
     Agent,

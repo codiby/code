@@ -1,6 +1,6 @@
 //! Arc-style Spaces for Codiby Code: each project section is a tinted Space
 //! with its own ambient chrome, Pinned vs. Today split, live cross-Space
-//! activity badges, quick Space switcher rail, and "All Spaces" triage mode.
+//! activity badges, quick Space switcher rail, and the Inbox as the first Space.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
@@ -15,7 +15,7 @@ use crate::api::{self, SessionInfo};
 use crate::app::CodibyApp;
 use crate::model::NavView;
 use crate::theme;
-use crate::tree::{FolderHost, Node, Project, Section};
+use crate::tree::{HUB_KEY, FolderHost, Node, Project, Section};
 use crate::ui::icon;
 use crate::views::activity::Dot;
 
@@ -91,7 +91,7 @@ pub(crate) struct SessionRename {
 
 #[derive(Default)]
 pub(crate) struct SpacesState {
-    /// `None` = All Spaces; `Some(key)` = focused on a single Space (`Section::key`).
+    /// `None` = the Inbox; `Some(key)` = focused on a single Space (`Section::key`).
     pub active: Option<String>,
     /// Space Tint customizer popover open (from the Space header `•••` button).
     pub tint_popover: bool,
@@ -104,7 +104,7 @@ pub(crate) struct SpacesState {
     /// Dia-style grouped split chats (each group holds 2–3 session IDs, with
     /// index 0 acting as the anchor position in the sidebar).
     pub split_groups: Vec<Vec<String>>,
-    /// Last active session remembered per Space key (`__all__` for All Spaces).
+    /// Last active session remembered per Space key (`__all__` for the Inbox).
     pub last_session: HashMap<String, String>,
     /// Undo toast after clicking "Clear" on Today sessions.
     pub clear_toast: Option<ClearToast>,
@@ -147,7 +147,7 @@ fn blend_rgb(base: u32, tint: u32, t: f32) -> Rgba {
     }
 }
 
-/// Builds the full ambient shell palette for a swatch id (or `None` for neutral All Spaces).
+/// Builds the full ambient shell palette for a swatch id (or `None` for the neutral Inbox).
 pub(crate) fn palette_for(swatch: Option<&str>) -> SpacePalette {
     let light = theme::is_light();
     let norm = normalize_swatch(swatch);
@@ -466,13 +466,18 @@ impl CodibyApp {
     }
 
     /// Spaces shown in the bottom rail and switcher: every project section,
-    /// plus "No project" when it has sessions (Disposables stay accessible in
-    /// All Spaces or alongside "No project").
+    /// plus "No project" when it has sessions. The Hub (temporary chats) sits
+    /// apart: see `hub_section`.
     pub(crate) fn space_sections(&self) -> Vec<&Section> {
-        self.sections.iter().filter(|s| s.key != "__disposables__").collect()
+        self.sections.iter().filter(|s| s.key != HUB_KEY).collect()
     }
 
-    /// The currently active Space section, or `None` when in All Spaces mode
+    /// The Space of the temporary chats, while there are any.
+    pub(crate) fn hub_section(&self) -> Option<&Section> {
+        self.sections.iter().find(|s| s.key == HUB_KEY)
+    }
+
+    /// The currently active Space section, or `None` in the Inbox
     /// (or if the saved Space key no longer exists).
     pub(crate) fn active_space_section(&self) -> Option<&Section> {
         let key = self.spaces.active.as_deref()?;
@@ -496,7 +501,7 @@ impl CodibyApp {
         if let Some(norm) = normalize_swatch(sec.color.as_deref()) {
             return norm;
         }
-        if sec.key == "__none__" {
+        if sec.key == "__none__" || sec.key == HUB_KEY {
             return "slate";
         }
         // Stable accent fallback for projects that have no color set yet.
@@ -504,7 +509,7 @@ impl CodibyApp {
         SWATCHES[idx % (SWATCHES.len() - 1)].0
     }
 
-    /// Ambient palette for the active Space (or neutral when in All Spaces).
+    /// Ambient palette for the active Space (or neutral in the Inbox).
     pub(crate) fn active_space_palette(&self) -> SpacePalette {
         match self.active_space_section() {
             Some(sec) => palette_for(Some(self.space_swatch(sec))),
@@ -528,7 +533,7 @@ impl CodibyApp {
         best
     }
 
-    /// Switches to `key` (`None` = All Spaces, `Some(id)` = focused Space).
+    /// Switches to `key` (`None` = the Inbox, `Some(id)` = focused Space).
     pub(crate) fn select_space(&mut self, key: Option<String>, cx: &mut Context<Self>) {
         // Remember which session was open in the Space we're leaving.
         if let Some(cur_sid) = self.active.clone() {
@@ -585,7 +590,7 @@ impl CodibyApp {
         cx.notify();
     }
 
-    /// Selects Space by 1-based index (`⌃1`–`⌃9`), or All Spaces for `0` (`⌃\``).
+    /// Selects Space by 1-based index (`⌃1`–`⌃9`), or the Inbox for `0` (`⌃\``).
     pub(crate) fn select_space_index(&mut self, one_based: usize, cx: &mut Context<Self>) {
         if one_based == 0 {
             self.select_space(None, cx);
@@ -597,7 +602,7 @@ impl CodibyApp {
         }
     }
 
-    /// Steps to the next (+1) or previous (-1) Space (including All Spaces at index 0).
+    /// Steps to the next (+1) or previous (-1) Space (including the Inbox at index 0).
     pub(crate) fn step_space(&mut self, dir: isize, cx: &mut Context<Self>) {
         let mut keys: Vec<Option<String>> = vec![None];
         keys.extend(self.space_sections().into_iter().map(|s| Some(s.key.clone())));
@@ -610,13 +615,13 @@ impl CodibyApp {
     }
 
     /// Ensures the active Space contains `session_id` (used when opening a
-    /// session from Inbox, Board, Command Palette, or `⌃Tab`).
+    /// session from the Board, Command Palette, or `⌃Tab`).
     pub(crate) fn sync_space_for_session(&mut self, session_id: &str) {
         let Some(cur_key) = self.spaces.active.as_deref() else { return };
         if self.sections.iter().find(|s| s.key == cur_key).is_some_and(|sec| nodes_contain(&sec.nodes, session_id)) {
             return;
         }
-        if let Some(owner) = self.sections.iter().find(|sec| sec.key != "__disposables__" && nodes_contain(&sec.nodes, session_id)) {
+        if let Some(owner) = self.sections.iter().find(|sec| nodes_contain(&sec.nodes, session_id)) {
             let key = owner.key.clone();
             self.spaces.active = Some(key.clone());
             self.layout.store(K_ACTIVE_SPACE, &key);
@@ -1224,9 +1229,9 @@ impl CodibyApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(icon(IconName::Layers, 12., theme::zinc_300())),
+                        .child(icon(IconName::Inbox, 12., theme::zinc_300())),
                 )
-                .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child("All Spaces"))
+                .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child("Inbox"))
                 .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(total_open.to_string()))
                 .child(crate::ui::kbd("⌃`")),
         );

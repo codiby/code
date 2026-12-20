@@ -30,9 +30,9 @@ permission needed:
 CODIBY_SNAPSHOT=/tmp/native.png cargo run --features snapshot
 # open a session first:
 CODIBY_SNAPSHOT=/tmp/chat.png CODIBY_SNAPSHOT_SESSION=<session id> cargo run --features snapshot
-# open a nav view (optionally selecting an Inbox row by id):
-CODIBY_SNAPSHOT=/tmp/inbox.png CODIBY_SNAPSHOT_NAV=inbox cargo run --features snapshot
-CODIBY_SNAPSHOT=/tmp/pr.png CODIBY_SNAPSHOT_NAV='inbox:pr:checks_failing:org/repo#1' cargo run --features snapshot
+# open a nav view, or a Space (`all` is the Inbox):
+CODIBY_SNAPSHOT=/tmp/board.png CODIBY_SNAPSHOT_NAV=board cargo run --features snapshot
+CODIBY_SNAPSHOT=/tmp/inbox.png CODIBY_SNAPSHOT_SPACE=all cargo run --features snapshot
 # put the right panel in a given state (`;`-separated):
 #   tab=files|changes|notes|mcp  compare=uncommitted|branch  mcp_open
 #   drawer=resources|agents  expand=<dir>  open=<file>  search=<query>  collapsed
@@ -71,7 +71,7 @@ CODIBY_SNAPSHOT_STAGE_CWD=/some/repo CODIBY_SNAPSHOT_MENU=provider CODIBY_SNAPSH
 | `src/ui.rs` | Shared pieces: icons, nav chips, badges |
 | `src/theme.rs` | Design tokens |
 | `src/views/activity.rs` | Per-session status, permissions, finished turns (lite subscriptions to every open session) |
-| `src/views/inbox.rs` | Inbox, ported from `Inbox.tsx` + `lib/inbox.ts` |
+| `src/sidebar_inbox.rs` | The Inbox, the first Space: what waits on you, then the sessions you last wrote in |
 | `src/views/overview.rs` | Overview, ported from `Overview.tsx` |
 | `src/terminal/` | Terminals wired to the bridge: PTY list / lifecycle, frames, pop-out windows, tab names (`mod.rs`); pane, tabs, collapsed bar and inline chat bubble (`view.rs`). Emulation and views come from `packages/terminal` (`codiby-terminal`) |
 | `src/overlays/` | Sidebar footer overlays: Memory (`MemoryModal.tsx`), Skills (`SkillsModal.tsx`), Settings (`ProjectSettingsModal.tsx`), Usage popover (`UsagePopover.tsx`) |
@@ -94,9 +94,8 @@ thinking, expandable tool calls with results), composer (send / interrupt,
 model / effort / permission-mode selects), creating sessions from the
 new-session stage (folder picker, `POST /sessions`), permission prompts and
 AskUserQuestion, command palette (⌘K), git branch in the status bar, light
-theme (follows `prefs.theme`), Board, Automations, Agent overview, Inbox (rows from
-`/inbox` + live session state, tabs, sections, read/done, session inline with its
-composer, Slack thread + reply, PR detail, hand-off to an agent), Overview (KPIs,
+theme (follows `prefs.theme`), Board, Automations, Agent overview, Inbox (the first
+Space: needs you, continue), Overview (KPIs,
 sparklines, usage chart, sessions by status).
 
 Right panel: Explorer tree (lazy folders, git tints and badges, live
@@ -184,10 +183,10 @@ Commands from `lib/keybindings.ts` follow the overrides in
 | ⇧⌘E | Show Explorer card (in the composer: fenced code block) | done |
 | ⇧⌘G | Show Changes card | done |
 | unbound | New session, Show Tools & MCP card | done |
-| unbound | Clear chat, Processes (Agents drawer), Pull Requests (Inbox) | done |
+| unbound | Clear chat, Processes (Agents drawer) | done |
 | ⌘, | Open Settings | done |
 | ⌃Tab / ⌃⇧Tab | Next / previous open session | done, switches at once without the switcher overlay |
-| ⌃\` / ⌃1–9 | Spaces / project scope (`⌃\`` All Spaces, `⌃1–9` Space N; `⌃⌘←/→` step) | done |
+| ⌃\` / ⌃1–9 | Spaces / project scope (`⌃\`` Inbox, `⌃1–9` Space N; `⌃⌘←/→` step) | done |
 | ↵ | Send | done |
 | ⇧↵ | New line | done |
 | ⌘↵ / ⌥↵ | Send queued, without interrupting the turn | done |

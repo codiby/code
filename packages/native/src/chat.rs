@@ -846,10 +846,8 @@ impl CodibyApp {
                         .flex()
                         .items_center()
                         .gap(px(7.))
-                        .when(slot == 0, |d| {
-                            d.children(self.render_sidebar_expand_btn(cx))
-                                .child(self.render_space_switcher_chip(cx))
-                        })
+                        .when(slot == 0, |d| d.children(self.render_sidebar_expand_btn(cx)))
+                        .children(self.render_space_tag(Some(&sid)))
                         .child(
                             div()
                                 .id(SharedString::from(format!("split-grip-{sid}")))

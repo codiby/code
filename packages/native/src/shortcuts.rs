@@ -40,7 +40,6 @@ actions!(
         ShowChangesCard,
         ShowToolsCard,
         ShowProcessesCard,
-        ShowPrsCard,
         OpenSettings,
         NextSession,
         PreviousSession,
@@ -128,7 +127,6 @@ fn command_action(id: &str) -> Option<(Box<dyn Action>, Option<&'static str>)> {
         "sidebar-changes" => (Box::new(ShowChangesCard), None),
         "sidebar-toolsmcp" => (Box::new(ShowToolsCard), None),
         "sidebar-processes" => (Box::new(ShowProcessesCard), None),
-        "sidebar-prs" => (Box::new(ShowPrsCard), None),
         _ => return None,
     })
 }
@@ -303,7 +301,7 @@ fn set_menus(cx: &mut App) {
             MenuItem::action("Next Session", NextSession),
             MenuItem::action("Previous Session", PreviousSession),
             MenuItem::separator(),
-            MenuItem::action("All Spaces", SpaceAll),
+            MenuItem::action("Inbox", SpaceAll),
             MenuItem::action("Next Space", NextSpace),
             MenuItem::action("Previous Space", PrevSpace),
         ]),
@@ -419,16 +417,6 @@ impl CodibyApp {
                     };
                     cx.notify();
                 }
-            }))
-            .on_action(cx.listener(|this, _: &ShowPrsCard, _, cx| {
-                fired("ShowPrsCard");
-                this.nav = if this.nav == crate::model::NavView::Inbox {
-                    crate::model::NavView::Sessions
-                } else {
-                    crate::model::NavView::Inbox
-                };
-                this.views_on_nav(this.nav, cx);
-                cx.notify();
             }))
             .on_action(cx.listener(|this, _: &OpenFile, _, cx| {
                 fired("OpenFile");

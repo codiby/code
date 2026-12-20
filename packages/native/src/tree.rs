@@ -9,6 +9,8 @@ use serde_json::Value;
 use crate::api::SessionInfo;
 
 pub const DISPOSABLES_GROUP_ID: &str = "disposables";
+/// The Space of the temporary chats (direct chats): last, and out of the way.
+pub const HUB_KEY: &str = "__disposables__";
 const ROOT: &str = "";
 
 #[derive(Clone, Debug)]
@@ -310,11 +312,16 @@ fn in_project(s: &SessionInfo, p: &Project, hosts: &Hosts) -> bool {
         })
 }
 
+/// A direct chat: archived on its own unless it is kept or moved to a machine.
+fn is_temporary(s: &SessionInfo, prefs: &Prefs) -> bool {
+    s.disposable_ttl_ms.is_some() || prefs.map.get(&s.id).map(String::as_str) == Some(DISPOSABLES_GROUP_ID)
+}
+
 /// Builds the sections the sidebar shows with "All projects" selected.
 pub fn sections(prefs: &Prefs, sessions: &[SessionInfo]) -> Vec<Section> {
     let open: Vec<&SessionInfo> = sessions
         .iter()
-        .filter(|s| s.status != "archived" && prefs.map.get(&s.id).map(String::as_str) != Some(DISPOSABLES_GROUP_ID))
+        .filter(|s| s.status != "archived" && !is_temporary(s, prefs))
         .collect();
     let mut claimed = HashSet::new();
     let mut out = Vec::new();
@@ -351,11 +358,11 @@ pub fn sections(prefs: &Prefs, sessions: &[SessionInfo]) -> Vec<Section> {
     // list does; "Keep session" unfiles one and it moves back.
     let disposables: Vec<&SessionInfo> = sessions
         .iter()
-        .filter(|s| s.status != "archived" && prefs.map.get(&s.id).map(String::as_str) == Some(DISPOSABLES_GROUP_ID))
+        .filter(|s| s.status != "archived" && is_temporary(s, prefs))
         .collect();
     let (nodes, count) = build_tree(prefs, &disposables, &HashSet::new());
     if !nodes.is_empty() {
-        out.push(Section { key: "__disposables__".into(), name: "Disposables".into(), color: None, nodes, count });
+        out.push(Section { key: HUB_KEY.into(), name: "Hub".into(), color: None, nodes, count });
     }
     out
 }

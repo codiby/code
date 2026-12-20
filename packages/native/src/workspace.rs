@@ -23,7 +23,6 @@ impl CodibyApp {
             return div().flex_1().min_w_0().h_full().child(self.render_session_cards(&id, header, update_banner, window, cx));
         }
         let content = match (&self.active, self.nav) {
-            (_, NavView::Inbox) => self.render_inbox(window, cx).into_any_element(),
             (_, NavView::Overview) => self.render_overview(window, cx).into_any_element(),
             (_, NavView::Board) => self.render_board(window, cx).into_any_element(),
             (_, NavView::Automations) => self.render_automations(window, cx).into_any_element(),
@@ -59,50 +58,30 @@ impl CodibyApp {
         })
     }
 
-    pub(crate) fn render_space_switcher_chip(&self, cx: &mut Context<Self>) -> AnyElement {
-        let pal = self.active_space_palette();
-        let active_space = self.active_space_section();
-        let space_label = active_space.map(|s| s.name.clone()).unwrap_or_else(|| "All Spaces".into());
-        div()
-            .id("project-switcher")
-            .h(px(24.))
-            .px(px(7.))
-            .flex_none()
-            .rounded(px(6.))
-            .bg(if active_space.is_some() { pal.accent_soft } else { theme::surface_light() })
-            .border_1()
-            .border_color(if active_space.is_some() { pal.accent_border } else { theme::border() })
-            .hover(|s| s.bg(theme::surface_lighter()))
-            .cursor_pointer()
-            .flex()
-            .items_center()
-            .gap(px(5.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.spaces.switcher_open = !this.spaces.switcher_open;
-                this.spaces.tint_popover = false;
-                cx.notify();
-            }))
-            .child(if let Some(sec) = active_space {
-                div()
-                    .font_family(theme::FONT_MONO)
-                    .text_size(px(10.5))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(pal.accent)
-                    .child(crate::spaces::space_initial(&sec.name))
-                    .into_any_element()
-            } else {
-                icon(IconName::Layers, 11.5, theme::zinc_300()).into_any_element()
-            })
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(if active_space.is_some() { pal.accent } else { theme::zinc_200() })
-                    .child(space_label),
-            )
-            .child(icon(IconName::ChevronsUpDown, 11., theme::zinc_500()))
-            .into_any_element()
+    /// The Space a session belongs to, whichever one you are looking at. A
+    /// label, not a control: Spaces are switched from the sidebar. Without a
+    /// session yet, the Space it will be created in (the Inbox has none).
+    pub(crate) fn render_space_tag(&self, session_id: Option<&str>) -> Option<AnyElement> {
+        let sec = session_id
+            .and_then(|id| self.sections.iter().find(|sec| crate::spaces::nodes_contain(&sec.nodes, id)))
+            .or_else(|| self.active_space_section())?;
+        let pal = crate::spaces::palette_for(Some(self.space_swatch(sec)));
+        Some(
+            div()
+                .h(px(22.))
+                .px(px(7.))
+                .flex_none()
+                .max_w(px(180.))
+                .rounded(px(6.))
+                .bg(pal.accent_soft)
+                .flex()
+                .items_center()
+                .text_size(px(11.5))
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(pal.accent)
+                .child(div().min_w_0().truncate().child(sec.name.clone()))
+                .into_any_element(),
+        )
     }
 
     /// In-card Arc header (`canvas-header`): everything lives inside the floating
@@ -111,7 +90,6 @@ impl CodibyApp {
         let pal = self.active_space_palette();
         let session = self.active_session();
         let title = match self.nav {
-            NavView::Inbox => "Inbox".into(),
             NavView::Board => "Sessions Board".into(),
             NavView::Agent => "Codiby Agent".into(),
             NavView::Automations => "Automations".into(),
@@ -150,7 +128,7 @@ impl CodibyApp {
                     .items_center()
                     .gap(px(7.))
                     .children(self.render_sidebar_expand_btn(cx))
-                    .child(self.render_space_switcher_chip(cx))
+                    .when(self.nav == NavView::Sessions, |d| d.children(self.render_space_tag(self.active.as_deref())))
                     .child(
                         div()
                             .min_w_0()
@@ -324,7 +302,6 @@ impl CodibyApp {
 pub(crate) fn placeholder_view(view: NavView) -> impl IntoElement {
     let label = match view {
         NavView::Overview => "Overview",
-        NavView::Inbox => "Inbox",
         NavView::Board => "Board",
         NavView::Automations => "Automations",
         NavView::Agent => "Agent",

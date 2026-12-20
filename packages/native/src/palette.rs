@@ -207,7 +207,6 @@ impl CodibyApp {
         let mut out = vec![
             Action { label: "New session".into(), section: "Navigation", run: Run::NewSession },
             nav("Go to Overview", NavView::Overview),
-            nav("Go to Inbox", NavView::Inbox),
             nav("Go to Board", NavView::Board),
             nav("Go to Automations", NavView::Automations),
             nav("Go to Archived Sessions", NavView::Archived),
@@ -220,7 +219,7 @@ impl CodibyApp {
             Action { label: "Open Settings".into(), section: "Navigation", run: Run::OpenSettings },
         ];
         if self.spaces.active.is_some() {
-            out.push(Action { label: "Switch to All Spaces".into(), section: "Spaces", run: Run::SelectSpace(None) });
+            out.push(Action { label: "Go to Inbox".into(), section: "Spaces", run: Run::SelectSpace(None) });
             if !self.clearable_today_sessions().is_empty() {
                 out.push(Action {
                     label: "Clear idle Today sessions in this Space".into(),
@@ -229,7 +228,7 @@ impl CodibyApp {
                 });
             }
         }
-        for sec in self.space_sections() {
+        for sec in self.space_sections().into_iter().chain(self.hub_section()) {
             if self.spaces.active.as_deref() != Some(sec.key.as_str()) {
                 out.push(Action {
                     label: format!("Switch to Space: {}", sec.name),

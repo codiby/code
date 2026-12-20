@@ -252,10 +252,6 @@ fn push_link(url: &str, children: &[Node], st: &SegStyle, b: &mut RunBuilder, ic
         }
         return;
     }
-    if url.starts_with("slack-user:") {
-        b.push(&format!("@{}", label.trim_start_matches('@')), &SegStyle { color: Some(theme::sky_300().into()), weight: Some(FontWeight::MEDIUM), ..st.clone() });
-        return;
-    }
     push_inline(children, &link_style(st, url), b, ic);
 }
 

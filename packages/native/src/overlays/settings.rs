@@ -101,7 +101,6 @@ pub(crate) const COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("sidebar-changes", "Show Changes Card", "Sidebar", Some("mod+shift+g")),
     ("sidebar-toolsmcp", "Show Tools & MCP Card", "Sidebar", None),
     ("sidebar-processes", "Show Processes Card", "Sidebar", None),
-    ("sidebar-prs", "Show Pull Requests Card", "Sidebar", None),
 ];
 
 /// `mod+shift+k` → `⌘⇧K`, the way the web editor shows chords on macOS.
