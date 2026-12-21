@@ -87,7 +87,7 @@ fn block_label(b: &Block) -> String {
 }
 const MAX_W: f32 = 720.;
 /// How long the agent's cursor takes to travel to a block, and how long it lingers after the last change.
-const TRAVEL: Duration = Duration::from_millis(350);
+const TRAVEL: Duration = Duration::from_millis(500);
 const LINGER: Duration = Duration::from_millis(1600);
 const FADE: Duration = Duration::from_millis(400);
 
@@ -1148,25 +1148,49 @@ impl NotebookView {
     }
 }
 
-/// The agent's marker, as in the first (Editor.js) mockup: a small violet
-/// "agente" tag that sits on the top-left corner of the block it edits, its
-/// bottom-left corner square so it reads as pointing at the block.
+/// The agent's pointer ("burbuja", the soft style the user picked): a chubby
+/// rounded arrow in solid violet with a white rim and a soft shadow, rendered
+/// from SVG; the viewBox leaves room around the arrow so the shadow is not cut.
+const POINTER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="64" height="68" viewBox="-3 -2 32 34">
+<defs><filter id="s" x="-40%" y="-40%" width="180%" height="180%"><feDropShadow dx="0" dy="2.5" stdDeviation="2.5" flood-color="#000" flood-opacity="0.35"/></filter></defs>
+<path filter="url(#s)" d="M5.5 4.5c0-1.2 1.3-1.9 2.3-1.2l12.6 8.6c1.1.7.8 2.4-.5 2.6l-4.6.8c-.6.1-1 .4-1.3.9l-2.3 4.4c-.6 1.2-2.4 1-2.7-.3z" fill="#8b7cff" stroke="#ffffff" stroke-width="2" stroke-linejoin="round"/>
+</svg>"##;
+
+/// The mockup draws the 26×28 arrow at 22×24.
+const POINTER_SCALE: f32 = 22. / 26.;
+
+fn pointer_image() -> std::sync::Arc<Image> {
+    static IMG: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
+    IMG.get_or_init(|| std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, POINTER_SVG.as_bytes().to_vec()))).clone()
+}
+
+/// The arrow plus the "agente" bubble growing out of its tip.
 fn agent_pointer(opacity: f32) -> impl IntoElement {
+    let k = POINTER_SCALE;
     div()
+        .relative()
         .opacity(opacity)
-        .px(px(6.))
-        .py(px(1.))
-        .rounded_tl(px(4.))
-        .rounded_tr(px(4.))
-        .rounded_br(px(4.))
-        .bg(gpui_kit::rgb(0x8b7cff))
-        .shadow_md()
-        .text_size(px(10.5))
-        .line_height(px(14.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(gpui_kit::rgb(0xffffff))
-        .whitespace_nowrap()
-        .child("agente")
+        .child(img(pointer_image()).absolute().left(px(-3. * k)).top(px(-2. * k)).w(px(32. * k)).h(px(34. * k)))
+        .child(
+            div()
+                .absolute()
+                .left(px(14.))
+                .top(px(16.))
+                .px(px(10.))
+                .py(px(4.))
+                .rounded_tl(px(4.))
+                .rounded_tr(px(12.))
+                .rounded_br(px(12.))
+                .rounded_bl(px(12.))
+                .bg(gpui_kit::rgb(0x8b7cff))
+                .shadow_md()
+                .text_size(px(11.))
+                .line_height(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(gpui_kit::rgb(0xffffff))
+                .whitespace_nowrap()
+                .child("agente"),
+        )
 }
 
 impl NotebookView {
@@ -1181,8 +1205,8 @@ impl NotebookView {
         }
         let bounds = *self.block_bounds.borrow().get(&c.to)?;
         let origin = self.origin.get();
-        // On the block's top-left corner, just above it (the tag is 16px tall).
-        let target = point(bounds.origin.x - origin.x - px(4.), bounds.origin.y - origin.y - px(16.));
+        // Rest 35% across the block, at its middle (as in the mockup).
+        let target = point(bounds.origin.x - origin.x + bounds.size.width * 0.35, bounds.origin.y - origin.y + bounds.size.height / 2. - px(6.));
         let t = (c.started.elapsed().as_secs_f32() / TRAVEL.as_secs_f32()).clamp(0., 1.);
         let from = c.from.unwrap_or(point(target.x - px(40.), target.y - px(30.)));
         let k = ease_out(t);
