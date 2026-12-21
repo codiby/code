@@ -140,6 +140,9 @@ pub struct NotebookView {
     cursor: Option<AgentCursor>,
     /// Where the cursor was last drawn (view coordinates), so the next trip starts there.
     cursor_at: Option<Point<Pixels>>,
+    scroll: ScrollHandle,
+    /// A repaint is already scheduled for when "the agent is editing" expires.
+    busy_timer: bool,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -249,6 +252,8 @@ impl NotebookView {
             origin: Rc::new(Cell::new(Point::default())),
             cursor: None,
             cursor_at: None,
+            scroll: ScrollHandle::new(),
+            busy_timer: false,
         };
         this.reload(cx);
         this
@@ -308,6 +313,10 @@ impl NotebookView {
             Some("point") => {
                 if let Some(target) = blocks.first() {
                     self.cursor = Some(AgentCursor { from: self.cursor_at, to: target.clone(), started: now, last_activity: now });
+                    // Children of the scroll area: a top spacer, then one per block.
+                    if let Some(ix) = self.blocks.iter().position(|b| &b.id == target) {
+                        self.scroll.scroll_to_item(ix + 1);
+                    }
                 }
             }
             Some("done") => {
@@ -654,7 +663,8 @@ impl NotebookView {
         let id = b.id.clone();
         let body: AnyElement = match &b.kind {
             BlockKind::Title(_) => {
-                self.text_input(Field::Block(id.clone()), "Sin título", 28., FontWeight::BOLD, theme::ink(), window, cx)
+                let input = self.text_input(Field::Block(id.clone()), "Sin título", 28., FontWeight::BOLD, theme::ink(), window, cx);
+                div().pb(px(14.)).child(input).child(self.render_meta()).into_any_element()
             }
             BlockKind::Heading { level, .. } => {
                 let size = match level {
@@ -662,7 +672,7 @@ impl NotebookView {
                     2 => 17.,
                     _ => 14.5,
                 };
-                div().pt(px(14.)).child(self.text_input(Field::Block(id.clone()), "Encabezado", size, FontWeight::SEMIBOLD, theme::ink(), window, cx)).into_any_element()
+                div().pt(px(18.)).pb(px(2.)).child(self.text_input(Field::Block(id.clone()), "Encabezado", size, FontWeight::SEMIBOLD, theme::ink(), window, cx)).into_any_element()
             }
             BlockKind::Paragraph(_) => self.text_input(Field::Block(id.clone()), "Escribe algo…", 13.5, FontWeight::NORMAL, theme::ink_2(), window, cx),
             BlockKind::Callout { tone, icon, .. } => {
@@ -677,7 +687,8 @@ impl NotebookView {
                     .bg(if tone == "gray" { theme::card_surface() } else { theme::alpha(c, 0.07) })
                     .border_1()
                     .border_color(if tone == "gray" { theme::card_border() } else { theme::alpha(c, 0.22) })
-                    .child(div().flex_none().text_size(px(14.)).child(icon.clone()))
+                    .items_start()
+                    .child(div().flex_none().h(px(20.)).flex().items_center().text_size(px(14.)).child(icon.clone()))
                     .child(div().flex_1().min_w_0().child(input))
                     .into_any_element()
             }
@@ -760,7 +771,7 @@ impl NotebookView {
             .relative()
             .w_full()
             .rounded(px(10.))
-            .my(px(3.))
+            .my(px(if is_title { 0. } else { 5. }))
             .when(glow > 0., |d| d.bg(theme::alpha(theme::card_violet(), 0.22 * glow)).border_l_2().border_color(theme::alpha(theme::card_violet(), glow)))
             .drag_over::<BlockDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
             .on_drop(cx.listener(move |this, d: &BlockDrag, _, cx| this.drop_block(&d.id, &id_drop, cx)))
@@ -858,8 +869,9 @@ impl NotebookView {
             let ticket_in = self.plain_input(block, r, "ticket", "ID", window, cx);
             let who_in = self.plain_input(block, r, "who", "Quién", window, cx);
             let pr_in = self.plain_input(block, r, "pr", "—", window, cx);
+            let chars = r.ticket.chars().count().max(2) as f32;
             let pill = div()
-                .w(px(78.))
+                .w(px((chars * 6.9 + 16.).clamp(34., 86.)))
                 .rounded(px(6.))
                 .bg(theme::alpha(c, 0.13))
                 .child(Input::new(&ticket_in).appearance(false).with_size(Size::XSmall).text_color(c).font_family(theme::FONT_MONO).text_size(px(11.)))
@@ -1031,6 +1043,111 @@ impl Focusable for NotebookView {
     }
 }
 
+fn ago(t: Instant) -> String {
+    let s = t.elapsed().as_secs();
+    match s {
+        0..=44 => "hace un momento".to_owned(),
+        45..=3599 => format!("hace {} min", (s + 30) / 60),
+        _ => format!("hace {} h", s / 3600),
+    }
+}
+
+impl NotebookView {
+    /// Under the title: what is in the notebook and when the agent last touched it.
+    fn render_meta(&self) -> AnyElement {
+        let (mut tickets, mut open, mut done) = (0, 0, 0);
+        for b in &self.blocks {
+            match &b.kind {
+                BlockKind::Tickets { rows, .. } => tickets += rows.len(),
+                BlockKind::Checklist(items) => {
+                    done += items.iter().filter(|i| i.checked).count();
+                    open += items.iter().filter(|i| !i.checked).count();
+                }
+                _ => {}
+            }
+        }
+        let mut parts = vec![];
+        if tickets > 0 {
+            parts.push(format!("{tickets} {}", if tickets == 1 { "ticket" } else { "tickets" }));
+        }
+        if open + done > 0 {
+            parts.push(format!("{done}/{} pendientes hechos", open + done));
+        }
+        if let Some(t) = self.agent_at {
+            parts.push(format!("el agente editó {}", ago(t)));
+        }
+        div()
+            .pt(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(theme::ink_muted())
+            .children(parts.into_iter().enumerate().flat_map(|(i, p)| {
+                let dot = (i > 0).then(|| div().child("·").into_any_element());
+                dot.into_iter().chain(std::iter::once(div().child(p).into_any_element()))
+            }))
+            .into_any_element()
+    }
+
+    fn render_header(&mut self, agent_busy: bool, cx: &mut Context<Self>) -> AnyElement {
+        let (glyph, color, label) = if !self.loaded {
+            (IconName::LoaderCircle, theme::ink_muted(), "Cargando…")
+        } else if agent_busy {
+            (IconName::Sparkles, theme::card_violet(), "El agente está editando")
+        } else {
+            (IconName::CloudCheck, theme::ink_muted(), "Guardado")
+        };
+        div()
+            .h(px(38.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(16.))
+            .border_b_1()
+            .border_color(theme::card_line())
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .px(px(8.))
+                    .py(px(3.))
+                    .rounded(px(7.))
+                    .when(agent_busy, |d| d.bg(theme::alpha(theme::card_violet(), 0.12)))
+                    .text_size(px(11.5))
+                    .text_color(if agent_busy { theme::card_violet() } else { theme::ink_muted() })
+                    .child(ui::icon(glyph, 12., color))
+                    .child(label),
+            )
+            .child(div().flex_1())
+            .when_some(self.error.clone(), |d, e| d.child(div().text_size(px(11.5)).text_color(theme::card_red()).child(e)))
+            .when(self.can_undo_agent, |d| {
+                d.child(
+                    div()
+                        .id("nb-undo-agent")
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .px(px(9.))
+                        .py(px(4.))
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(theme::card_line_2())
+                        .cursor_pointer()
+                        .text_size(px(11.5))
+                        .text_color(theme::ink_2())
+                        .hover(|s| s.bg(theme::card_surface_2()).text_color(theme::ink()))
+                        .child(ui::icon(IconName::Undo2, 12., theme::ink_2()))
+                        .child("Deshacer al agente")
+                        .on_click(cx.listener(|this, _, _, cx| this.undo_agent(cx))),
+                )
+            })
+            .into_any_element()
+    }
+}
+
 /// The agent's pointer: an arrow with its name, drawn in the notebook's violet.
 fn agent_pointer(opacity: f32) -> impl IntoElement {
     let color = theme::alpha(theme::card_violet(), opacity);
@@ -1102,57 +1219,59 @@ impl Render for NotebookView {
             window.request_animation_frame();
         }
         let agent_busy = self.agent_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
-        if agent_busy {
-            let t = cx.spawn(async move |this, cx| {
+        if agent_busy && !self.busy_timer {
+            self.busy_timer = true;
+            cx.spawn(async move |this, cx| {
                 cx.background_executor().timer(Duration::from_millis(1600)).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            });
-            t.detach();
+                let _ = this.update(cx, |this, cx| {
+                    this.busy_timer = false;
+                    cx.notify();
+                });
+            })
+            .detach();
         }
 
-        let status = div()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .px(px(22.))
-            .py(px(8.))
-            .text_size(px(11.5))
-            .text_color(theme::ink_muted())
-            .child(div().size(px(7.)).rounded_full().bg(if agent_busy { theme::card_violet() } else { theme::card_green() }))
-            .child(if agent_busy { "El agente está editando" } else if self.loaded { "Sincronizado" } else { "Cargando…" })
-            .child(div().flex_1())
-            .when_some(self.error.clone(), |d, e| d.child(div().text_color(theme::card_red()).child(e)))
-            .when(self.can_undo_agent, |d| {
-                d.child(
-                    div()
-                        .id("nb-undo-agent")
-                        .px(px(9.))
-                        .py(px(3.))
-                        .rounded(px(7.))
-                        .cursor_pointer()
-                        .text_color(theme::ink_2())
-                        .hover(|s| s.bg(theme::card_surface_2()))
-                        .child("↶ Deshacer cambios del agente")
-                        .on_click(cx.listener(|this, _, _, cx| this.undo_agent(cx))),
-                )
-            });
-
+        let header = self.render_header(agent_busy, cx);
         let cursor = self.cursor_frame(window);
         let blocks = self.blocks.clone();
-        let mut page = div().w_full().max_w(px(MAX_W)).mx_auto().px(px(40.)).pt(px(14.)).pb(px(120.)).flex().flex_col();
+        // The scroll area's children are a spacer and then one row per block,
+        // so scroll_to_item can bring the block the agent edits into view.
+        let row = || div().w_full().max_w(px(MAX_W)).px(px(56.));
+        let mut scroll = div()
+            .id("nb-scroll")
+            .track_scroll(&self.scroll)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .items_center()
+            .child(div().h(px(26.)).flex_none());
         if self.loaded && blocks.is_empty() {
-            page = page.child(
-                div()
-                    .pt(px(40.))
-                    .text_size(px(13.))
-                    .text_color(theme::ink_muted())
-                    .child("El cuaderno está vacío. Pídele al agente que lo arme, por ejemplo «arma mi hoja de tickets».")
-                    .into_any_element(),
+            scroll = scroll.child(
+                row().child(
+                    div()
+                        .mt(px(40.))
+                        .p(px(22.))
+                        .rounded(px(12.))
+                        .border_1()
+                        .border_dashed()
+                        .border_color(theme::card_line_2())
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(ui::icon(IconName::Sparkles, 18., theme::card_violet()))
+                        .child(div().text_size(px(13.5)).text_color(theme::ink()).child("Este cuaderno está vacío"))
+                        .child(div().text_size(px(12.)).text_color(theme::ink_muted()).child("Pídele al agente que lo arme, por ejemplo «arma mi hoja de tickets de esta semana».")),
+                ),
             );
         }
         for b in &blocks {
-            page = page.child(self.render_block(b, window, cx));
+            let el = self.render_block(b, window, cx);
+            scroll = scroll.child(row().child(el));
         }
+        scroll = scroll.child(div().h(px(140.)).flex_none());
 
         div()
             .key_context("Notebook")
@@ -1168,8 +1287,8 @@ impl Render for NotebookView {
                 let origin = self.origin.clone();
                 canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full()
             })
-            .child(status)
-            .child(div().id("nb-scroll").flex_1().min_h_0().overflow_y_scroll().child(page))
+            .child(header)
+            .child(scroll)
             .when_some(cursor, |d, (pos, opacity)| d.child(div().absolute().left(pos.x).top(pos.y).child(agent_pointer(opacity))))
     }
 }
