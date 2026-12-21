@@ -23,6 +23,8 @@ chrono = { version = "0.4", default-features = false, features = ["clock", "std"
 regex = "1"
 ureq = { version = "3", default-features = false, features = ["json"] }
 base64 = "0.22"
+# The session notebook's CRDT; reads and writes the same updates as yjs in the bridge.
+yrs = "0.28"
 codiby-terminal = { path = "../terminal" }
 # Same versions and features gpui-component already builds, so nothing new compiles.
 markdown = { version = "1", features = ["serde"] }

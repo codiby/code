@@ -46,6 +46,7 @@ mod titlebar;
 mod workspace;
 mod menus;
 mod new_session;
+mod notebook;
 mod model;
 mod overlays;
 mod palette;
