@@ -11,11 +11,17 @@ import { randomUUID } from 'crypto';
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync, unlinkSync, utimesSync } from 'fs';
 import { homedir, tmpdir } from 'os';
 import { basename, dirname, join, resolve } from 'path';
+import { DirectConnection, type DirectSocket } from '../link/p2p-client';
 import { buildManifest, expandPath, type ManifestEntry } from './remote-xfer';
+
+export type RemoteTransport = 'p2p' | 'hub';
 
 export interface HubAccess {
   hubUrl: string;
   token: string;
+  deviceId?: string;
+  publicKey?: string;
+  privateKeyPem?: string;
 }
 
 export interface HubHostSummary {
@@ -23,6 +29,7 @@ export interface HubHostSummary {
   name: string;
   status: string;
   version?: string | null;
+  publicKey?: string;
 }
 
 export function loadHubAccess(codibyDir = process.env.CODIBY_DIR || join(homedir(), '.codiby')): HubAccess {
@@ -35,11 +42,23 @@ export function loadHubAccess(codibyDir = process.env.CODIBY_DIR || join(homedir
   if (!existsSync(file)) {
     throw new Error(`No hub credentials found at ${file}. Link this machine with \`codiby --setup\` or set CODIBY_HUB_URL and CODIBY_HUB_TOKEN.`);
   }
-  const data = JSON.parse(require('fs').readFileSync(file, 'utf8')) as { hubUrl?: string; token?: string };
+  const data = JSON.parse(require('fs').readFileSync(file, 'utf8')) as {
+    hubUrl?: string;
+    token?: string;
+    deviceId?: string;
+    publicKey?: string;
+    privateKeyPem?: string;
+  };
   if (!data.hubUrl || !data.token) {
     throw new Error(`Invalid hub credentials in ${file}`);
   }
-  return { hubUrl: data.hubUrl.replace(/\/+$/, ''), token: data.token };
+  return {
+    hubUrl: data.hubUrl.replace(/\/+$/, ''),
+    token: data.token,
+    ...(data.deviceId ? { deviceId: data.deviceId } : {}),
+    ...(data.publicKey ? { publicKey: data.publicKey } : {}),
+    ...(data.privateKeyPem ? { privateKeyPem: data.privateKeyPem } : {}),
+  };
 }
 
 export async function listHubHosts(access: HubAccess): Promise<HubHostSummary[]> {
@@ -70,6 +89,65 @@ export async function resolveHost(access: HubAccess, query: string): Promise<Hub
 
 export function wsBaseUrl(hubUrl: string): string {
   return hubUrl.replace(/^http(s?):\/\//i, 'ws$1://').replace(/\/+$/, '');
+}
+
+type CliSocket = WebSocket | DirectSocket;
+
+async function fetchHostPublicKey(access: HubAccess, hostId: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${access.hubUrl}/hosts/${encodeURIComponent(hostId)}`, {
+      headers: { authorization: `Bearer ${access.token}` },
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!res.ok) return null;
+    const host = (await res.json()) as { publicKey?: string };
+    return host.publicKey ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Opens a remote channel (`/shell/ws` or `/xfer/ws`), attempting a direct P2P
+ * WebRTC DataChannel first when desktop Ed25519 keys are available and falling
+ * back transparently to the hub WebSocket proxy on any refusal or timeout.
+ */
+async function openCliSocket(
+  access: HubAccess,
+  hostId: string,
+  hubPath: string,
+  hostPath: string,
+  queryParams: URLSearchParams,
+  opts: { hostPublicKey?: string; preferP2P?: boolean; p2pTimeoutMs?: number } = {},
+): Promise<{ ws: CliSocket; via: RemoteTransport; cleanup: () => void }> {
+  if (opts.preferP2P !== false && process.env.CODIBY_P2P !== '0' && access.privateKeyPem) {
+    const hostPublicKey = opts.hostPublicKey ?? (await fetchHostPublicKey(access, hostId));
+    if (hostPublicKey) {
+      const conn = new DirectConnection({
+        hubUrl: access.hubUrl,
+        token: access.token,
+        hostId,
+        hostPublicKey,
+        privateKeyPem: access.privateKeyPem,
+        connectTimeoutMs: opts.p2pTimeoutMs ?? 2_000,
+        keepaliveMs: 0,
+      });
+      try {
+        const channel = await conn.connect();
+        const q = queryParams.toString();
+        const ws = channel.openSocket(hostPath, q ? `?${q}` : '');
+        return { ws, via: 'p2p', cleanup: () => conn.close() };
+      } catch {
+        conn.close();
+      }
+    }
+  }
+  const hubParams = new URLSearchParams(queryParams);
+  hubParams.set('t', access.token);
+  const url = `${wsBaseUrl(access.hubUrl)}/hosts/${encodeURIComponent(hostId)}${hubPath}?${hubParams}`;
+  const ws = new WebSocket(url);
+  ws.binaryType = 'arraybuffer';
+  return { ws, via: 'hub', cleanup: () => {} };
 }
 
 // ---------------------------------------------------------------------------
@@ -113,9 +191,10 @@ export interface ExecResult {
   exitCode: number;
   stdout: string;
   stderr: string;
+  via?: RemoteTransport;
 }
 
-/** Runs a non-interactive command on `hostId` over `/hosts/:id/shell` and returns its output + exit code. */
+/** Runs a non-interactive command on `hostId` over P2P (with hub fallback) and returns its output + exit code. */
 export async function runRemoteExec(
   access: HubAccess,
   hostId: string,
@@ -126,13 +205,16 @@ export async function runRemoteExec(
     onStdout?: (chunk: Uint8Array) => void;
     onStderr?: (chunk: Uint8Array) => void;
     pipeStdin?: boolean;
+    hostPublicKey?: string;
+    preferP2P?: boolean;
   } = {},
 ): Promise<ExecResult> {
-  const params = new URLSearchParams({ cmd, t: access.token });
+  const params = new URLSearchParams({ cmd });
   if (opts.cwd) params.set('cwd', opts.cwd);
-  const url = `${wsBaseUrl(access.hubUrl)}/hosts/${encodeURIComponent(hostId)}/shell?${params}`;
-  const ws = new WebSocket(url);
-  ws.binaryType = 'arraybuffer';
+  const { ws, via, cleanup } = await openCliSocket(access, hostId, '/shell', '/shell/ws', params, {
+    hostPublicKey: opts.hostPublicKey,
+    preferP2P: opts.preferP2P,
+  });
 
   const outChunks: Uint8Array[] = [];
   const errChunks: Uint8Array[] = [];
@@ -141,45 +223,48 @@ export async function runRemoteExec(
     let settled = false;
     let exitCode = 0;
 
-    const cleanupStdin = () => {
+    const cleanupAll = () => {
       if (opts.pipeStdin) {
         process.stdin.off('data', onStdinData);
         process.stdin.off('end', onStdinEnd);
         process.off('SIGINT', onSigInt);
         process.stdin.pause();
       }
+      try { ws.close(1000); } catch {}
+      cleanup();
     };
 
     const finish = (code: number) => {
       if (settled) return;
       settled = true;
-      cleanupStdin();
+      cleanupAll();
       const dec = new TextDecoder();
       resolvePromise({
         exitCode: code,
         stdout: dec.decode(Buffer.concat(outChunks)),
         stderr: dec.decode(Buffer.concat(errChunks)),
+        via,
       });
     };
 
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
-      cleanupStdin();
+      cleanupAll();
       reject(err);
     };
 
     const onStdinData = (chunk: Buffer) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array(chunk));
+      if (ws.readyState === 1) ws.send(new Uint8Array(chunk));
     };
     const onStdinEnd = () => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'eof' }));
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'eof' }));
     };
     const onSigInt = () => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
+      if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'signal', signal: 'SIGINT' }));
     };
 
-    ws.onopen = () => {
+    const handleOpen = () => {
       if (opts.stdin != null) {
         const bytes = typeof opts.stdin === 'string' ? new TextEncoder().encode(opts.stdin) : opts.stdin;
         if (bytes.byteLength > 0) ws.send(bytes);
@@ -198,7 +283,7 @@ export async function runRemoteExec(
       }
     };
 
-    ws.onmessage = (e) => {
+    ws.onmessage = (e: { data: unknown }) => {
       if (typeof e.data === 'string') {
         let msg: { type?: string; code?: number; error?: string };
         try { msg = JSON.parse(e.data); } catch { return; }
@@ -210,7 +295,7 @@ export async function runRemoteExec(
         }
         return;
       }
-      const raw = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : new Uint8Array(e.data);
+      const raw = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : new Uint8Array(e.data as Uint8Array);
       if (raw.byteLength < 2) return;
       const tag = raw[0];
       const payload = raw.subarray(1);
@@ -224,33 +309,36 @@ export async function runRemoteExec(
     };
 
     ws.onerror = () => fail(new Error('WebSocket connection to remote shell failed'));
-    ws.onclose = (ev) => {
+    ws.onclose = (ev: { code: number; reason: string }) => {
       if (!settled) {
         if (ev.code === 4403) fail(new Error(ev.reason || 'Host refused terminal access (check terminals permission)'));
         else if (ev.code === 4503) fail(new Error('Host is offline'));
         else finish(exitCode);
       }
     };
+    if (ws.readyState === 1) handleOpen();
+    else ws.onopen = handleOpen;
   });
 }
 
-/** Attaches the current terminal interactively (raw TTY + resize) to a remote PTY over the hub. */
+/** Attaches the current terminal interactively (raw TTY + resize) to a remote PTY over P2P (with hub fallback). */
 export async function runInteractiveShell(
   access: HubAccess,
   hostId: string,
-  opts: { cwd?: string; cmd?: string } = {},
+  opts: { cwd?: string; cmd?: string; hostPublicKey?: string; preferP2P?: boolean } = {},
 ): Promise<number> {
   const cols = process.stdout.columns || 80;
   const rows = process.stdout.rows || 24;
-  const params = new URLSearchParams({ cols: String(cols), rows: String(rows), t: access.token });
+  const params = new URLSearchParams({ cols: String(cols), rows: String(rows) });
   if (opts.cwd) params.set('cwd', opts.cwd);
   if (opts.cmd) {
     params.set('cmd', opts.cmd);
     params.set('tty', '1');
   }
-  const url = `${wsBaseUrl(access.hubUrl)}/hosts/${encodeURIComponent(hostId)}/shell?${params}`;
-  const ws = new WebSocket(url);
-  ws.binaryType = 'arraybuffer';
+  const { ws, cleanup } = await openCliSocket(access, hostId, '/shell', '/shell/ws', params, {
+    hostPublicKey: opts.hostPublicKey,
+    preferP2P: opts.preferP2P,
+  });
 
   return await new Promise<number>((resolvePromise, reject) => {
     let settled = false;
@@ -258,38 +346,40 @@ export async function runInteractiveShell(
     const isTty = Boolean(process.stdin.isTTY);
 
     const onData = (chunk: Buffer) => {
-      if (ws.readyState === WebSocket.OPEN) ws.send(new Uint8Array(chunk));
+      if (ws.readyState === 1) ws.send(new Uint8Array(chunk));
     };
     const onResize = () => {
-      if (ws.readyState === WebSocket.OPEN) {
+      if (ws.readyState === 1) {
         ws.send(JSON.stringify({ type: 'resize', cols: process.stdout.columns || 80, rows: process.stdout.rows || 24 }));
       }
     };
 
-    const cleanup = () => {
+    const cleanupAll = () => {
       process.stdin.off('data', onData);
       process.stdout.off('resize', onResize);
       if (isTty) {
         try { process.stdin.setRawMode(false); } catch {}
       }
       process.stdin.pause();
+      try { ws.close(1000); } catch {}
+      cleanup();
     };
 
     const done = (code: number) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      cleanupAll();
       resolvePromise(code);
     };
 
     const fail = (err: Error) => {
       if (settled) return;
       settled = true;
-      cleanup();
+      cleanupAll();
       reject(err);
     };
 
-    ws.onopen = () => {
+    const handleOpen = () => {
       if (isTty) {
         try { process.stdin.setRawMode(true); } catch {}
       }
@@ -298,7 +388,7 @@ export async function runInteractiveShell(
       process.stdout.on('resize', onResize);
     };
 
-    ws.onmessage = (e) => {
+    ws.onmessage = (e: { data: unknown }) => {
       if (typeof e.data === 'string') {
         let msg: { type?: string; code?: number; error?: string };
         try { msg = JSON.parse(e.data); } catch { return; }
@@ -310,18 +400,20 @@ export async function runInteractiveShell(
         }
         return;
       }
-      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : new Uint8Array(e.data);
+      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : new Uint8Array(e.data as Uint8Array);
       process.stdout.write(bytes);
     };
 
     ws.onerror = () => fail(new Error('WebSocket connection to remote shell failed'));
-    ws.onclose = (ev) => {
+    ws.onclose = (ev: { code: number; reason: string }) => {
       if (!settled) {
         if (ev.code === 4403) fail(new Error(ev.reason || 'Host refused terminal access (check terminals permission)'));
         else if (ev.code === 4503) fail(new Error('Host is offline'));
         else done(exitCode);
       }
     };
+    if (ws.readyState === 1) handleOpen();
+    else ws.onopen = handleOpen;
   });
 }
 
@@ -339,16 +431,20 @@ export interface RemoteStat {
 }
 
 export class XferClient {
-  private ws: WebSocket;
+  private ws: CliSocket;
+  readonly via: RemoteTransport;
+  private readonly cleanup: () => void;
   private textQueue: string[] = [];
   private textWaiters: ((raw: string) => void)[] = [];
   private binaryHandler: ((bytes: Uint8Array) => void) | null = null;
   private closedErr: Error | null = null;
   private failWaiters: ((err: Error) => void)[] = [];
 
-  private constructor(ws: WebSocket) {
+  private constructor(ws: CliSocket, via: RemoteTransport, cleanup: () => void) {
     this.ws = ws;
-    ws.onmessage = (e) => {
+    this.via = via;
+    this.cleanup = cleanup;
+    ws.onmessage = (e: { data: unknown }) => {
       if (typeof e.data === 'string') {
         const waiter = this.textWaiters.shift();
         if (waiter) {
@@ -359,10 +455,10 @@ export class XferClient {
         }
         return;
       }
-      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : new Uint8Array(e.data);
+      const bytes = e.data instanceof ArrayBuffer ? new Uint8Array(e.data) : new Uint8Array(e.data as Uint8Array);
       this.binaryHandler?.(bytes);
     };
-    ws.onclose = (ev) => {
+    ws.onclose = (ev: { code: number; reason: string }) => {
       const msg = ev.code === 4403
         ? (ev.reason || 'Host refused file transfer access')
         : ev.code === 4503
@@ -374,16 +470,26 @@ export class XferClient {
     };
   }
 
-  static async connect(access: HubAccess, hostId: string): Promise<XferClient> {
-    const url = `${wsBaseUrl(access.hubUrl)}/hosts/${encodeURIComponent(hostId)}/xfer?t=${encodeURIComponent(access.token)}`;
-    const ws = new WebSocket(url);
-    ws.binaryType = 'arraybuffer';
-    await new Promise<void>((res, rej) => {
-      ws.onopen = () => res();
-      ws.onerror = () => rej(new Error('Failed to connect to remote file transfer'));
-      ws.onclose = (ev) => rej(new Error(ev.reason || `Transfer socket closed (${ev.code})`));
-    });
-    return new XferClient(ws);
+  static async connect(
+    access: HubAccess,
+    hostId: string,
+    opts: { hostPublicKey?: string; preferP2P?: boolean } = {},
+  ): Promise<XferClient> {
+    const { ws, via, cleanup } = await openCliSocket(access, hostId, '/xfer', '/xfer/ws', new URLSearchParams(), opts);
+    if (ws.readyState !== 1) {
+      await new Promise<void>((res, rej) => {
+        ws.onopen = () => res();
+        ws.onerror = () => {
+          cleanup();
+          rej(new Error('Failed to connect to remote file transfer'));
+        };
+        ws.onclose = (ev: { code: number; reason: string }) => {
+          cleanup();
+          rej(new Error(ev.reason || `Transfer socket closed (${ev.code})`));
+        };
+      });
+    }
+    return new XferClient(ws, via, cleanup);
   }
 
   private nextJson<T = any>(): Promise<T> {
@@ -477,6 +583,7 @@ export class XferClient {
 
   close(): void {
     try { this.ws.close(1000); } catch {}
+    this.cleanup();
   }
 }
 
@@ -487,13 +594,14 @@ export class XferClient {
 export interface CopyStats {
   files: number;
   bytes: number;
+  via?: RemoteTransport;
 }
 
 export async function remoteCopy(
   access: HubAccess,
   srcSpec: string,
   dstSpec: string,
-  opts: { recursive?: boolean; onFile?: (msg: string) => void } = {},
+  opts: { recursive?: boolean; preferP2P?: boolean; onFile?: (msg: string) => void } = {},
 ): Promise<CopyStats> {
   const src = parseEndpoint(srcSpec);
   const dst = parseEndpoint(dstSpec);
@@ -519,7 +627,7 @@ export async function remoteCopy(
     const localSrc = expandPath(src.path, process.cwd());
     if (!existsSync(localSrc)) throw new Error(`Local path not found: ${localSrc}`);
     const st = lstatSync(localSrc);
-    const xfer = await XferClient.connect(access, host.id);
+    const xfer = await XferClient.connect(access, host.id, { hostPublicKey: host.publicKey, preferP2P: opts.preferP2P });
     try {
       const dstStat = await xfer.stat(dst.path);
       const intoDir = dst.path.endsWith('/') || (dstStat.exists && dstStat.kind === 'dir');
@@ -528,7 +636,7 @@ export async function remoteCopy(
       if (st.isFile()) {
         const bytes = await xfer.putFile(localSrc, targetRoot);
         opts.onFile?.(`${basename(localSrc)} -> ${host.name}:${targetRoot}`);
-        return { files: 1, bytes };
+        return { files: 1, bytes, via: xfer.via };
       }
       if (st.isDirectory()) {
         if (!opts.recursive) throw new Error(`${src.path} is a directory (pass -r to copy recursively)`);
@@ -546,7 +654,7 @@ export async function remoteCopy(
             opts.onFile?.(`${entry.rel} -> ${host.name}:${remoteTarget}`);
           }
         }
-        return { files, bytes };
+        return { files, bytes, via: xfer.via };
       }
       throw new Error(`Unsupported source type: ${localSrc}`);
     } finally {
@@ -559,7 +667,7 @@ export async function remoteCopy(
   const lDst = dst as { kind: 'local'; path: string };
   const host = await resolveHost(access, rSrc.host);
   const localDst = expandPath(lDst.path, process.cwd());
-  const xfer = await XferClient.connect(access, host.id);
+  const xfer = await XferClient.connect(access, host.id, { hostPublicKey: host.publicKey, preferP2P: opts.preferP2P });
   try {
     const srcStat = await xfer.stat(rSrc.path);
     if (!srcStat.exists) throw new Error(`Remote path not found: ${host.name}:${rSrc.path}`);
@@ -569,7 +677,7 @@ export async function remoteCopy(
     if (srcStat.kind === 'file') {
       const bytes = await xfer.getFile(srcStat.path, targetRoot);
       opts.onFile?.(`${host.name}:${srcStat.path} -> ${targetRoot}`);
-      return { files: 1, bytes };
+      return { files: 1, bytes, via: xfer.via };
     }
     if (srcStat.kind === 'dir') {
       if (!opts.recursive) throw new Error(`${rSrc.host}:${rSrc.path} is a directory (pass -r to copy recursively)`);
@@ -587,7 +695,7 @@ export async function remoteCopy(
           opts.onFile?.(`${host.name}:${entry.rel} -> ${localTarget}`);
         }
       }
-      return { files, bytes };
+      return { files, bytes, via: xfer.via };
     }
     throw new Error(`Unsupported remote file type: ${host.name}:${srcStat.path}`);
   } finally {
@@ -603,6 +711,7 @@ export interface SyncOptions {
   excludes?: string[];
   deleteExtra?: boolean;
   dryRun?: boolean;
+  preferP2P?: boolean;
   onAction?: (op: '+' | '~' | '-', rel: string) => void;
 }
 
@@ -612,6 +721,7 @@ export interface SyncStats {
   deleted: number;
   unchanged: number;
   bytes: number;
+  via?: RemoteTransport;
 }
 
 function diffManifests(src: ManifestEntry[], dst: ManifestEntry[]) {
@@ -665,7 +775,7 @@ export async function remoteSync(
       throw new Error(`Local source directory not found: ${localRoot}`);
     }
     const srcEntries = buildManifest(localRoot, excludes, true);
-    const xfer = await XferClient.connect(access, host.id);
+    const xfer = await XferClient.connect(access, host.id, { hostPublicKey: host.publicKey, preferP2P: opts.preferP2P });
     try {
       const dstManifest = await xfer.manifest(dst.path, excludes, true);
       const { dirsToCreate, filesToCopy, toDelete, unchanged } = diffManifests(srcEntries, dstManifest.entries);
@@ -695,7 +805,7 @@ export async function remoteSync(
           deleted++;
         }
       }
-      return { created, updated, deleted, unchanged, bytes };
+      return { created, updated, deleted, unchanged, bytes, via: xfer.via };
     } finally {
       xfer.close();
     }
@@ -706,7 +816,7 @@ export async function remoteSync(
   const lDst = dst as { kind: 'local'; path: string };
   const host = await resolveHost(access, rSrc.host);
   const localRoot = expandPath(lDst.path, process.cwd());
-  const xfer = await XferClient.connect(access, host.id);
+  const xfer = await XferClient.connect(access, host.id, { hostPublicKey: host.publicKey, preferP2P: opts.preferP2P });
   try {
     const srcManifest = await xfer.manifest(rSrc.path, excludes, true);
     if (!srcManifest.exists) throw new Error(`Remote source directory not found: ${host.name}:${rSrc.path}`);
@@ -740,7 +850,7 @@ export async function remoteSync(
         deleted++;
       }
     }
-    return { created, updated, deleted, unchanged, bytes };
+    return { created, updated, deleted, unchanged, bytes, via: xfer.via };
   } finally {
     xfer.close();
   }

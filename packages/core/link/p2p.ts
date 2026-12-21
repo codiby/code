@@ -21,10 +21,10 @@ import { ChannelDecoder, encodeForChannel, rtcMessage, sdpFingerprint } from './
 import { decodeFrame, encodeFrame, type Frame, type FrameOf } from './protocol';
 import { FrameServer, type LinkedBridge } from './serve';
 
-type Ndc = typeof import('node-datachannel');
+export type Ndc = typeof import('node-datachannel');
 let ndc: Ndc | null | undefined;
 
-async function loadNdc(): Promise<Ndc | null> {
+export async function loadNdc(): Promise<Ndc | null> {
   if (ndc !== undefined) return ndc;
   try {
     const mod = await import('node-datachannel');

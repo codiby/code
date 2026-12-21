@@ -8,6 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, w
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { startTestBridge, type TestBridge } from '../api/test-bridge';
+import { generateKeyPair } from '../link/keys';
 import {
   parseEndpoint,
   remoteCopy,
@@ -22,6 +23,7 @@ let hub: TestBridge;
 let host: TestBridge;
 let hostId = '';
 let access: HubAccess;
+let p2pAccess: HubAccess;
 let workDir: string;
 
 const localCode = async (kind: string) =>
@@ -50,6 +52,22 @@ beforeAll(async () => {
     body: JSON.stringify({ code: devCode, name: 'TestCLI', kind: 'native' }),
   })).json()) as { token: string };
   access = { hubUrl: hub.base, token: dev.token };
+
+  // A second desktop CLI device with an Ed25519 keypair, enrolled before the host
+  // links so the host trusts it for direct P2P WebRTC channels.
+  const cliKey = generateKeyPair();
+  const p2pDev = (await (await fetch(`${hub.base}/hub/devices/enroll`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ code: await localCode('device'), name: 'TestP2PCLI', kind: 'native', publicKey: cliKey.publicKey }),
+  })).json()) as { token: string; deviceId: string };
+  p2pAccess = {
+    hubUrl: hub.base,
+    token: p2pDev.token,
+    deviceId: p2pDev.deviceId,
+    publicKey: cliKey.publicKey,
+    privateKeyPem: cliKey.privateKeyPem,
+  };
 
   const linkRes = await hostPost('/hub/link', { hubUrl: hub.base, code: await localCode('host'), name: 'Ryzen9' });
   hostId = ((await linkRes.json()) as { hostId: string }).hostId;
@@ -171,7 +189,7 @@ describe('remote cp (scp) & sync (rsync) over hub', () => {
     const second = await remoteSync(access, srcDir, `ryzen:${dstDir}`, {
       excludes: ['node_modules', '*.log'],
     });
-    expect(second).toEqual({ created: 0, updated: 0, deleted: 0, unchanged: 2, bytes: 0 });
+    expect(second).toEqual({ created: 0, updated: 0, deleted: 0, unchanged: 2, bytes: 0, via: 'hub' });
 
     // 3. Modify one file, add one file, delete one file.
     writeFileSync(join(srcDir, 'keep.txt'), 'v2-changed');
@@ -221,4 +239,44 @@ describe('remote cp (scp) & sync (rsync) over hub', () => {
       expect((await hostPost('/hub/permissions/update', { write: true })).status).toBe(200);
     }
   });
+});
+
+describe('direct P2P upgrade for CLI exec, cp, and sync', () => {
+  test('exec, large binary cp, and sync run directly over P2P when trusted, and respect --relay', async () => {
+    const execRes = await runRemoteExec(p2pAccess, hostId, 'echo direct-p2p-ok');
+    expect(execRes.exitCode).toBe(0);
+    expect(execRes.stdout.trim()).toBe('direct-p2p-ok');
+    expect(execRes.via).toBe('p2p');
+
+    const relayRes = await runRemoteExec(p2pAccess, hostId, 'echo via-hub-ok', { preferP2P: false });
+    expect(relayRes.exitCode).toBe(0);
+    expect(relayRes.stdout.trim()).toBe('via-hub-ok');
+    expect(relayRes.via).toBe('hub');
+
+    const srcFile = join(workDir, 'p2p-big.bin');
+    const remoteFile = join(workDir, 'p2p-big-remote.bin');
+    const pulledFile = join(workDir, 'p2p-big-pulled.bin');
+    const payload = Buffer.alloc(320_000);
+    for (let i = 0; i < payload.length; i++) payload[i] = (i * 17 + 3) & 0xff;
+    writeFileSync(srcFile, payload);
+
+    const push = await remoteCopy(p2pAccess, srcFile, `ryzen:${remoteFile}`);
+    expect(push.via).toBe('p2p');
+    expect(push.bytes).toBe(payload.length);
+    expect(sha256File(remoteFile)).toBe(sha256File(srcFile));
+
+    const pull = await remoteCopy(p2pAccess, `ryzen:${remoteFile}`, pulledFile);
+    expect(pull.via).toBe('p2p');
+    expect(pull.bytes).toBe(payload.length);
+    expect(sha256File(pulledFile)).toBe(sha256File(srcFile));
+
+    const syncSrc = join(workDir, 'p2p-sync-src');
+    const syncDst = join(workDir, 'p2p-sync-dst');
+    mkdirSync(syncSrc, { recursive: true });
+    writeFileSync(join(syncSrc, 'hello.txt'), 'p2p-sync-content');
+    const syncStats = await remoteSync(p2pAccess, syncSrc, `ryzen:${syncDst}`);
+    expect(syncStats.via).toBe('p2p');
+    expect(syncStats.created).toBe(1);
+    expect(readFileSync(join(syncDst, 'hello.txt'), 'utf8')).toBe('p2p-sync-content');
+  }, 30_000);
 });

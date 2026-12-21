@@ -42,10 +42,19 @@ beforeAll(async () => {
 afterAll(() => { a?.stop(); b?.stop(); hub?.stop(); });
 
 describe('hub hosts as desktop remotes', () => {
-  test('the host gets its own desktop access over the link', async () => {
-    await waitFor(async () => existsSync(join(a.home, 'data', 'hub-desktop.json')), 'the desktop token');
-    const devices = await (await fetch(`${a.base}/remotes`)).json();
-    void devices;
+  test('the host gets its own desktop access with Ed25519 keys over the link', async () => {
+    const file = join(a.home, 'data', 'hub-desktop.json');
+    await waitFor(async () => existsSync(file), 'the desktop token');
+    const desktop = JSON.parse(readFileSync(file, 'utf8')) as {
+      token?: string;
+      deviceId?: string;
+      publicKey?: string;
+      privateKeyPem?: string;
+    };
+    expect(desktop.token).toBeTruthy();
+    expect(desktop.deviceId).toBeTruthy();
+    expect(desktop.publicKey).toBeTruthy();
+    expect(desktop.privateKeyPem).toContain('BEGIN PRIVATE KEY');
   });
 
   test('the other host shows up as a remote and opens through a local proxy', async () => {
@@ -69,6 +78,34 @@ describe('hub hosts as desktop remotes', () => {
       ws.onerror = () => reject(new Error('ws failed'));
     });
     expect(first.type).toBe('welcome');
+    ws.close();
+  }, 60_000);
+
+  test('upgrades the remote proxy and TCP port forwards to direct P2P', async () => {
+    // Ensure host B trusts host A's desktop Ed25519 key (handles any link ordering).
+    const bToken = readFileSync(join(b.home, 'data', 'ui-mobile-token'), 'utf8').trim();
+    const trustRes = await fetch(`${b.base}/hub/trust/refresh`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${bToken}` },
+    });
+    expect(trustRes.status).toBe(200);
+
+    const { port } = await (await fetch(`${a.base}/remote-tunnels/hub_${bHostId}/acquire`, { method: 'POST' })).json() as { port: number };
+
+    // Poll until background WebRTC negotiation upgrades HTTP requests to direct P2P.
+    const transport = await waitFor(async () => {
+      const res = await fetch(`http://127.0.0.1:${port}/health`);
+      return res.headers.get('x-codiby-transport') === 'p2p' ? 'p2p' : null;
+    }, 'direct P2P upgrade', 20_000);
+    expect(transport).toBe('p2p');
+
+    // /ws now opens directly over the P2P DataChannel.
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    const welcome = await new Promise<{ type: string }>((resolve, reject) => {
+      ws.onmessage = (e) => resolve(JSON.parse(String(e.data)));
+      ws.onerror = () => reject(new Error('p2p ws failed'));
+    });
+    expect(welcome.type).toBe('welcome');
     ws.close();
   }, 60_000);
 

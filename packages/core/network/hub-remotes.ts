@@ -14,6 +14,7 @@
 import type { Server, ServerWebSocket, Socket, TCPSocketListener } from 'bun';
 import { loadNodeConfig } from '../config/node';
 import { desktopDevice, onDesktopDevice } from '../link/desktop';
+import { P2PClientPool, type DirectSocket } from '../link/p2p-client';
 import { log, logError } from '../lib/logger';
 import type { Remote } from '../types';
 import { TcpWriteQueue } from './hub-tcp-tunnel';
@@ -21,13 +22,34 @@ import { TcpWriteQueue } from './hub-tcp-tunnel';
 export const HUB_REMOTE_PREFIX = 'hub_';
 export const isHubRemote = (id: string) => id.startsWith(HUB_REMOTE_PREFIX);
 
-interface HubHost { id: string; name: string; status: string }
+interface HubHost { id: string; name: string; status: string; publicKey?: string }
 
 const COLORS = ['blue', 'violet', 'amber', 'green', 'pink', 'cyan'];
 let hosts: HubHost[] = [];
 /** Identities learned through each hub remote (`pinRemoteHost`), in memory only. */
 const pinned = new Map<string, string>();
 const changeListeners = new Set<() => void>();
+const p2pPool = new P2PClientPool();
+
+function maybeUpgradeP2P(hostId: string): void {
+  const device = desktopDevice();
+  if (!device?.privateKeyPem) return;
+  const host = hosts.find((h) => h.id === hostId);
+  if (!host || host.status !== 'online' || !host.publicKey) return;
+  p2pPool.ensure({
+    hubUrl: device.hubUrl,
+    token: device.token,
+    hostId,
+    hostName: host.name,
+    hostPublicKey: host.publicKey,
+    privateKeyPem: device.privateKeyPem,
+  });
+}
+
+export function hubRemoteTransport(remoteId: string): 'p2p' | 'hub' {
+  const hostId = remoteId.slice(HUB_REMOTE_PREFIX.length);
+  return p2pPool.get(hostId) ? 'p2p' : 'hub';
+}
 
 export function onHubRemotesChange(fn: () => void): () => void {
   changeListeners.add(fn);
@@ -71,14 +93,25 @@ async function hubFetch(path: string, init: RequestInit = {}): Promise<Response>
 }
 
 export async function refreshHubRemotes(): Promise<void> {
-  if (!desktopDevice()) { if (hosts.length) { hosts = []; notify(); } return; }
+  if (!desktopDevice()) { if (hosts.length) { hosts = []; p2pPool.closeAll(); notify(); } return; }
   try {
     const res = await hubFetch('/hosts');
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const next = ((await res.json()) as { hosts: HubHost[] }).hosts.map(({ id, name, status }) => ({ id, name, status }));
+    const prevById = new Map(hosts.map((h) => [h.id, h]));
+    const next = ((await res.json()) as { hosts: HubHost[] }).hosts.map(({ id, name, status, publicKey }) => ({ id, name, status, ...(publicKey ? { publicKey } : {}) }));
     const changed = JSON.stringify(next) !== JSON.stringify(hosts);
     hosts = next;
-    for (const h of hosts) setTunnelStatus(`${HUB_REMOTE_PREFIX}${h.id}`, h.status === 'online' ? 'online' : 'offline', h.status === 'online' ? null : `${h.name} is ${h.status}`);
+    for (const h of hosts) {
+      const remoteId = `${HUB_REMOTE_PREFIX}${h.id}`;
+      setTunnelStatus(remoteId, h.status === 'online' ? 'online' : 'offline', h.status === 'online' ? null : `${h.name} is ${h.status}`);
+      const active = proxies.has(remoteId) || (hubForwards.get(remoteId)?.size ?? 0) > 0;
+      if (h.status === 'online') {
+        if (prevById.get(h.id)?.status !== 'online') p2pPool.resetBackoff(h.id);
+        if (active) maybeUpgradeP2P(h.id);
+      } else {
+        p2pPool.close(h.id);
+      }
+    }
     if (changed) notify();
   } catch (err) {
     logError(`[hub-remotes] cannot list the hub's hosts: ${err instanceof Error ? err.message : err}`);
@@ -132,7 +165,9 @@ function setTunnelStatus(remoteId: string, status: Status, lastError: string | n
 const PEER_PATHS: Record<string, string> = { '/peer/tools': '/hub/peer/tools', '/peer/projects': '/hub/peer/projects' };
 const PASS_HEADERS = ['accept', 'content-type', 'x-session-id', 'x-codiby-client'];
 
-interface WsData { hostId: string; query: string; upstream: WebSocket | null; queue: (string | Uint8Array)[] }
+type UpstreamSocket = WebSocket | DirectSocket;
+
+interface WsData { hostId: string; query: string; upstream: UpstreamSocket | null; queue: (string | Uint8Array)[] }
 
 function startProxy(p: Proxy): Server<unknown> {
   const server = Bun.serve<WsData>({
@@ -152,14 +187,38 @@ function startProxy(p: Proxy): Server<unknown> {
       const path = PEER_PATHS[url.pathname] ?? url.pathname;
       const headers: Record<string, string> = {};
       for (const h of PASS_HEADERS) { const v = req.headers.get(h); if (v) headers[h] = v; }
+      const method = req.method === 'GET' || req.method === 'HEAD' ? 'GET' : 'POST';
+      const bodyBytes = method === 'GET' ? undefined : new Uint8Array(await req.arrayBuffer());
+      const direct = p2pPool.get(p.hostId);
+      if (direct) {
+        try {
+          const res = await direct.request({ method, path, query, headers, body: bodyBytes, signal: AbortSignal.timeout(120_000) });
+          return new Response(res.body, {
+            status: res.status,
+            headers: {
+              'content-type': res.headers.get('content-type') ?? 'application/json',
+              'x-codiby-transport': 'p2p',
+            },
+          });
+        } catch {
+          // Direct P2P channel closed or failed; fall back transparently to the hub.
+        }
+      }
+      maybeUpgradeP2P(p.hostId);
       try {
         const res = await hubFetch(`/hosts/${encodeURIComponent(p.hostId)}/api${path}${query}`, {
-          method: req.method === 'GET' || req.method === 'HEAD' ? 'GET' : 'POST',
+          method,
           headers,
-          body: req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer(),
+          body: bodyBytes,
           signal: AbortSignal.timeout(120_000),
         });
-        return new Response(res.body, { status: res.status, headers: { 'content-type': res.headers.get('content-type') ?? 'application/json' } });
+        return new Response(res.body, {
+          status: res.status,
+          headers: {
+            'content-type': res.headers.get('content-type') ?? 'application/json',
+            'x-codiby-transport': 'hub',
+          },
+        });
       } catch (err) {
         return Response.json({ error: `hub: ${err instanceof Error ? err.message : err}` }, { status: 502 });
       }
@@ -168,17 +227,29 @@ function startProxy(p: Proxy): Server<unknown> {
       open(ws: ServerWebSocket<WsData>) {
         const device = desktopDevice();
         if (!device) return ws.close(1011, 'no hub access');
-        const sep = ws.data.query ? '&' : '?';
-        const up = new WebSocket(`${device.hubUrl.replace(/^http/, 'ws')}/hosts/${encodeURIComponent(ws.data.hostId)}/ws${ws.data.query}${sep}t=${encodeURIComponent(device.token)}`);
+        const direct = p2pPool.get(ws.data.hostId);
+        let up: UpstreamSocket;
+        if (direct) {
+          up = direct.openSocket('/ws', ws.data.query);
+        } else {
+          maybeUpgradeP2P(ws.data.hostId);
+          const sep = ws.data.query ? '&' : '?';
+          up = new WebSocket(`${device.hubUrl.replace(/^http/, 'ws')}/hosts/${encodeURIComponent(ws.data.hostId)}/ws${ws.data.query}${sep}t=${encodeURIComponent(device.token)}`);
+        }
         ws.data.upstream = up;
         up.onopen = () => { for (const m of ws.data.queue.splice(0)) up.send(m); };
-        up.onmessage = (e) => { try { ws.send(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer)); } catch {} };
-        up.onclose = (e) => { try { ws.close(e.code >= 3000 ? e.code : 1000, e.reason); } catch {} };
+        up.onmessage = (e: { data: unknown }) => {
+          try {
+            const d = e.data;
+            ws.send(typeof d === 'string' ? d : d instanceof Uint8Array ? d : new Uint8Array(d as ArrayBuffer));
+          } catch {}
+        };
+        up.onclose = (e: { code: number; reason: string }) => { try { ws.close(e.code >= 3000 ? e.code : 1000, e.reason); } catch {} };
       },
       message(ws: ServerWebSocket<WsData>, message) {
         const up = ws.data.upstream;
         const m = typeof message === 'string' ? message : new Uint8Array(message);
-        if (up?.readyState === WebSocket.OPEN) up.send(m); else ws.data.queue.push(m);
+        if (up?.readyState === 1) up.send(m); else ws.data.queue.push(m);
       },
       close(ws: ServerWebSocket<WsData>) {
         try { ws.data.upstream?.close(); } catch {}
@@ -203,6 +274,7 @@ export function acquireHubTunnel(remoteId: string): { localTunnelPort: number } 
   p.server ??= startProxy(p);
   const host = hosts.find((h) => h.id === hostId);
   setTunnelStatus(remoteId, host?.status === 'online' ? 'online' : 'offline', host?.status === 'online' ? null : `${host?.name ?? 'host'} is ${host?.status ?? 'unknown'}`);
+  maybeUpgradeP2P(hostId);
   return { localTunnelPort: p.server.port! };
 }
 
@@ -220,6 +292,7 @@ export function closeHubTunnel(remoteId: string): void {
   if (!p) return;
   if (p.grace) clearTimeout(p.grace);
   p.server?.stop(true);
+  p2pPool.close(p.hostId);
   proxies.delete(remoteId);
   statusSink(remoteId, 'idle', null);
 }
@@ -252,7 +325,7 @@ export async function probeHubRemote(remoteId: string): Promise<{ ok: true; brid
 // ---------------------------------------------------------------------------
 
 interface HubForwardConn {
-  ws: WebSocket;
+  ws: UpstreamSocket;
   writer: TcpWriteQueue;
   pendingOut: Uint8Array[];
   closed: boolean;
@@ -280,10 +353,18 @@ function listenHubForward(hostId: string, remotePort: number, port: number, sock
           try { socket.end(); } catch {}
           return;
         }
-        const ws = new WebSocket(
-          `${device.hubUrl.replace(/^http/, 'ws')}/hosts/${encodeURIComponent(hostId)}/tcp?port=${remotePort}&t=${encodeURIComponent(device.token)}`,
-        );
-        ws.binaryType = 'arraybuffer';
+        const direct = p2pPool.get(hostId);
+        let ws: UpstreamSocket;
+        if (direct) {
+          ws = direct.openSocket('/tcp/ws', `?port=${remotePort}`);
+        } else {
+          maybeUpgradeP2P(hostId);
+          const hubWs = new WebSocket(
+            `${device.hubUrl.replace(/^http/, 'ws')}/hosts/${encodeURIComponent(hostId)}/tcp?port=${remotePort}&t=${encodeURIComponent(device.token)}`,
+          );
+          hubWs.binaryType = 'arraybuffer';
+          ws = hubWs;
+        }
         const state: HubForwardConn = { ws, writer: new TcpWriteQueue(socket), pendingOut: [], closed: false };
         socket.data = state;
         sockets.add(socket);
@@ -297,7 +378,7 @@ function listenHubForward(hostId: string, remotePort: number, port: number, sock
             ws.send(chunk);
           }
         };
-        ws.onmessage = (e) => {
+        ws.onmessage = (e: { data: unknown }) => {
           if (state.closed) return;
           const bytes = e.data instanceof ArrayBuffer
             ? new Uint8Array(e.data)
@@ -321,7 +402,7 @@ function listenHubForward(hostId: string, remotePort: number, port: number, sock
         const state = socket.data;
         if (!state || state.closed) return;
         const copy = new Uint8Array(data);
-        if (state.ws.readyState === WebSocket.OPEN) {
+        if (state.ws.readyState === 1) {
           state.ws.send(copy);
         } else {
           state.pendingOut.push(copy);
@@ -415,6 +496,7 @@ export async function addHubPortForward(
   const localPort = listener.port;
   const key = `${localPort}:${remotePort}`;
   map.set(key, { localPort, remotePort, label, listener, sockets });
+  maybeUpgradeP2P(hostId);
   log(`[hub-remotes:${remoteId}] forward +L 127.0.0.1:${localPort} -> ${hostId}:127.0.0.1:${remotePort}`);
   return { localPort };
 }

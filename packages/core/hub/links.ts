@@ -199,8 +199,8 @@ export class HostLink {
         return;
       case 'device.request': {
         // The host's own desktop app: reaches the other hosts as a device.
-        const { device, token } = enrollHostDesktop(this.hostId, frame.name);
-        audit(`host:${this.hostId}`, 'device.desktop', this.hostId, { deviceId: device.id });
+        const { device, token } = enrollHostDesktop(this.hostId, frame.name, frame.publicKey);
+        audit(`host:${this.hostId}`, 'device.desktop', this.hostId, { deviceId: device.id, hasKey: device.hasKey });
         this.send({ t: 'device.issued', token, deviceId: device.id });
         return;
       }

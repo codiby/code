@@ -113,7 +113,7 @@ export const frameSchema = z.discriminatedUnion('t', [
   z.object({ t: z.literal('rtc.close'), sid: z.string(), reason: z.string().optional() }),
   z.object({ t: z.literal('rtc.error'), sid: z.string(), error: z.string() }),
   /** A host asks for a device token for its own desktop app (link/desktop.ts). */
-  z.object({ t: z.literal('device.request'), name: z.string() }),
+  z.object({ t: z.literal('device.request'), name: z.string(), publicKey: z.string().optional() }),
   z.object({ t: z.literal('device.issued'), token: z.string(), deviceId: z.string() }),
   z.object({ t: z.literal('ping'), at: z.number() }),
   z.object({ t: z.literal('pong'), at: z.number() }),

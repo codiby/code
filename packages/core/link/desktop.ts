@@ -13,15 +13,19 @@ import { join } from 'path';
 import { CODIBY_DIR } from '../config/config';
 import { loadNodeConfig } from '../config/node';
 import { log } from '../lib/logger';
+import { generateKeyPair, type KeyPair } from './keys';
 
 export interface DesktopDevice {
   hubUrl: string;
   token: string;
   deviceId: string;
+  publicKey?: string;
+  privateKeyPem?: string;
 }
 
 const FILE = join(CODIBY_DIR, 'hub-desktop.json');
 let cached: DesktopDevice | null | undefined;
+let pendingKey: KeyPair | null = null;
 const listeners = new Set<() => void>();
 
 export function desktopDevice(): DesktopDevice | null {
@@ -38,15 +42,25 @@ export function onDesktopDevice(fn: () => void): () => void {
   return () => listeners.delete(fn);
 }
 
-/** On every link: ask for a token if this hub has not given one yet. */
-export function desktopRequest(): { t: 'device.request'; name: string } | null {
-  return desktopDevice() ? null : { t: 'device.request', name: `Desktop · ${hostname()}` };
+/** On every link: ask for a token + Ed25519 key enrollment if missing or legacy (no key). */
+export function desktopRequest(): { t: 'device.request'; name: string; publicKey: string } | null {
+  const existing = desktopDevice();
+  if (existing?.publicKey && existing.privateKeyPem) return null;
+  pendingKey ??= generateKeyPair();
+  return { t: 'device.request', name: `Desktop · ${hostname()}`, publicKey: pendingKey.publicKey };
 }
 
 export function saveDesktopDevice(token: string, deviceId: string): void {
   const hub = loadNodeConfig().hub;
   if (!hub) return;
-  cached = { hubUrl: hub.url, token, deviceId };
+  const key = pendingKey;
+  pendingKey = null;
+  cached = {
+    hubUrl: hub.url,
+    token,
+    deviceId,
+    ...(key ? { publicKey: key.publicKey, privateKeyPem: key.privateKeyPem } : {}),
+  };
   mkdirSync(CODIBY_DIR, { recursive: true });
   writeFileSync(FILE, JSON.stringify(cached), { mode: 0o600 });
   log('[hub-link] the desktop app can reach the other hosts through the hub');

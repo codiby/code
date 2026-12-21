@@ -44,7 +44,7 @@ if [ "${1:-}" = "--setup" ]; then
 fi
 
 case "${1:-}" in
-    hosts|ssh|shell|exec|cp|scp|sync|rsync|-h|--help|help)
+    hosts|trust|ssh|shell|exec|cp|scp|sync|rsync|-h|--help|help)
         run_bun_script CODIBY_CLI_SCRIPT cli.ts cli.js "$@"
         ;;
 esac

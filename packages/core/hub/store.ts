@@ -110,13 +110,14 @@ export function setDevicePushToken(id: string, token: string | null, platform: '
 }
 
 /**
- * A host's own desktop app becomes a device (kind 'native', no signing key):
- * one per host, so asking again revokes the previous one.
+ * A host's own desktop app becomes a device (kind 'native', with an Ed25519
+ * public key for direct P2P channels when provided): one per host, so asking
+ * again revokes the previous one.
  */
-export function enrollHostDesktop(hostId: string, name: string, now = Date.now()): { device: PublicDevice; token: string } {
+export function enrollHostDesktop(hostId: string, name: string, publicKey?: string, now = Date.now()): { device: PublicDevice; token: string } {
   database.update(hubDevices).set({ revokedAt: now })
     .where(and(eq(hubDevices.hostId, hostId), eq(hubDevices.kind, 'native'), isNull(hubDevices.revokedAt))).run();
-  return enrollDevice({ name, kind: 'native', hostId }, now);
+  return enrollDevice({ name, kind: 'native', hostId, publicKey }, now);
 }
 
 /** A live device's Ed25519 public key (signed exec), or null. */
