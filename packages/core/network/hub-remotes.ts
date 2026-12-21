@@ -11,11 +11,12 @@
  * `/peer/*` ones only answer a loopback/SSH connection).
  */
 
-import type { Server, ServerWebSocket } from 'bun';
+import type { Server, ServerWebSocket, Socket, TCPSocketListener } from 'bun';
 import { loadNodeConfig } from '../config/node';
 import { desktopDevice, onDesktopDevice } from '../link/desktop';
 import { log, logError } from '../lib/logger';
 import type { Remote } from '../types';
+import { TcpWriteQueue } from './hub-tcp-tunnel';
 
 export const HUB_REMOTE_PREFIX = 'hub_';
 export const isHubRemote = (id: string) => id.startsWith(HUB_REMOTE_PREFIX);
@@ -214,6 +215,7 @@ export function releaseHubTunnel(remoteId: string): void {
 }
 
 export function closeHubTunnel(remoteId: string): void {
+  closeAllHubForwards(remoteId);
   const p = proxies.get(remoteId);
   if (!p) return;
   if (p.grace) clearTimeout(p.grace);
@@ -243,4 +245,194 @@ export async function probeHubRemote(remoteId: string): Promise<{ ok: true; brid
   } catch (err) {
     return { ok: false, reason: err instanceof Error ? err.message : String(err) };
   }
+}
+
+// ---------------------------------------------------------------------------
+// Port forwarding over the hub link (equivalent to `ssh -L`)
+// ---------------------------------------------------------------------------
+
+interface HubForwardConn {
+  ws: WebSocket;
+  writer: TcpWriteQueue;
+  pendingOut: Uint8Array[];
+  closed: boolean;
+}
+
+interface HubForward {
+  localPort: number;
+  remotePort: number;
+  label?: string;
+  listener: TCPSocketListener<HubForwardConn | undefined>;
+  sockets: Set<Socket<HubForwardConn | undefined>>;
+}
+
+/** remoteId -> (`${localPort}:${remotePort}` -> HubForward) */
+const hubForwards = new Map<string, Map<string, HubForward>>();
+
+function listenHubForward(hostId: string, remotePort: number, port: number, sockets: Set<Socket<HubForwardConn | undefined>>): TCPSocketListener<HubForwardConn | undefined> {
+  return Bun.listen<HubForwardConn | undefined>({
+    hostname: '127.0.0.1',
+    port,
+    socket: {
+      open(socket) {
+        const device = desktopDevice();
+        if (!device) {
+          try { socket.end(); } catch {}
+          return;
+        }
+        const ws = new WebSocket(
+          `${device.hubUrl.replace(/^http/, 'ws')}/hosts/${encodeURIComponent(hostId)}/tcp?port=${remotePort}&t=${encodeURIComponent(device.token)}`,
+        );
+        ws.binaryType = 'arraybuffer';
+        const state: HubForwardConn = { ws, writer: new TcpWriteQueue(socket), pendingOut: [], closed: false };
+        socket.data = state;
+        sockets.add(socket);
+
+        ws.onopen = () => {
+          if (state.closed) {
+            try { ws.close(); } catch {}
+            return;
+          }
+          for (const chunk of state.pendingOut.splice(0)) {
+            ws.send(chunk);
+          }
+        };
+        ws.onmessage = (e) => {
+          if (state.closed) return;
+          const bytes = e.data instanceof ArrayBuffer
+            ? new Uint8Array(e.data)
+            : e.data instanceof Uint8Array
+            ? e.data
+            : new TextEncoder().encode(String(e.data));
+          state.writer.write(bytes);
+        };
+        ws.onclose = () => {
+          if (state.closed) return;
+          state.closed = true;
+          state.writer.end();
+        };
+        ws.onerror = () => {
+          if (state.closed) return;
+          state.closed = true;
+          state.writer.end();
+        };
+      },
+      data(socket, data) {
+        const state = socket.data;
+        if (!state || state.closed) return;
+        const copy = new Uint8Array(data);
+        if (state.ws.readyState === WebSocket.OPEN) {
+          state.ws.send(copy);
+        } else {
+          state.pendingOut.push(copy);
+        }
+      },
+      drain(socket) {
+        socket.data?.writer.drain();
+      },
+      end(socket) {
+        sockets.delete(socket);
+        const state = socket.data;
+        if (state && !state.closed) {
+          state.closed = true;
+          state.pendingOut.length = 0;
+          try { state.ws.close(1000); } catch {}
+        }
+      },
+      close(socket) {
+        sockets.delete(socket);
+        const state = socket.data;
+        if (state && !state.closed) {
+          state.closed = true;
+          state.pendingOut.length = 0;
+          try { state.ws.close(1000); } catch {}
+        }
+      },
+      error(socket) {
+        sockets.delete(socket);
+        const state = socket.data;
+        if (state && !state.closed) {
+          state.closed = true;
+          state.pendingOut.length = 0;
+          try { state.ws.close(1011); } catch {}
+        }
+      },
+    },
+  });
+}
+
+function stopHubForward(fwd: HubForward): void {
+  try { fwd.listener.stop(true); } catch {}
+  for (const sock of fwd.sockets) {
+    const state = sock.data;
+    if (state && !state.closed) {
+      state.closed = true;
+      state.pendingOut.length = 0;
+      try { state.ws.close(1000); } catch {}
+    }
+    try { sock.end(); } catch {}
+  }
+  fwd.sockets.clear();
+}
+
+function closeAllHubForwards(remoteId: string): void {
+  const map = hubForwards.get(remoteId);
+  if (!map) return;
+  for (const fwd of map.values()) stopHubForward(fwd);
+  hubForwards.delete(remoteId);
+}
+
+/** Opens a local loopback listener on this machine that tunnels TCP over the hub to `127.0.0.1:<remotePort>` on the remote host. */
+export async function addHubPortForward(
+  remoteId: string,
+  remotePort: number,
+  localPortHint: number | null,
+  label?: string,
+): Promise<{ localPort: number }> {
+  if (!desktopDevice()) throw new Error('This bridge has no hub access for port forwarding');
+  const hostId = remoteId.slice(HUB_REMOTE_PREFIX.length);
+  let map = hubForwards.get(remoteId);
+  if (!map) {
+    map = new Map();
+    hubForwards.set(remoteId, map);
+  }
+  for (const existing of map.values()) {
+    if (existing.remotePort === remotePort && (localPortHint == null || existing.localPort === localPortHint)) {
+      return { localPort: existing.localPort };
+    }
+  }
+  const sockets = new Set<Socket<HubForwardConn | undefined>>();
+  let listener: TCPSocketListener<HubForwardConn | undefined>;
+  if (localPortHint != null) {
+    listener = listenHubForward(hostId, remotePort, localPortHint, sockets);
+  } else {
+    try {
+      listener = listenHubForward(hostId, remotePort, remotePort, sockets);
+    } catch {
+      listener = listenHubForward(hostId, remotePort, 0, sockets);
+    }
+  }
+  const localPort = listener.port;
+  const key = `${localPort}:${remotePort}`;
+  map.set(key, { localPort, remotePort, label, listener, sockets });
+  log(`[hub-remotes:${remoteId}] forward +L 127.0.0.1:${localPort} -> ${hostId}:127.0.0.1:${remotePort}`);
+  return { localPort };
+}
+
+export async function removeHubPortForward(remoteId: string, localPort: number, remotePort: number): Promise<void> {
+  const map = hubForwards.get(remoteId);
+  if (!map) return;
+  const key = `${localPort}:${remotePort}`;
+  const fwd = map.get(key);
+  if (!fwd) return;
+  stopHubForward(fwd);
+  map.delete(key);
+  if (map.size === 0) hubForwards.delete(remoteId);
+  log(`[hub-remotes:${remoteId}] forward -L ${localPort}:${remotePort}`);
+}
+
+export function listHubForwards(remoteId: string): Array<{ localPort: number; remotePort: number; label?: string }> {
+  const map = hubForwards.get(remoteId);
+  if (!map) return [];
+  return [...map.values()].map(({ localPort, remotePort, label }) => ({ localPort, remotePort, ...(label ? { label } : {}) }));
 }

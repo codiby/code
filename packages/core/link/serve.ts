@@ -54,7 +54,7 @@ export class LinkedSocket {
 
 interface Channel {
   socket: LinkedSocket;
-  toHub: CreditSender<FrameOf<'ws.data'>>;
+  toHub: CreditSender<Frame>;
 }
 
 export interface FrameServerOptions {
@@ -199,6 +199,25 @@ export class FrameServer {
     if (path === '/ws') return { type: 'frontend', origin: describeClientOrigin(null, this.opts.via, null), openSessionsOnly: params.get('sessions') === 'open', viaHub: true };
     if (path === '/dictation/ws') return { type: 'dictation', sampleRate: parseSampleRate(params.get('sample_rate')), viaHub: true };
     if (path === '/phone/ws') return { type: 'phone', viaHub: true };
+    if (path === '/tcp/ws') {
+      const port = Number(params.get('port'));
+      if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
+      return { type: 'tcp-tunnel', port, viaHub: true };
+    }
+    if (path === '/shell/ws') {
+      return {
+        type: 'remote-shell',
+        cwd: params.get('cwd'),
+        cols: Number(params.get('cols')) || undefined,
+        rows: Number(params.get('rows')) || undefined,
+        cmd: params.get('cmd'),
+        tty: params.get('tty') === '1',
+        viaHub: true,
+      };
+    }
+    if (path === '/xfer/ws') {
+      return { type: 'remote-xfer', canWrite: () => hostAllows(this.opts.permissions(), 'write'), viaHub: true };
+    }
     return null;
   }
 
@@ -210,13 +229,23 @@ export class FrameServer {
       return;
     }
     const ch = f.ch;
-    const toHub = new CreditSender<FrameOf<'ws.data'>>((frame) => this.send(frame));
+    let closing = false;
+    const toHub = new CreditSender<Frame>((frame) => {
+      this.send(frame);
+      if (frame.t === 'ws.close') {
+        this.channels.delete(ch);
+        this.reassembler.forget(ch);
+      }
+    });
     const socket = new LinkedSocket(
       data,
       (message) => { for (const { frame, bytes } of wsDataFrames(ch, message)) toHub.send(frame, bytes); },
       (code, reason) => {
-        if (!this.channels.delete(ch)) return;
-        this.send({ t: 'ws.close', ch, ...(code ? { code } : {}), ...(reason ? { reason } : {}) });
+        if (closing || !this.channels.has(ch)) return;
+        closing = true;
+        // Queue `ws.close` behind any credit-paced `ws.data` frames so large
+        // payloads finish delivering before the channel closes.
+        toHub.send({ t: 'ws.close', ch, ...(code ? { code } : {}), ...(reason ? { reason } : {}) }, 0);
         this.bridge.websocket.close?.(socket as any, code ?? 1000, reason ?? '');
       },
     );

@@ -1,9 +1,10 @@
 #!/bin/bash
-# codiby — spawn a new Codiby Code session in the given directory.
+# codiby — open a Codiby Code session, configure a host, or run remote hub commands.
 #
 # Usage:
-#   codiby [path]          # path defaults to "."
-#   codiby --setup [...]   # role, agents and hub link (scripts/setup.ts)
+#   codiby [path]                        # path defaults to "."
+#   codiby --setup [...]                 # role, agents and hub link (scripts/setup.ts)
+#   codiby hosts|ssh|shell|exec|cp|sync  # remote hub CLI (scripts/cli.ts)
 #
 # Looks for a running bridge server (LaunchAgent or app-spawned sidecar). If
 # none is healthy, launches the desktop app — which spawns its own sidecar —
@@ -11,31 +12,42 @@
 # the foreground.
 set -euo pipefail
 
-if [ "${1:-}" = "--setup" ]; then
-    shift
-    # The installer: CODIBY_SETUP_SCRIPT (the hub's Docker image), the repo's
-    # scripts/setup.ts next to this script (resolving symlinks), or the copy
-    # bundled in the macOS app, whose bridge is the app's own sidecar.
-    SELF="$0"
+run_bun_script() {
+    local env_var="$1" repo_name="$2" bundle_name="$3"
+    shift 3
+    local SELF="$0"
     while [ -L "$SELF" ]; do
+        local LINK
         LINK="$(readlink "$SELF")"
         case "$LINK" in /*) SELF="$LINK" ;; *) SELF="$(dirname "$SELF")/$LINK" ;; esac
     done
-    APP_RES="/Applications/Codiby Code.app/Contents/Resources"
-    SETUP="${CODIBY_SETUP_SCRIPT:-}"
-    for candidate in "$(cd "$(dirname "$SELF")" && pwd)/setup.ts" "$APP_RES/setup.js"; do
-        [ -z "$SETUP" ] && [ -f "$candidate" ] && SETUP="$candidate"
+    local APP_RES="/Applications/Codiby Code.app/Contents/Resources"
+    local SCRIPT="${!env_var:-}"
+    for candidate in "$(cd "$(dirname "$SELF")" && pwd)/$repo_name" "$APP_RES/$bundle_name"; do
+        [ -z "$SCRIPT" ] && [ -f "$candidate" ] && SCRIPT="$candidate"
     done
-    if [ -z "$SETUP" ]; then
-        echo "codiby: setup not found; update Codiby Code or run scripts/setup.ts from the repo" >&2
+    if [ -z "$SCRIPT" ]; then
+        echo "codiby: $repo_name not found; update Codiby Code or run scripts/$repo_name from the repo" >&2
         exit 1
     fi
+    local BUN
     BUN="$(command -v bun || true)"
     for candidate in "$HOME/.bun/bin/bun" "$APP_RES/bun"; do
         [ -z "$BUN" ] && [ -x "$candidate" ] && BUN="$candidate"
     done
-    exec "$BUN" "$SETUP" "$@"
+    exec "$BUN" "$SCRIPT" "$@"
+}
+
+if [ "${1:-}" = "--setup" ]; then
+    shift
+    run_bun_script CODIBY_SETUP_SCRIPT setup.ts setup.js "$@"
 fi
+
+case "${1:-}" in
+    hosts|ssh|shell|exec|cp|scp|sync|rsync|-h|--help|help)
+        run_bun_script CODIBY_CLI_SCRIPT cli.ts cli.js "$@"
+        ;;
+esac
 
 TARGET="${1:-.}"
 if [ ! -d "$TARGET" ]; then

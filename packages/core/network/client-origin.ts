@@ -176,7 +176,9 @@ export function remoteViewerHosts(): string[] {
   const funnel: string[] = [];
   for (const origin of origins.values()) {
     if (!origin.remote || origin.route === 'ssh-tunnel') continue;
-    const candidate = origin.host || origin.address;
+    // `hub` and `p2p` are synthetic transport tags from link/serve.ts, not routable hostnames.
+    const host = origin.host === 'hub' || origin.host === 'p2p' ? null : origin.host;
+    const candidate = host || origin.address;
     // Funnel only carries 443 → the bridge, so `host:<port>` from it opens
     // only on tailnet devices; rank it after names that route directly.
     const bucket = origin.route === 'tailscale-funnel' ? funnel : hosts;

@@ -62,7 +62,7 @@ for required in bun server.js; do
     exit 1
   fi
 done
-for item in bun server.js setup.js rg swagger-ui-dist codex-runtime node_modules; do
+for item in bun server.js setup.js cli.js rg swagger-ui-dist codex-runtime node_modules; do
   if [ -e "$SIDECAR_DIR/$item" ]; then
     cp -R "$SIDECAR_DIR/$item" "$APP_DIR/Contents/Resources/$item"
   fi

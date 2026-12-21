@@ -50,5 +50,28 @@ export function createWebSocketsRouter(): Router {
   // Composer dictation: PCM16 in, live transcript out; see integrations/dictation.ts.
   router.get('/dictation/ws', (c) => upgradeWebSocket(c, { type: 'dictation', sampleRate: parseSampleRate(c.req.query('sample_rate') ?? null) }));
 
+  // Raw TCP port tunnel to 127.0.0.1:<port> (primarily used over the hub link;
+  // see network/hub-tcp-tunnel.ts).
+  router.get('/tcp/ws', (c) => {
+    const port = Number(c.req.query('port'));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return new Response('Invalid port', { status: 400 });
+    }
+    return upgradeWebSocket(c, { type: 'tcp-tunnel', port });
+  });
+
+  // Ephemeral remote shell / command exec (network/remote-shell.ts).
+  router.get('/shell/ws', (c) => upgradeWebSocket(c, {
+    type: 'remote-shell',
+    cwd: c.req.query('cwd') ?? null,
+    cols: Number(c.req.query('cols')) || undefined,
+    rows: Number(c.req.query('rows')) || undefined,
+    cmd: c.req.query('cmd') ?? null,
+    tty: c.req.query('tty') === '1',
+  }));
+
+  // Streaming file transfer & sync (network/remote-xfer.ts).
+  router.get('/xfer/ws', (c) => upgradeWebSocket(c, { type: 'remote-xfer' }));
+
   return router;
 }

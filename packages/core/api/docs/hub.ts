@@ -420,6 +420,32 @@ export const hubDocs: RouteDocs = {
     description: 'For clients that build `<api base>/ws` from a host\'s `/hosts/{id}/api` base.',
     websocket: true,
   },
+  'GET /hosts/:id/tcp': {
+    tags: ['Hub proxy'],
+    summary: 'Raw TCP port tunnel to loopback on the host (WebSocket)',
+    description: 'Carries binary TCP frames to `127.0.0.1:<port>` on the host (hub equivalent of `ssh -L`). Requires the host\'s `control` permission.',
+    query: z.object({ port: z.coerce.number().int().min(1).max(65535).describe('Loopback port on the target host.') }),
+    websocket: true,
+  },
+  'GET /hosts/:id/shell': {
+    tags: ['Hub proxy'],
+    summary: 'Ephemeral remote shell or command execution on the host (WebSocket)',
+    description: 'Opens an interactive PTY (no `cmd` or `tty=1`) or a piped command (`cmd` with tagged stdout/stderr) on the host. Requires the host\'s `control` permission.',
+    query: z.object({
+      cwd: z.string().optional().describe('Working directory on the host.'),
+      cols: z.coerce.number().int().optional(),
+      rows: z.coerce.number().int().optional(),
+      cmd: z.string().optional().describe('Command to execute; omit for an interactive login shell.'),
+      tty: z.string().optional().describe('`1` forces a PTY when `cmd` is given.'),
+    }),
+    websocket: true,
+  },
+  'GET /hosts/:id/xfer': {
+    tags: ['Hub proxy'],
+    summary: 'Streaming file transfer and incremental sync on the host (WebSocket)',
+    description: 'Powers `codiby cp` and `codiby sync` over the hub link with binary streaming and SHA-256 manifests. Read operations need `read`; mutations need `write`.',
+    websocket: true,
+  },
 };
 
 const linkStatus = z.object({

@@ -482,4 +482,35 @@ export const networkDocs: RouteDocs = {
       sample_rate: z.coerce.number().int().optional().describe('Sample rate of the PCM16 audio, 8000 to 192000 (default 16000).'),
     }),
   },
+  'GET /tcp/ws': {
+    scope: 'control',
+    tags: ['WebSockets'],
+    summary: 'Raw TCP tunnel to a loopback port on this host',
+    description: 'Bridges binary WebSocket frames to `127.0.0.1:<port>` on this host. Used by remote desktop apps forwarding ports through the hub.',
+    websocket: true,
+    query: z.object({
+      port: z.coerce.number().int().min(1).max(65535).describe('Loopback TCP port to dial on this host.'),
+    }),
+  },
+  'GET /shell/ws': {
+    scope: 'control',
+    tags: ['WebSockets'],
+    summary: 'Ephemeral remote shell or command execution',
+    description: 'Spawns an interactive PTY or piped command without creating a Codiby session. Used by `codiby ssh` / `codiby exec` over the hub.',
+    websocket: true,
+    query: z.object({
+      cwd: z.string().optional(),
+      cols: z.coerce.number().int().optional(),
+      rows: z.coerce.number().int().optional(),
+      cmd: z.string().optional(),
+      tty: z.string().optional(),
+    }),
+  },
+  'GET /xfer/ws': {
+    scope: 'read',
+    tags: ['WebSockets'],
+    summary: 'Streaming file transfer and incremental sync',
+    description: 'Supports `stat`, `manifest`, `get`, `put`, `mkdir`, and `delete` with streaming binary payloads. Write ops additionally enforce the host\'s `write` permission.',
+    websocket: true,
+  },
 };

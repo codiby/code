@@ -33,6 +33,8 @@ export interface SpawnPtyOptions {
   cols: number;
   rows: number;
   shell?: string;
+  /** Run a single command inside the PTY instead of an interactive login shell. */
+  command?: string;
   env?: Record<string, string | undefined>;
   /** When set, the PTY inherits the user's global + per-project env
    *  overrides for this session (project API keys, NODE_ENV, etc). */
@@ -132,12 +134,17 @@ export function spawnPty(opts: SpawnPtyOptions): PtyHandle | null {
   const ttyFile = isWin ? null : join(tmpdir(), `codiby-pty-${randomUUID()}`);
   let cmd: string[];
   if (isWin) {
-    cmd = opts.shell ? shellArgs : windowsShellCommand();
+    cmd = opts.command
+      ? ['powershell.exe', '-NoLogo', '-Command', opts.command]
+      : opts.shell ? shellArgs : windowsShellCommand();
   } else {
     const quote = (arg: string) => `'${arg.replaceAll("'", `'\\''`)}'`;
     // `script` copies the raw outer PTY settings to its controlling PTY.
     // Restore normal line discipline there before the interactive shell starts.
-    const shellCommand = `stty sane; tty > ${quote(ttyFile!)}; exec ${shellArgs.map(quote).join(' ')}`;
+    const execPart = opts.command
+      ? `exec ${quote(shell)} -lc ${quote(opts.command)}`
+      : `exec ${shellArgs.map(quote).join(' ')}`;
+    const shellCommand = `stty sane; tty > ${quote(ttyFile!)}; ${execPart}`;
     if (process.platform === 'darwin') {
       cmd = ['/usr/bin/script', '-q', '/dev/null', '/bin/sh', '-c', shellCommand];
     } else {

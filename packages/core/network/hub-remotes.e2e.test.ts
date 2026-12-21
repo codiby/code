@@ -71,4 +71,48 @@ describe('hub hosts as desktop remotes', () => {
     expect(first.type).toBe('welcome');
     ws.close();
   }, 60_000);
+
+  test('forwards a TCP port on host B to localhost on host A through the hub', async () => {
+    const bigPayload = 'x'.repeat(350_000);
+    const target = Bun.serve({
+      hostname: '127.0.0.1',
+      port: 0,
+      fetch(req) {
+        const url = new URL(req.url);
+        if (url.pathname === '/big') return new Response(bigPayload);
+        return Response.json({ ok: true, path: url.pathname });
+      },
+    });
+    try {
+      const remotePort = target.port!;
+      const fwdRes = await fetch(`${a.base}/remote-tunnels/hub_${bHostId}/forwards`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ remotePort, label: 'dev-server' }),
+      });
+      expect(fwdRes.status).toBe(200);
+      const { localPort } = (await fwdRes.json()) as { localPort: number };
+      expect(localPort).toBeGreaterThan(0);
+
+      // Small JSON request over the hub TCP tunnel.
+      const small = await (await fetch(`http://127.0.0.1:${localPort}/hello`)).json();
+      expect(small).toEqual({ ok: true, path: '/hello' });
+
+      // Large (> CREDIT_WINDOW) payload verifies credit flow control + clean EOF.
+      const big = await (await fetch(`http://127.0.0.1:${localPort}/big`)).text();
+      expect(big.length).toBe(bigPayload.length);
+      expect(big).toBe(bigPayload);
+
+      // Listed in active forwards, then removed cleanly.
+      const list = await (await fetch(`${a.base}/remote-tunnels/hub_${bHostId}/forwards`)).json() as { localPort: number; remotePort: number; label?: string }[];
+      expect(list).toContainEqual({ localPort, remotePort, label: 'dev-server' });
+
+      const rm = await fetch(`${a.base}/remote-tunnels/hub_${bHostId}/forwards/remove?localPort=${localPort}&remotePort=${remotePort}`, { method: 'POST' });
+      expect(rm.status).toBe(200);
+      const after = await (await fetch(`${a.base}/remote-tunnels/hub_${bHostId}/forwards`)).json() as unknown[];
+      expect(after).toEqual([]);
+    } finally {
+      target.stop(true);
+    }
+  }, 60_000);
 });

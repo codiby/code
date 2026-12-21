@@ -117,6 +117,9 @@ import { withSchemas } from './api/validate';
 import { openVoice, voiceMessage, closeVoice, speakTurnResult, setVoiceDeps, voiceStateOf } from './integrations/voice';
 import { openDictation, dictationMessage, closeDictation } from './integrations/dictation';
 import { openPhone, phoneMessage, closePhone } from './integrations/phone';
+import { closeTcpTunnel, openTcpTunnel, tcpTunnelMessage } from './network/hub-tcp-tunnel';
+import { closeRemoteShell, openRemoteShell, remoteShellMessage } from './network/remote-shell';
+import { closeRemoteXfer, openRemoteXfer, remoteXferMessage } from './network/remote-xfer';
 
 // ---------------------------------------------------------------------------
 // Startup
@@ -835,8 +838,11 @@ async function handleFrontendMessage(ws: any, rawMessage: string | ArrayBuffer) 
   const { type } = msg as { type: string };
 
   if (type === 'client_capabilities') {
-    if (msg.browserCdp === true) browserCdpClients.add(ws);
-    else browserCdpClients.delete(ws);
+    const viaHub = Boolean((ws.data as { viaHub?: boolean }).viaHub);
+    if (!viaHub) {
+      if (msg.browserCdp === true) browserCdpClients.add(ws);
+      else browserCdpClients.delete(ws);
+    }
     if (msg.remoteForward === true) remoteForwardClients.add(ws);
     else remoteForwardClients.delete(ws);
     return;
@@ -1502,6 +1508,23 @@ const websocketHandlers: WebSocketHandler<any> = {
       return;
     }
 
+    if (type === 'tcp-tunnel') {
+      openTcpTunnel(ws, (ws.data as { port: number }).port);
+      return;
+    }
+
+    if (type === 'remote-shell') {
+      const d = ws.data as { cwd?: string | null; cols?: number; rows?: number; cmd?: string | null; tty?: boolean };
+      openRemoteShell(ws, d);
+      return;
+    }
+
+    if (type === 'remote-xfer') {
+      const d = ws.data as { canWrite?: () => boolean };
+      openRemoteXfer(ws, { canWrite: d.canWrite ?? (() => true) });
+      return;
+    }
+
     // LSP WebSocket
     if (type === 'lsp') {
       const { sessionId: sid, languageId } = ws.data as any;
@@ -1539,6 +1562,21 @@ const websocketHandlers: WebSocketHandler<any> = {
 
     if (type === 'phone') {
       phoneMessage(ws, message as string | Uint8Array);
+      return;
+    }
+
+    if (type === 'tcp-tunnel') {
+      tcpTunnelMessage(ws, message as string | Uint8Array | ArrayBuffer);
+      return;
+    }
+
+    if (type === 'remote-shell') {
+      remoteShellMessage(ws, message as string | Uint8Array | ArrayBuffer);
+      return;
+    }
+
+    if (type === 'remote-xfer') {
+      remoteXferMessage(ws, message as string | Uint8Array | ArrayBuffer);
       return;
     }
 
@@ -1600,6 +1638,21 @@ const websocketHandlers: WebSocketHandler<any> = {
 
     if (type === 'phone') {
       closePhone(ws);
+      return;
+    }
+
+    if (type === 'tcp-tunnel') {
+      closeTcpTunnel(ws);
+      return;
+    }
+
+    if (type === 'remote-shell') {
+      closeRemoteShell(ws);
+      return;
+    }
+
+    if (type === 'remote-xfer') {
+      closeRemoteXfer(ws);
       return;
     }
 

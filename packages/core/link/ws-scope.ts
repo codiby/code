@@ -33,10 +33,11 @@ const SCOPES: Record<string, HostScope> = {
   terminal_input: 'local',
   terminal_resize: 'local',
 
-  // Capabilities of a desktop on this machine (CDP browser, `ssh -L`), never a phone through the hub.
-  client_capabilities: 'local',
+  // Capabilities & port-forward replies from a remote desktop app through the hub.
+  client_capabilities: 'control',
+  remote_forward_response: 'control',
+  // CDP browser replies stay local-only.
   browser_response: 'local',
-  remote_forward_response: 'local',
 };
 
 /** The scope of one frontend message (its JSON `type`); null when it isn't JSON with a type. */

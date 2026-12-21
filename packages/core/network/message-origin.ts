@@ -89,7 +89,7 @@ function where(origin: MessageOrigin): string {
     case 'lan': return `from an external host over LAN (\`${host}\`)`;
     case 'tailnet': return `from an external host over Tailscale (\`${host}\`)`;
     case 'tailscale-funnel': return `from an external host via Tailscale Funnel (\`https://${host}\`)`;
-    case 'internet': return `from an external host over the internet (\`${host}\`)`;
+    case 'internet': return host ? `from an external host over the internet (\`${host}\`)` : 'from an external host over the internet';
   }
 }
 

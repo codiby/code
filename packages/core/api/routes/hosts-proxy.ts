@@ -69,6 +69,31 @@ export function createHostsProxyRouter(): Router {
     if (blocked) return blocked;
     return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/phone/ws', query: '' });
   });
+  // Raw TCP port forward to loopback on the host (network/hub-tcp-tunnel.ts).
+  router.get('/hosts/:id/tcp', (c) => {
+    const hostId = c.req.param('id')!;
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    const port = Number(c.req.query('port'));
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return Response.json({ error: 'port must be an integer between 1 and 65535' }, { status: 400, headers: corsHeaders });
+    }
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/tcp/ws', query: `?port=${port}` });
+  });
+  // Ephemeral remote shell / command exec on the host (network/remote-shell.ts).
+  router.get('/hosts/:id/shell', (c) => {
+    const hostId = c.req.param('id')!;
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/shell/ws', query: forwardedQuery(new URL(c.req.url)) });
+  });
+  // Streaming file transfer / sync on the host (network/remote-xfer.ts).
+  router.get('/hosts/:id/xfer', (c) => {
+    const hostId = c.req.param('id')!;
+    const blocked = unavailable(hostId);
+    if (blocked) return blocked;
+    return upgradeWebSocket(c, { type: 'hub-proxy', hostId, path: '/xfer/ws', query: '' });
+  });
 
   const proxy = async (c: Ctx) => {
     const hostId = c.req.param('id')!;

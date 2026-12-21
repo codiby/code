@@ -25,7 +25,10 @@
  *     with "Permission denied" we surface the error and stay offline.
  */
 
-import { acquireHubTunnel, closeHubTunnel, hubTunnelPort, hubTunnelStatus, isHubRemote, probeHubRemote, releaseHubTunnel, setHubTunnelStatusSink } from './hub-remotes';
+import {
+  acquireHubTunnel, addHubPortForward, closeHubTunnel, hubTunnelPort, hubTunnelStatus,
+  isHubRemote, listHubForwards, probeHubRemote, releaseHubTunnel, removeHubPortForward, setHubTunnelStatusSink,
+} from './hub-remotes';
 import { spawn, type ChildProcess } from 'child_process';
 import { createServer } from 'net';
 import { mkdirSync, existsSync, unlinkSync } from 'fs';
@@ -479,7 +482,7 @@ export async function addPortForward(
   localPortHint: number | null,
   label?: string,
 ): Promise<{ localPort: number }> {
-  if (isHubRemote(remoteId)) throw new Error('Port forwards are not available through the hub yet');
+  if (isHubRemote(remoteId)) return addHubPortForward(remoteId, remotePort, localPortHint, label);
   const state = tunnels.get(remoteId);
   if (!state || state.status !== 'online') {
     throw new Error('Cannot add port forward — tunnel is not online');
@@ -512,6 +515,7 @@ export async function removePortForward(
   localPort: number,
   remotePort: number,
 ): Promise<void> {
+  if (isHubRemote(remoteId)) return removeHubPortForward(remoteId, localPort, remotePort);
   const state = tunnels.get(remoteId);
   if (!state) return;
   const key = `${localPort}:${remotePort}`;
@@ -522,6 +526,7 @@ export async function removePortForward(
 }
 
 export function listActiveForwards(remoteId: string): Array<{ localPort: number; remotePort: number; label?: string }> {
+  if (isHubRemote(remoteId)) return listHubForwards(remoteId);
   const state = tunnels.get(remoteId);
   if (!state) return [];
   return [...state.activeForwards.values()];
