@@ -480,6 +480,7 @@ impl CodibyApp {
             || self.has_panel_browser(sid)
             || (self.terminals.open.contains(sid) && !self.slot_terms(sid, Slot::Panel).is_empty())
             || (self.dock.tools_slot == Some(Slot::Panel) && self.dock.tool.is_some())
+            || (self.notebooks.open.contains(sid) && self.notebooks.slot.unwrap_or(Slot::Panel) == Slot::Panel)
     }
 
     /// Hides the panel from the arrangement menu using the same toggle semantics as `⌘J`:
@@ -492,6 +493,7 @@ impl CodibyApp {
             !(self.right.preview.is_some() && self.dock.preview_slot == Slot::Panel)
                 && !self.has_panel_browser(sid)
                 && !(self.dock.tools_slot == Some(Slot::Panel) && self.dock.tool.is_some())
+                && !self.notebooks.open.contains(sid)
                 && self.terminals.open.contains(sid)
         });
         if only_terminal {
@@ -832,6 +834,7 @@ impl CodibyApp {
                 }
                 PaneTab::Preview => self.dock.preview_slot = Slot::Panel,
                 PaneTab::Tools => self.dock.tools_slot = Some(Slot::Panel),
+                PaneTab::Notebook => self.notebooks.slot = Some(Slot::Panel),
             }
         }
         for t in &below_tabs {
@@ -844,6 +847,7 @@ impl CodibyApp {
                 }
                 PaneTab::Preview => self.dock.preview_slot = Slot::Below,
                 PaneTab::Tools => self.dock.tools_slot = Some(Slot::Below),
+                PaneTab::Notebook => self.notebooks.slot = Some(Slot::Below),
             }
         }
         if any_panel_term {
@@ -897,6 +901,11 @@ impl CodibyApp {
             alive.insert(PaneTab::Tools);
             ordered_new.push((PaneTab::Tools, slot, false));
         }
+        // 5. The session notebook
+        if self.notebooks.open.contains(sid) {
+            alive.insert(PaneTab::Notebook);
+            ordered_new.push((PaneTab::Notebook, self.notebooks.slot.unwrap_or(Slot::Panel), true));
+        }
 
         let mut next_id = self.dock.next_pane_id;
         let mut alloc = || {
@@ -932,6 +941,7 @@ impl CodibyApp {
                 PaneTab::Browser(_) => p.tabs.iter().any(|t| matches!(t, PaneTab::Browser(_))),
                 PaneTab::Preview => p.tabs.iter().any(|t| matches!(t, PaneTab::Preview)),
                 PaneTab::Tools => p.tabs.iter().any(|t| matches!(t, PaneTab::Tools)),
+                PaneTab::Notebook => p.tabs.iter().any(|t| matches!(t, PaneTab::Notebook)),
             };
             if let Some(existing) = sp.root_mut(slot).as_mut().and_then(|n| n.find_first_matching_mut(&same_kind)) {
                 existing.tabs.push(tab.clone());
@@ -1080,7 +1090,7 @@ impl CodibyApp {
                 #[cfg(not(target_os = "macos"))]
                 let _ = name;
             }
-            PaneTab::Preview | PaneTab::Tools => {}
+            PaneTab::Preview | PaneTab::Tools | PaneTab::Notebook => {}
         }
         cx.notify();
     }
@@ -1236,6 +1246,7 @@ impl CodibyApp {
             }
             Some(PaneTab::Preview) => ("Preview".to_owned(), theme::amber()),
             Some(PaneTab::Tools) => ("Tools".to_owned(), theme::amber()),
+            Some(PaneTab::Notebook) => ("Notebook".to_owned(), theme::card_violet()),
             None => ("Panel".to_owned(), theme::amber()),
         };
         let bar_drag = PaneCardDrag { sid: sid.to_owned(), pane_id, label: card_label, dot: card_dot };
@@ -1296,6 +1307,7 @@ impl CodibyApp {
                 };
                 div().flex_1().min_h_0().flex().flex_col().child(inner).into_any_element()
             }
+            Some(PaneTab::Notebook) => self.render_notebook_body(sid, cx),
             None => div().flex_1().into_any_element(),
         };
 
@@ -1400,6 +1412,10 @@ impl CodibyApp {
                 let lead = icon(glyph, 11.5, theme::amber()).into_any_element();
                 (format!("ptab-tools-{pane_id}"), format!("ptab-grp-tools-{pane_id}"), name.to_owned(), theme::amber(), lead)
             }
+            PaneTab::Notebook => {
+                let lead = icon(IconName::FileText, 11.5, theme::card_violet()).into_any_element();
+                (format!("ptab-nb-{pane_id}"), format!("ptab-grp-nb-{pane_id}"), "Notebook".to_owned(), theme::card_violet(), lead)
+            }
         };
 
         // Support inline terminal renaming right inside the mixed tab pill.
@@ -1495,6 +1511,7 @@ impl CodibyApp {
                             PaneTab::Tools => {
                                 this.close_tool(cx);
                             }
+                            PaneTab::Notebook => this.close_notebook(&sid_close, cx),
                         }
                     })),
             )
@@ -2583,6 +2600,11 @@ impl CodibyApp {
                 }
                 "mode" => self.set_panel_mode(PanelMode::from_key(v), cx),
                 "menu" => self.dock.menu_open = true,
+                "notebook" => {
+                    if let Some(sid) = self.active.clone() {
+                        self.open_notebook(&sid, cx);
+                    }
+                }
                 "below" => {
                     if let Some(sid) = self.active.clone() {
                         if let Some(pid) = self.slot_active(&sid, Slot::Panel) {

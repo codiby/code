@@ -19,6 +19,8 @@ pub(crate) enum PaneTab {
     Browser(String),
     Preview,
     Tools,
+    /// The session's notebook (notebook/).
+    Notebook,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

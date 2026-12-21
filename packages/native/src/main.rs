@@ -133,6 +133,7 @@ fn main() {
     });
     app.run(|cx| {
         gpui_kit::init(cx);
+        notebook::view::init(cx);
         shortcuts::bind_keys(cx);
         quote_ui::bind_keys(cx);
         cx.on_app_quit(|_| async {
@@ -379,6 +380,10 @@ mod snapshot {
             if let Ok(spec) = std::env::var("CODIBY_SNAPSHOT_DOCK") {
                 let _ = cx.update_window(window, |_, window, cx| view.update(cx, |v, cx| v.snapshot_dock(&spec, window, cx)));
                 cx.background_executor().timer(Duration::from_millis(800)).await;
+                // `CODIBY_SNAPSHOT_DOCK_WAIT=<ms>` leaves time for live changes (a notebook edit) to land.
+                if let Some(ms) = std::env::var("CODIBY_SNAPSHOT_DOCK_WAIT").ok().and_then(|v| v.parse().ok()) {
+                    cx.background_executor().timer(Duration::from_millis(ms)).await;
+                }
             }
             crate::layout::snapshot::run(view.clone(), window, cx).await;
             crate::terminal::snapshot::after_drag(view.clone(), window, cx).await;

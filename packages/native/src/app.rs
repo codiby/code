@@ -74,6 +74,8 @@ pub struct CodibyApp {
     /// Keep every session subscribed when switching (the bench mode in
     /// `main.rs` uses it to hold as many chats in memory as Electron does).
     pub keep_subscriptions: bool,
+    /// Session notebooks (notebook/): their views and which sessions have the tab open.
+    pub(crate) notebooks: crate::notebook::Notebooks,
     #[cfg(target_os = "macos")]
     pub(crate) browsers: crate::browser::Browsers,
     #[cfg(target_os = "macos")]
@@ -255,6 +257,7 @@ impl CodibyApp {
             image_viewer: None,
             git_branches: HashMap::new(),
             keep_subscriptions: false,
+            notebooks: Default::default(),
             #[cfg(target_os = "macos")]
             browsers: crate::browser::Browsers { parent: crate::browser::content_view(window), ..Default::default() },
             #[cfg(target_os = "macos")]
@@ -487,6 +490,9 @@ impl CodibyApp {
             {
                 crate::shell::open_plugin_oauth_window(spec, cx);
             }
+            return;
+        }
+        if self.on_notebook_frame(kind, frame, cx) {
             return;
         }
         if self.on_permission_frame(kind, frame) || self.on_terminal_frame(kind, frame, cx) {
