@@ -407,22 +407,10 @@ impl CodibyApp {
     pub fn snapshot_modal_pick(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         let parts: Vec<&str> = spec.split(':').collect();
         match parts.as_slice() {
-            ["settings", "project", n, rest @ ..] => {
-                let groups: Vec<String> = self.overlays.prefs.get("tabGroups").and_then(Value::as_object).map(|o| o.keys().cloned().collect()).unwrap_or_default();
-                if let Some(g) = n.parse::<usize>().ok().and_then(|i| groups.get(i)) {
-                    self.overlays.settings.section = settings::Section::Project(g.clone());
-                    self.overlays.settings.project_tab = match rest.first() {
-                        Some(&"defaults") => settings::ProjectTab::Defaults,
-                        Some(&"sessions") => settings::ProjectTab::Sessions,
-                        _ => settings::ProjectTab::General,
-                    };
-                }
-            }
             ["settings", s, ..] => {
                 self.overlays.settings.section = match *s {
                     "appearance" => settings::Section::Appearance,
                     "keyboard" => settings::Section::Keyboard,
-                    "tab-groups" => settings::Section::TabGroups,
                     "about" => settings::Section::About,
                     _ => settings::Section::General,
                 }

@@ -1,8 +1,6 @@
-//! Settings modal (`ProjectSettingsModal.tsx`): the global General toggles,
-//! session defaults (model, permission mode), Appearance, a read-only list
-//! of keyboard shortcuts, and per-project pages (identity, default model,
-//! member sessions). Every write is a `POST /preferences/update` patch, as the web
-//! store's `persistPrefs` does.
+//! Settings modal: the global General toggles, session defaults (model,
+//! permission mode), Appearance, Keyboard Shortcuts, and About. Every write is
+//! a `POST /preferences/update` patch, as the web store's `persistPrefs` does.
 
 use std::collections::HashMap;
 
@@ -24,23 +22,12 @@ pub(crate) enum Section {
     General,
     Appearance,
     Keyboard,
-    TabGroups,
     About,
-    Project(String),
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
-pub(crate) enum ProjectTab {
-    #[default]
-    General,
-    Defaults,
-    Sessions,
 }
 
 #[derive(Default)]
 pub(crate) struct SettingsState {
     pub section: Section,
-    pub project_tab: ProjectTab,
     /// `/keybindings` overrides: command id → chord (`None` unbinds).
     pub keybindings: Option<HashMap<String, Option<String>>>,
 }
@@ -123,25 +110,6 @@ pub(crate) fn chord_label(chord: &str) -> String {
         .collect()
 }
 
-/// A group patch merged the way `handlePatchGroup` does: `None` deletes the key.
-pub(crate) fn patch_group(groups: &Value, id: &str, key: &str, value: Option<Value>) -> Option<Value> {
-    let mut all = groups.as_object()?.clone();
-    let g = all.get_mut(id)?.as_object_mut()?;
-    match value {
-        Some(v) if v != json!("") => {
-            g.insert(key.into(), v);
-        }
-        _ => {
-            g.remove(key);
-        }
-    }
-    Some(Value::Object(all))
-}
-
-fn group_hex(color: Option<&str>) -> Rgba {
-    color.and_then(crate::tree::group_hex).map(rgb).unwrap_or(rgb(0xa78bfa))
-}
-
 impl CodibyApp {
     pub(crate) fn settings_open(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
         let port = api::server_port();
@@ -168,20 +136,6 @@ impl CodibyApp {
         self.overlays.prefs.get(key).and_then(Value::as_str)
     }
 
-    fn tab_groups(&self) -> Vec<(String, Value)> {
-        self.overlays.prefs.get("tabGroups").and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
-    }
-
-    fn member_counts(&self) -> HashMap<String, usize> {
-        let mut m = HashMap::new();
-        if let Some(map) = self.overlays.prefs.get("tabGroupMap").and_then(Value::as_object) {
-            for gid in map.values().filter_map(Value::as_str) {
-                *m.entry(gid.to_owned()).or_insert(0) += 1;
-            }
-        }
-        m
-    }
-
     fn set_default_model(&mut self, id: &str, cx: &mut Context<Self>) {
         let mut next = self.overlays.prefs.get("defaultModels").and_then(Value::as_object).cloned().unwrap_or_default();
         next.insert("claude".into(), json!(id));
@@ -194,24 +148,13 @@ impl CodibyApp {
         self.put_prefs(json!({ "defaultPermissionMode": id }), cx);
     }
 
-    fn patch_project(&mut self, gid: &str, key: &str, value: Option<Value>, cx: &mut Context<Self>) {
-        let Some(groups) = self.overlays.prefs.get("tabGroups") else { return };
-        if let Some(next) = patch_group(groups, gid, key, value) {
-            self.put_prefs(json!({ "tabGroups": next }), cx);
-        }
-    }
-
     pub(crate) fn render_settings(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let section = self.overlays.settings.section.clone();
-        let groups = self.tab_groups();
-        let counts = self.member_counts();
-        let project = match &section {
-            Section::Project(id) => groups.iter().find(|(g, _)| g == id).map(|(_, v)| v.clone()),
-            _ => None,
-        };
         let crumb = match &section {
-            Section::Project(_) => project.as_ref().and_then(|p| p["name"].as_str()).unwrap_or("Project").to_owned(),
-            _ => "Global".into(),
+            Section::General => "General",
+            Section::Appearance => "Appearance",
+            Section::Keyboard => "Keyboard Shortcuts",
+            Section::About => "About",
         };
 
         let titlebar = div()
@@ -298,7 +241,7 @@ impl CodibyApp {
                     cx.notify();
                 }))
         };
-        let mut aside = div()
+        let aside = div()
             .id("settings-nav")
             .w(px(240.))
             .flex_none()
@@ -315,71 +258,13 @@ impl CodibyApp {
             .child(nav_item("set-general", IconName::Settings, "General", Section::General))
             .child(nav_item("set-appearance", IconName::Palette, "Appearance", Section::Appearance))
             .child(nav_item("set-keyboard", IconName::Keyboard, "Keyboard Shortcuts", Section::Keyboard))
-            .child(nav_label("Projects"));
-        if groups.is_empty() {
-            aside = aside.child(div().px(px(10.)).py(px(8.)).text_size(px(11.5)).text_color(theme::zinc_500()).child("No projects yet. Drag tabs together in the sidebar to create one."));
-        }
-        for (i, (gid, g)) in groups.iter().enumerate() {
-            let active = section == Section::Project(gid.clone());
-            let target = gid.clone();
-            aside = aside.child(
-                div()
-                    .id(("set-proj", i))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .my(px(1.))
-                    .rounded(px(6.))
-                    .border_1()
-                    .cursor_pointer()
-                    .map(|d| {
-                        if active {
-                            d.bg(theme::alpha(tokens::violet_500(), 0.1)).border_color(theme::alpha(tokens::violet_500(), 0.3))
-                        } else {
-                            d.border_color(transparent_black()).hover(|s| s.bg(theme::surface_light()))
-                        }
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.overlays.settings.section = Section::Project(target.clone());
-                        this.overlays.settings.project_tab = ProjectTab::General;
-                        cx.notify();
-                    }))
-                    .child(div().w(px(14.)).flex_none().flex().justify_center().child(div().size(px(8.)).rounded_full().bg(group_hex(g["color"].as_str()))))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(div().truncate().text_size(px(12.5)).text_color(if active { theme::zinc_100() } else { theme::zinc_200() }).child(g["name"].as_str().unwrap_or("").to_owned()))
-                            .child(div().truncate().text_size(px(10.)).font_family(theme::FONT_MONO).text_color(theme::zinc_500()).child(g["cwd"].as_str().unwrap_or("—").to_owned())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .px(px(6.))
-                            .py(px(2.))
-                            .rounded(px(4.))
-                            .bg(theme::surface_lighter())
-                            .text_size(px(9.5))
-                            .text_color(theme::zinc_400())
-                            .child(counts.get(gid).copied().unwrap_or(0).to_string()),
-                    ),
-            );
-        }
-        aside = aside
             .child(nav_label("Other"))
-            .child(nav_item("set-tabgroups", IconName::Folder, "Tab Groups", Section::TabGroups))
             .child(nav_item("set-about", IconName::ExternalLink, "About", Section::About));
 
         let content: AnyElement = match &section {
             Section::General => self.render_settings_general(cx).into_any_element(),
             Section::Appearance => self.render_settings_appearance(cx).into_any_element(),
             Section::Keyboard => self.render_settings_keyboard().into_any_element(),
-            Section::TabGroups => self.render_settings_tab_groups(&groups, &counts, cx).into_any_element(),
             Section::About => div()
                 .child(section_header("About", None))
                 .child(
@@ -393,12 +278,7 @@ impl CodibyApp {
                         .child(div().text_color(theme::zinc_500()).child(format!("Built with GPUI. Version {}.", env!("CARGO_PKG_VERSION")))),
                 )
                 .into_any_element(),
-            Section::Project(gid) => match &project {
-                Some(p) => self.render_settings_project(gid, p, counts.get(gid).copied().unwrap_or(0), cx).into_any_element(),
-                None => div().child(section_header("Project", Some("This project no longer exists."))).into_any_element(),
-            },
         };
-        let padded = !matches!(section, Section::Project(_));
         let main = div()
             .id("settings-main")
             .flex_1()
@@ -406,7 +286,7 @@ impl CodibyApp {
             .h_full()
             .overflow_y_scroll()
             .bg(theme::surface())
-            .child(div().when(padded, |d| d.px(px(32.)).pt(px(24.)).pb(px(32.))).child(content));
+            .child(div().px(px(32.)).pt(px(24.)).pb(px(32.)).child(content));
 
         let footer = div()
             .h(px(52.))
@@ -511,7 +391,7 @@ impl CodibyApp {
         div()
             .child(section_header("General", Some("App-wide behavior. Per-project overrides live under each project in the sidebar to the left.")))
             .child(col)
-            .child(div().mt(px(32.)).child(section_header("Session defaults", Some("Applied when you start a new session. Projects can override the model."))))
+            .child(div().mt(px(32.)).child(section_header("Session defaults", Some("Applied when you start a new session."))))
             .child(field("Default model", Some("Claude model new sessions start with."), models))
             .child(field("Default permission mode", Some("The mode new sessions start in."), modes).border_t_1().border_color(theme::border()).pt(px(14.)))
     }
@@ -604,200 +484,6 @@ impl CodibyApp {
             .child(rows)
     }
 
-    fn render_settings_tab_groups(&self, groups: &[(String, Value)], counts: &HashMap<String, usize>, cx: &mut Context<Self>) -> Div {
-        let mut list = div().flex().flex_col().gap(px(6.));
-        if groups.is_empty() {
-            list = list.child(
-                div()
-                    .px(px(12.))
-                    .py(px(12.))
-                    .rounded(px(6.))
-                    .bg(theme::surface_light())
-                    .border_1()
-                    .border_color(theme::border())
-                    .text_size(px(12.))
-                    .text_color(theme::zinc_500())
-                    .child("No tab groups yet. Drag a tab onto another in the sidebar to create one."),
-            );
-        }
-        for (i, (gid, g)) in groups.iter().enumerate() {
-            let n = counts.get(gid).copied().unwrap_or(0);
-            let target = gid.clone();
-            list = list.child(
-                div()
-                    .id(("tg-row", i))
-                    .flex()
-                    .items_center()
-                    .gap(px(10.))
-                    .px(px(10.))
-                    .py(px(8.))
-                    .rounded(px(6.))
-                    .bg(theme::surface_light())
-                    .border_1()
-                    .border_color(theme::border())
-                    .hover(|s| s.border_color(theme::border_light()))
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.overlays.settings.section = Section::Project(target.clone());
-                        this.overlays.settings.project_tab = ProjectTab::General;
-                        cx.notify();
-                    }))
-                    .child(div().size(px(10.)).flex_none().rounded_full().bg(group_hex(g["color"].as_str())))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(div().truncate().text_size(px(12.5)).text_color(theme::zinc_100()).child(g["name"].as_str().unwrap_or("").to_owned()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(10.5))
-                                    .font_family(theme::FONT_MONO)
-                                    .text_color(theme::zinc_500())
-                                    .child(format!("{} · {n} session{}", g["cwd"].as_str().unwrap_or("—"), if n == 1 { "" } else { "s" })),
-                            ),
-                    ),
-            );
-        }
-        div()
-            .child(section_header("Tab groups", Some("All projects shown in the sidebar. Open one to edit its settings.")))
-            .child(list)
-    }
-
-    fn render_settings_project(&self, gid: &str, g: &Value, count: usize, cx: &mut Context<Self>) -> Div {
-        let hex = group_hex(g["color"].as_str());
-        let name = g["name"].as_str().unwrap_or("").to_owned();
-        let cwd = g["cwd"].as_str().unwrap_or("—").to_owned();
-        let tab = self.overlays.settings.project_tab;
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(16.))
-            .pb(px(16.))
-            .border_b_1()
-            .border_color(theme::border())
-            .mb(px(20.))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.))
-                    .min_w_0()
-                    .child(
-                        div()
-                            .size(px(32.))
-                            .flex_none()
-                            .rounded(px(8.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(linear_gradient(135., linear_color_stop(hex, 0.), linear_color_stop(shade(hex, -0.3), 1.)))
-                            .child(icon(IconName::Folder, 16., white())),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .child(div().truncate().text_size(px(18.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(name.clone()))
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_size(px(12.))
-                                    .font_family(theme::FONT_MONO)
-                                    .text_color(theme::zinc_500())
-                                    .child(format!("{cwd} · {count} session{}", if count == 1 { "" } else { "s" })),
-                            ),
-                    ),
-            );
-        let mut tabs = div().flex().gap(px(2.)).border_b_1().border_color(theme::border()).mb(px(20.)).mt(px(-4.));
-        for (t, label) in [(ProjectTab::General, "General"), (ProjectTab::Defaults, "Defaults"), (ProjectTab::Sessions, "Sessions")] {
-            let active = tab == t;
-            tabs = tabs.child(
-                div()
-                    .id(SharedString::from(format!("ptab-{label}")))
-                    .px(px(12.))
-                    .py(px(8.))
-                    .mb(px(-1.))
-                    .border_b_2()
-                    .text_size(px(12.5))
-                    .cursor_pointer()
-                    .map(|d| if active { d.text_color(theme::zinc_100()).border_color(tokens::violet_500()) } else { d.text_color(theme::zinc_500()).border_color(transparent_black()).hover(|s| s.text_color(theme::zinc_300())) })
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.overlays.settings.project_tab = t;
-                        cx.notify();
-                    }))
-                    .child(label),
-            );
-        }
-        let pane: Div = match tab {
-            ProjectTab::General => {
-                let color = g["color"].as_str().unwrap_or("default").to_owned();
-                div()
-                    .child(section_header("Project identity", Some("How this project appears in the sidebar and tab list.")))
-                    .child(field("Name", None, value_box(&name)))
-                    .child(
-                        field("Color", None, div().flex().items_center().gap(px(8.)).child(div().size(px(12.)).rounded_full().bg(hex)).child(div().text_size(px(12.5)).text_color(theme::zinc_300()).child(color)))
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .pt(px(14.)),
-                    )
-                    .child(field("Working directory", Some("New sessions in this project start here."), value_box(&cwd).font_family(theme::FONT_MONO)).border_t_1().border_color(theme::border()).pt(px(14.)))
-            }
-            ProjectTab::Defaults => {
-                let current = g["defaultModel"].as_str().map(str::to_owned);
-                let global = self.overlays.prefs.get("defaultModels").and_then(|m| m["claude"].as_str()).map(|id| self.model_label(id)).unwrap_or_else(|| "global default".into());
-                let mut opts = div().flex().flex_wrap().gap(px(6.));
-                let mut choices: Vec<(Option<String>, String)> = vec![(None, "— Use global default —".into())];
-                if let Some(cur) = &current {
-                    if !self.model_choices.iter().any(|m| &m.id == cur) {
-                        choices.push((Some(cur.clone()), cur.clone()));
-                    }
-                }
-                choices.extend(self.model_choices.iter().map(|m| (Some(m.id.clone()), m.label.clone())));
-                for (i, (id, label)) in choices.into_iter().enumerate() {
-                    let active = current == id;
-                    let gid = gid.to_owned();
-                    opts = opts.child(option_pill(("pmodel", i), &label, active).on_click(cx.listener(move |this, _, _, cx| {
-                        this.patch_project(&gid, "defaultModel", id.clone().map(Value::String), cx);
-                    })));
-                }
-                let note = if current.is_some() { format!("Overrides global {global}") } else { format!("Inherits global: {global}") };
-                div()
-                    .child(section_header("Session defaults", Some("Applied when new sessions are spawned in this project. Each field overrides the global default.")))
-                    .child(field("Model", Some("Default Claude model when starting a new session here."), div().child(opts).child(div().mt(px(6.)).text_size(px(11.)).text_color(theme::zinc_600()).child(note))))
-            }
-            ProjectTab::Sessions => {
-                let members: Vec<String> = self
-                    .overlays
-                    .prefs
-                    .get("tabGroupMap")
-                    .and_then(Value::as_object)
-                    .map(|m| m.iter().filter(|(_, g)| g.as_str() == Some(gid)).map(|(sid, _)| sid.clone()).collect())
-                    .unwrap_or_default();
-                let mut list = div().flex().flex_col().gap(px(4.));
-                for sid in &members {
-                    let label = self.sessions.iter().find(|s| &s.id == sid).map(|s| s.name.clone()).unwrap_or_else(|| sid.clone());
-                    list = list.child(
-                        div()
-                            .px(px(10.))
-                            .py(px(6.))
-                            .rounded(px(6.))
-                            .bg(theme::surface_light())
-                            .border_1()
-                            .border_color(theme::border())
-                            .text_size(px(12.5))
-                            .text_color(theme::zinc_200())
-                            .truncate()
-                            .child(label),
-                    );
-                }
-                div()
-                    .child(section_header("Sessions", Some(&format!("{} session{} currently belong to this project.", members.len(), if members.len() == 1 { "" } else { "s" }))))
-                    .child(list)
-            }
-        };
-        div().px(px(32.)).pt(px(24.)).pb(px(32.)).child(header).child(tabs).child(pane)
-    }
 }
 
 // ── Building blocks ────────────────────────────────────────────────────────
@@ -833,21 +519,6 @@ fn field(label: &str, hint: Option<&str>, control: impl IntoElement) -> Div {
                 .when_some(hint, |d, h| d.child(div().text_size(px(11.5)).line_height(relative(1.375)).text_color(theme::zinc_500()).child(h.to_owned()))),
         )
         .child(div().flex_1().min_w_0().child(control))
-}
-
-fn value_box(text: &str) -> Div {
-    div()
-        .w_full()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(6.))
-        .bg(theme::surface_light())
-        .border_1()
-        .border_color(theme::border())
-        .text_size(px(12.5))
-        .text_color(theme::zinc_100())
-        .truncate()
-        .child(text.to_owned())
 }
 
 fn option_pill(id: impl Into<ElementId>, label: &str, active: bool) -> Stateful<Div> {
@@ -953,32 +624,14 @@ fn chat_preview(accent: Option<Rgba>, tint: bool) -> Div {
         )
 }
 
-/// `shade()`: lighten/darken by a fraction of 255 per channel.
-fn shade(c: Rgba, amount: f32) -> Rgba {
-    let f = |v: f32| (v + amount).clamp(0.0, 1.0);
-    Rgba { r: f(c.r), g: f(c.g), b: f(c.b), a: c.a }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::{chord_label, patch_group};
-    use serde_json::json;
+    use super::chord_label;
 
     #[test]
     fn chords_render_mac_style() {
         assert_eq!(chord_label("mod+k"), "⌘K");
         assert_eq!(chord_label("mod+shift+enter"), "⌘⇧↵");
         assert_eq!(chord_label("alt+f"), "⌥F");
-    }
-
-    #[test]
-    fn group_patch_sets_and_clears() {
-        let groups = json!({"g1": {"name": "a", "defaultModel": "opus"}, "g2": {"name": "b"}});
-        let set = patch_group(&groups, "g2", "defaultModel", Some(json!("sonnet"))).unwrap();
-        assert_eq!(set["g2"]["defaultModel"], "sonnet");
-        assert_eq!(set["g1"]["defaultModel"], "opus");
-        let cleared = patch_group(&groups, "g1", "defaultModel", None).unwrap();
-        assert!(cleared["g1"].get("defaultModel").is_none());
-        assert!(patch_group(&groups, "nope", "x", None).is_none());
     }
 }
