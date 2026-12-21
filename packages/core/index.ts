@@ -95,6 +95,8 @@ import { createPrsRouter } from './api/routes/prs';
 import { createPublishedPortsRouter } from './api/routes/published-ports';
 import { createRemotesRouter } from './api/routes/remotes';
 import { createRequirementsRouter } from './api/routes/requirements';
+import { createNotebookRouter } from './api/routes/notebook';
+import { flushNotebooks, setNotebookBroadcaster, takeNotebookNotices } from './notebook/store';
 import { createResourcesRouter } from './api/routes/resources';
 import { createSessionsRouter } from './api/routes/sessions';
 import { createSettingsRouter } from './api/routes/settings';
@@ -622,6 +624,8 @@ function withContextNotices(sessionId: string, text: string, origin: MessageOrig
     origin ? messageOriginReminder(sessionId, origin) : null,
     // Checklist guard reminders and the user's checklist edits; consumed here.
     takeChecklistNotices(sessionId),
+    // The user's notebook edits since the agent's last turn; consumed here.
+    takeNotebookNotices(sessionId),
   ].filter((notice): notice is string => notice !== null);
   return notices.length ? `${notices.join('\n\n')}\n\n${text}` : text;
 }
@@ -650,7 +654,7 @@ async function sendMessageToSession(
   // Only a person typing carries an origin; resumes and agent dispatch do not,
   // and get no viewer/origin notices. They still get the checklist ones
   // (session/checklist-store.ts): the guard applies to every turn.
-  const checklistNotice = opts.origin ? null : takeChecklistNotices(sessionId);
+  const checklistNotice = opts.origin ? null : [takeChecklistNotices(sessionId), takeNotebookNotices(sessionId)].filter(Boolean).join('\n\n') || null;
   const outgoing = opts.origin
     ? withContextNotices(sessionId, text, opts.origin)
     : checklistNotice ? `${checklistNotice}\n\n${text}` : text;
@@ -711,6 +715,8 @@ configureRequirementsRunner({
 // Let the terminals module push lifecycle events (terminal_created /
 // terminal_removed / terminal_data / …) to subscribed frontend clients.
 setTerminalBroadcaster(broadcastToSession);
+// The session notebook pushes every change (agent or user) to the session's viewers.
+setNotebookBroadcaster(broadcastToSession);
 
 /** Sideloaded plugins from `~/.codiby/plugins/<id>/`. Empty dir ⇒ no-op. */
 await pluginHost.loadPlugins({
@@ -1407,6 +1413,7 @@ for (const router of [
   createTerminalsRouter(),
   createPublishedPortsRouter(),
   createRequirementsRouter(),
+  createNotebookRouter(),
   createBoardsRouter(),
   createAutomationsRouter(),
   createStatsRouter(),
@@ -1755,8 +1762,8 @@ try {
   writeFileSync(PORT_FILE, String(server.port));
 } catch {}
 process.on('exit', () => { try { unlinkSync(PORT_FILE); } catch {} });
-process.on('SIGINT', () => { try { unlinkSync(PORT_FILE); } catch {}; process.exit(0); });
-process.on('SIGTERM', () => { try { unlinkSync(PORT_FILE); } catch {}; process.exit(0); });
+process.on('SIGINT', () => { flushNotebooks(); try { unlinkSync(PORT_FILE); } catch {}; process.exit(0); });
+process.on('SIGTERM', () => { flushNotebooks(); try { unlinkSync(PORT_FILE); } catch {}; process.exit(0); });
 
 // No secrets in these lines (see lib/startup-log.ts): the mobile token is masked.
 for (const line of startupLogLines({

@@ -22,6 +22,7 @@ import { saveResource } from '../handlers/resources';
 import { sessions, saveSessions } from '../session/sessions';
 import { SUGGEST_ARCHIVE_DESCRIPTION, SUGGEST_ARCHIVE_REASON } from '../session/archive-suggestion';
 import { checklistTools } from './checklist-tools';
+import { notebookTools } from './notebook-tools';
 import {
   SUGGEST_NEW_SESSION_CWD,
   SUGGEST_NEW_SESSION_DESCRIPTION,
@@ -371,6 +372,7 @@ export async function executeSessionMcpTool(
 export function buildSessionTools(sessionId: string, deps: SdkToolDeps): SessionToolDef[] {
   return [
       ...checklistTools(sessionId),
+      ...notebookTools(sessionId, deps.broadcastToSession),
       tool(
         'open_file_in_editor',
         'Open a file in the editor side-panel of Codiby Code. Use when the user would benefit from reviewing a file inline alongside the chat. Optional `line` jumps to a specific line.',

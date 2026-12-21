@@ -1,0 +1,118 @@
+/**
+ * The session notebook tools (notebook/doc.ts, notebook/store.ts): read the
+ * notebook, edit it with block ops, and open it beside the chat. The agent has
+ * full control of the notebook; what belongs in it is up to the user's memory
+ * notes, which the descriptions tell the agent to follow.
+ *
+ * Schemas are flat for the same reason as checklist-tools.ts: an `op` enum
+ * plus optional fields, never `oneOf`, which some providers' converters drop.
+ */
+
+import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
+import { z } from 'zod';
+import { applyOps, BLOCK_TYPES, readBlocks, TONES, type EditOp } from '../notebook/doc';
+import { getNotebook, hasNotebook, markNotebookSeen, sealAgentEdit } from '../notebook/store';
+import type { SessionToolDef } from './sdk-tools';
+
+const ok = (text: string): CallToolResult => ({ content: [{ type: 'text', text }] });
+const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
+
+const RICH = 'Inline markdown: **bold**, *italic*, ~~strike~~, `code`, [text](url).';
+
+export const NOTEBOOK_READ_DESCRIPTION = [
+  'Read this session\'s notebook: the document the user keeps in a tab beside the chat (their tickets, plans, notes). Returns every block as JSON with its id; rich text comes back as inline markdown.',
+  '',
+  'Call it before editing when you have not read it this turn, and whenever you were told the user edited it.',
+].join('\n');
+
+export const NOTEBOOK_EDIT_DESCRIPTION = [
+  'Edit this session\'s notebook. Several ops in one call are applied in order, all or nothing, as ONE change the user can undo with a single click. The user watches the blocks you touch light up.',
+  '',
+  'Before writing, follow the user\'s memory notes about the notebook (format, what to keep out of it). If none apply, keep it short: a notebook is for scanning, not for logs, transcripts or long prose.',
+  '',
+  'Block types: title, heading (level 1-3), paragraph, callout (tone, icon), divider, checklist (items: {text, checked}), tickets (label, tone, rows: {ticket, title, next, who, pr}). Text fields (text, title, next, item text) take ' + RICH + ' `who` is a short name or initial; `pr` is like "#612".',
+  `Tones: ${TONES.join(', ')}.`,
+  '',
+  'Ops (`id` is the target block id; `after` is an id to place after, "start" for the top, omitted for the end):',
+  '- insert {block, after?}: a new block (give block.id to refer to it in later ops).',
+  '- update {id, block}: change the fields you pass; text is rewritten minimally so the user\'s concurrent typing survives. Passing `rows` or `items` replaces them all; prefer the row/item ops.',
+  '- delete {id}; move {id, after}.',
+  '- replace {blocks}: rewrite the whole notebook. Only to build it from scratch.',
+  '- add_row {id, row, after?}; update_row {id, row_id, row}; delete_row {id, row_id}; move_row {id, row_id, to?, after?, row?} (to: another tickets block; row: fields to change on the way).',
+  '- add_item {id, item, after?}; update_item {id, item_id, item}; delete_item {id, item_id}.',
+].join('\n');
+
+export const NOTEBOOK_OPEN_DESCRIPTION =
+  'Open this session\'s notebook in the side panel. Editing it with notebook_edit opens it too the first time; call this when the user asks to see it.';
+
+const rowSchema = z.object({
+  id: z.string().max(60).optional(),
+  ticket: z.string().max(40).optional().describe('Ticket id, e.g. "FEAT-F90".'),
+  title: z.string().max(400).optional(),
+  next: z.string().max(400).optional().describe('Next step.'),
+  who: z.string().max(40).optional(),
+  pr: z.string().max(200).optional(),
+});
+const itemSchema = z.object({
+  id: z.string().max(60).optional(),
+  text: z.string().max(2000).optional(),
+  checked: z.boolean().optional(),
+});
+const blockSchema = z.object({
+  id: z.string().max(60).optional(),
+  type: z.enum(BLOCK_TYPES).optional().describe('Required for insert/replace.'),
+  text: z.string().max(20_000).optional(),
+  level: z.number().int().min(1).max(3).optional(),
+  tone: z.enum(TONES).optional(),
+  icon: z.string().max(16).optional(),
+  label: z.string().max(200).optional(),
+  items: z.array(itemSchema).max(500).optional(),
+  rows: z.array(rowSchema).max(500).optional(),
+});
+
+export function notebookTools(sessionId: string, broadcastToSession: (sessionId: string, msg: object) => void): SessionToolDef[] {
+  const def = <T extends z.ZodRawShape>(
+    name: string, description: string, inputSchema: T,
+    handler: (args: z.infer<z.ZodObject<T>>) => Promise<CallToolResult>,
+  ): SessionToolDef => ({ name, description, inputSchema, handler });
+
+  const open = () => broadcastToSession(sessionId, { type: 'open_notebook', sessionId });
+
+  return [
+    def('notebook_read', NOTEBOOK_READ_DESCRIPTION, {}, async () => {
+      const blocks = readBlocks(getNotebook(sessionId));
+      markNotebookSeen(sessionId);
+      if (!blocks.length) return ok('The notebook is empty. Build it with notebook_edit (op "replace" or "insert").');
+      return ok(JSON.stringify(blocks, null, 1));
+    }),
+
+    def('notebook_edit', NOTEBOOK_EDIT_DESCRIPTION, {
+      ops: z.array(z.object({
+        op: z.enum(['insert', 'update', 'delete', 'move', 'replace', 'add_row', 'update_row', 'delete_row', 'move_row', 'add_item', 'update_item', 'delete_item']),
+        id: z.string().max(60).optional().describe('Target block id (every op but insert/replace).'),
+        after: z.string().max(60).optional().describe('Block, row or item id to place after; "start" for the top; omit for the end.'),
+        to: z.string().max(60).optional().describe('move_row: the tickets block that receives the row.'),
+        row_id: z.string().max(60).optional(),
+        item_id: z.string().max(60).optional(),
+        block: blockSchema.optional(),
+        blocks: z.array(blockSchema).max(200).optional().describe('replace: the whole notebook.'),
+        row: rowSchema.optional(),
+        item: itemSchema.optional(),
+      })).min(1).max(50),
+    }, async (args) => {
+      const wasEmpty = !hasNotebook(sessionId);
+      const res = applyOps(getNotebook(sessionId), args.ops as EditOp[]);
+      if ('error' in res) return err(res.error);
+      sealAgentEdit(sessionId);
+      markNotebookSeen(sessionId);
+      broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', blocks: res.touched });
+      if (wasEmpty) open();
+      return ok(`Applied: ${res.applied.join('; ')}.`);
+    }),
+
+    def('notebook_open', NOTEBOOK_OPEN_DESCRIPTION, {}, async () => {
+      open();
+      return ok(hasNotebook(sessionId) ? 'Opened the notebook.' : 'Opened the notebook (it is empty).');
+    }),
+  ];
+}

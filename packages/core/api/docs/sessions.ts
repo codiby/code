@@ -432,6 +432,32 @@ export const sessionsDocs: RouteDocs = {
     ]),
     response: z.object({ ok: z.literal(true), checklist: checklist.nullable() }),
   },
+  'GET /sessions/:id/notebook': {
+    tags: ['Sessions'],
+    summary: 'A session\'s notebook',
+    description: 'The whole notebook as one Yjs update (merge it into an empty Y.Doc to open the tab), the same content as plain blocks, and whether the agent has an edit to undo. Later changes arrive as `notebook_update` frames on the session WebSocket.',
+    response: z.object({
+      update: z.string().describe('Base64 Yjs update with the whole document.'),
+      blocks: z.array(z.record(z.string(), z.unknown())).describe('notebook/doc.ts `readBlocks`: rich text as inline markdown.'),
+      canUndoAgent: z.boolean(),
+    }),
+  },
+  'POST /sessions/:id/notebook/update': {
+    tags: ['Sessions'],
+    summary: 'Send the user\'s notebook edits',
+    description: 'Merges a Yjs update made by the app and relays it to the session\'s other viewers. The agent hears which blocks changed at the start of its next turn. 400 for a body without an update or one Yjs cannot read.',
+    body: z.object({
+      update: z.string().describe('Base64 Yjs update.'),
+      client: z.string().max(64).optional().describe('Who sent it; echoed as `client:<id>` in the frame\'s origin so the sender can skip its own change.'),
+    }),
+    response: z.object({ ok: z.literal(true) }),
+  },
+  'POST /sessions/:id/notebook/undo-agent': {
+    tags: ['Sessions'],
+    summary: 'Undo the agent\'s last notebook edit',
+    description: 'Reverts the agent\'s most recent notebook_edit call and leaves the user\'s own edits in place. `undone` is false when there was nothing to undo.',
+    response: z.object({ ok: z.literal(true), undone: z.boolean(), canUndoAgent: z.boolean() }),
+  },
   'POST /sessions/:id/commands/update': {
     tags: ['Sessions'],
     summary: 'Persist a session\'s saved command list',

@@ -83,6 +83,9 @@ describe('PR link tools', () => {
         'spawn_terminal',
         'suggest_archive',
         'suggest_new_session',
+        'notebook_read',
+        'notebook_edit',
+        'notebook_open',
       ]) {
         expect(names.has(expected)).toBe(true);
       }

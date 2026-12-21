@@ -19,6 +19,7 @@ import { handleSessionSearch } from '../../handlers/session-search';
 import { forgetCodexInfo } from '../../handlers/codex-info';
 import { forgetOpencodeInfo } from '../../handlers/opencode-info';
 import { purgeSessionResources } from '../../handlers/resources';
+import { deleteNotebook } from '../../notebook/store';
 import { messageOriginFromRequest, type MessageOrigin } from '../../network/message-origin';
 import { sessions, saveSessions, sessionToJSON } from '../../session/sessions';
 import { getInterruptedTurns, clearInterruptedTurns } from '../../session/interrupted';
@@ -173,6 +174,7 @@ export function createSessionsRouter(deps: SessionsDeps): Router {
     if (!resp.ok) return resp;
     // Drop the session's resource folder (photos/mockups/…) along with it.
     purgeSessionResources(sid);
+    deleteNotebook(sid);
     deps.broadcastSessionList();
     return resp;
   };

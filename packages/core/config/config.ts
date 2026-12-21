@@ -133,6 +133,12 @@ export const ALWAYS_AUTO_APPROVE_TOOLS = new Set([
   'mcp__codiby-code__checklist_plan',
   'mcp__codiby-code__checklist_update',
   'mcp__codiby-code__checklist_get',
+  // The session notebook (notebook/store.ts) is this session's own document in
+  // a tab beside the chat; the agent has full control of it and every edit
+  // can be undone in one click, so a prompt would only slow the user down.
+  'mcp__codiby-code__notebook_read',
+  'mcp__codiby-code__notebook_edit',
+  'mcp__codiby-code__notebook_open',
   'mcp__codiby-code__handoff_note',
 ]);
 
