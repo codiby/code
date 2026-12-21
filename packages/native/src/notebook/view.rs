@@ -87,7 +87,7 @@ fn block_label(b: &Block) -> String {
 }
 const MAX_W: f32 = 720.;
 /// How long the agent's cursor takes to travel to a block, and how long it lingers after the last change.
-const TRAVEL: Duration = Duration::from_millis(420);
+const TRAVEL: Duration = Duration::from_millis(500);
 const LINGER: Duration = Duration::from_millis(1600);
 const FADE: Duration = Duration::from_millis(400);
 
@@ -1148,40 +1148,65 @@ impl NotebookView {
     }
 }
 
-/// The agent's pointer: an arrow with its name, drawn in the notebook's violet.
+/// The agent's pointer, drawn exactly like the approved mockup's: the arrow
+/// `M1 1 l13 7.5 -6 1.2 L5 16 z` in violet with a dark 1.2px outline and a
+/// soft shadow, and the "agente" tag below-right of its tip.
 fn agent_pointer(opacity: f32) -> impl IntoElement {
-    let color = theme::alpha(theme::card_violet(), opacity);
-    let label_bg = theme::alpha(theme::card_violet(), opacity);
+    const VIOLET: u32 = 0xa78bfa;
+    const INK: u32 = 0x17121f;
+    let fill = theme::alpha(gpui_kit::rgb(VIOLET), opacity);
+    let outline = theme::alpha(gpui_kit::rgb(INK), opacity);
+    let shadow = theme::alpha(gpui_kit::rgb(0x000000), 0.45 * opacity);
+    let arrow = |o: Point<Pixels>, dx: f32, dy: f32| {
+        let pt = |x: f32, y: f32| point(o.x + px(x + dx), o.y + px(y + dy));
+        [pt(1., 1.), pt(14., 8.5), pt(8., 9.7), pt(5., 16.)]
+    };
     div()
         .relative()
+        .size(px(16.))
         .child(
             canvas(|_, _, _| {}, move |bounds, _, window, _| {
                 let o = bounds.origin;
-                let pt = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
-                let mut b = PathBuilder::fill();
-                b.move_to(pt(0., 0.));
-                b.line_to(pt(13., 7.5));
-                b.line_to(pt(7., 8.8));
-                b.line_to(pt(4., 15.));
-                b.close();
-                if let Ok(path) = b.build() {
-                    window.paint_path(path, color);
+                let build = |pts: [Point<Pixels>; 4], mut b: PathBuilder| {
+                    b.move_to(pts[0]);
+                    for p in &pts[1..] {
+                        b.line_to(*p);
+                    }
+                    b.close();
+                    b.build().ok()
+                };
+                // Shadow (the mockup's drop-shadow 0 2px 6px), then the arrow, then its outline.
+                for (dx, dy, a) in [(0., 2.5, 0.35), (0., 1.5, 0.6)] {
+                    if let Some(p) = build(arrow(o, dx, dy), PathBuilder::fill()) {
+                        window.paint_path(p, theme::alpha(shadow, shadow.a * a / 0.45 * 0.45));
+                    }
+                }
+                if let Some(p) = build(arrow(o, 0., 0.), PathBuilder::fill()) {
+                    window.paint_path(p, fill);
+                }
+                if let Some(p) = build(arrow(o, 0., 0.), PathBuilder::stroke(px(1.2))) {
+                    window.paint_path(p, outline);
                 }
             })
-            .size(px(16.)),
+            .absolute()
+            .left_0()
+            .top_0()
+            .size(px(18.)),
         )
         .child(
             div()
                 .absolute()
-                .left(px(12.))
-                .top(px(13.))
-                .px(px(6.))
-                .py(px(1.))
-                .rounded(px(5.))
-                .bg(label_bg)
+                .left(px(14.))
+                .top(px(14.))
+                .px(px(7.))
+                .py(px(2.))
+                .rounded(px(6.))
+                .bg(fill)
+                .shadow_md()
                 .text_size(px(10.5))
+                .line_height(px(13.))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::alpha(theme::card_bg(), opacity))
+                .text_color(outline)
                 .whitespace_nowrap()
                 .child("agente"),
         )
@@ -1199,8 +1224,8 @@ impl NotebookView {
         }
         let bounds = *self.block_bounds.borrow().get(&c.to)?;
         let origin = self.origin.get();
-        // Rest near the start of the block, a little inside it.
-        let target = point(bounds.origin.x - origin.x + (bounds.size.width * 0.28).min(px(160.)), bounds.origin.y - origin.y + px(14.));
+        // Where the mockup rests it: 35% across the block, at its middle.
+        let target = point(bounds.origin.x - origin.x + bounds.size.width * 0.35, bounds.origin.y - origin.y + bounds.size.height / 2. - px(4.));
         let t = (c.started.elapsed().as_secs_f32() / TRAVEL.as_secs_f32()).clamp(0., 1.);
         let from = c.from.unwrap_or(point(target.x - px(40.), target.y - px(30.)));
         let k = ease_out(t);
