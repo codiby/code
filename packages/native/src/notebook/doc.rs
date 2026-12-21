@@ -12,6 +12,7 @@ use std::sync::Arc;
 
 use yrs::types::text::{Diff, YChange};
 use yrs::types::Attrs;
+use yrs::undo::UndoManager;
 use yrs::updates::decoder::Decode;
 use yrs::{
     Any, Array, ArrayPrelim, ArrayRef, Doc, GetString, Map, MapPrelim, MapRef, OffsetKind, Options, Out, ReadTxn,
@@ -176,6 +177,8 @@ fn err<T>(msg: impl Into<String>) -> Res<T> {
 pub struct NotebookDoc {
     doc: Doc,
     blocks: ArrayRef,
+    /// The user's own edits, so Cmd-Z never reverts what the agent or another app wrote.
+    undo: UndoManager<()>,
 }
 
 impl Default for NotebookDoc {
@@ -188,7 +191,11 @@ impl NotebookDoc {
     pub fn new() -> Self {
         let doc = Doc::with_options(Options { offset_kind: OffsetKind::Bytes, ..Options::default() });
         let blocks = doc.get_or_insert_array("blocks");
-        NotebookDoc { doc, blocks }
+        let mut options = yrs::undo::Options::default();
+        options.tracked_origins.insert(yrs::Origin::from(USER_ORIGIN));
+        let mut undo = UndoManager::with_options(options);
+        undo.expand_scope(&doc, &blocks);
+        NotebookDoc { doc, blocks, undo }
     }
 
     /// Merge a Yjs v1 update (the bridge's full state or a live change).
@@ -212,6 +219,17 @@ impl NotebookDoc {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Undo the user's last edit; the update to send, or None when there was nothing to undo.
+    pub fn undo(&mut self) -> Option<Vec<u8>> {
+        let before = self.doc.transact().state_vector();
+        self.undo.undo_blocking().then(|| self.doc.transact().encode_diff_v1(&before))
+    }
+
+    pub fn redo(&mut self) -> Option<Vec<u8>> {
+        let before = self.doc.transact().state_vector();
+        self.undo.redo_blocking().then(|| self.doc.transact().encode_diff_v1(&before))
     }
 
     /// Run `f` in one user transaction and return the update it produced, ready to POST.
@@ -309,6 +327,44 @@ impl NotebookDoc {
             m.insert(txn, "id", id);
             m.insert(txn, "checked", false);
             m.insert(txn, "text", TextPrelim::new(""));
+            Ok(())
+        })
+    }
+
+    /// A new, empty ticket row at the end of a tickets block.
+    pub fn insert_row(&self, block: &str, id: &str) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let rows = child_array(txn, &find_block(txn, blocks, block)?.1, "rows")?;
+            let at = rows.len(txn);
+            let m = rows.insert(txn, at, MapPrelim::default());
+            m.insert(txn, "id", id);
+            for k in ["ticket", "who", "pr"] {
+                m.insert(txn, k, "");
+            }
+            m.insert(txn, "title", TextPrelim::new(""));
+            m.insert(txn, "next", TextPrelim::new(""));
+            Ok(())
+        })
+    }
+
+    /// Set a row's plain field (`ticket`, `who` or `pr`).
+    pub fn set_row_field(&self, block: &str, row: &str, key: &str, value: &str) -> Res<Vec<u8>> {
+        if !matches!(key, "ticket" | "who" | "pr") {
+            return err(format!("{key} is not a plain row field"));
+        }
+        self.edit(|txn, blocks| {
+            let rows = child_array(txn, &find_block(txn, blocks, block)?.1, "rows")?;
+            let (_, m) = find_child(txn, &rows, row)?;
+            m.insert(txn, key, value);
+            Ok(())
+        })
+    }
+
+    pub fn delete_row(&self, block: &str, row: &str) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let rows = child_array(txn, &find_block(txn, blocks, block)?.1, "rows")?;
+            let (at, _) = find_child(txn, &rows, row)?;
+            rows.remove(txn, at);
             Ok(())
         })
     }

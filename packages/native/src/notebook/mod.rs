@@ -11,7 +11,7 @@ use serde_json::Value;
 
 use crate::app::CodibyApp;
 use crate::dock::Slot;
-use view::NotebookView;
+use view::{NotebookEvent, NotebookView};
 
 /// The app's notebooks: one view per session that has opened its notebook.
 #[derive(Default)]
@@ -21,6 +21,7 @@ pub(crate) struct Notebooks {
     pub open: HashSet<String>,
     /// Where a newly opened notebook tab goes.
     pub slot: Option<Slot>,
+    subs: Vec<Subscription>,
 }
 
 impl CodibyApp {
@@ -52,6 +53,10 @@ impl CodibyApp {
         }
         let port = self.port_for(sid);
         let v = cx.new(|cx| NotebookView::new(sid.to_owned(), port, cx));
+        let sub = cx.subscribe(&v, |this, _, ev: &NotebookEvent, cx| match ev {
+            NotebookEvent::AskAbout { block, label } => this.quote_notebook_block(block, label, cx),
+        });
+        self.notebooks.subs.push(sub);
         self.notebooks.views.insert(sid.to_owned(), v.clone());
         v
     }
@@ -89,6 +94,31 @@ impl CodibyApp {
                     p.activate(&tab);
                 }
             }
+        }
+    }
+}
+
+impl CodibyApp {
+    /// ✦ on a notebook block: put a reference to it in the composer, so the
+    /// user's next message is about that block. The agent finds it with
+    /// notebook_read by its id.
+    fn quote_notebook_block(&mut self, block: &str, label: &str, cx: &mut Context<Self>) {
+        let text = format!("[notebook · {label} · {block}] ");
+        let composer = self.composer.clone();
+        let _ = cx.update_window(self.main_window, |_, window, cx| {
+            composer.update(cx, |s, cx| {
+                s.insert(text, window, cx);
+                s.focus(window, cx);
+            });
+        });
+    }
+}
+
+#[cfg(feature = "snapshot")]
+impl CodibyApp {
+    pub(crate) fn notebook_selftest(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(v) = self.notebooks.views.get(sid).cloned() {
+            v.update(cx, |v, cx| v.selftest_type(window, cx));
         }
     }
 }

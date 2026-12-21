@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState, TextDecoration};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState, TextDecoration};
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -24,6 +24,65 @@ use super::doc::{Block, BlockKind, Field, Item, Mark, Marks, NotebookDoc, RichTe
 use crate::{api, theme, ui};
 
 const GLOW: Duration = Duration::from_millis(1800);
+
+/// What the notebook asks of the app around it.
+pub enum NotebookEvent {
+    /// ✦ on a block: quote it in the chat composer so the user can ask about it.
+    AskAbout { block: String, label: String },
+}
+
+impl EventEmitter<NotebookEvent> for NotebookView {}
+
+#[derive(Clone)]
+struct BlockDrag {
+    id: String,
+    label: String,
+}
+
+#[derive(Clone)]
+struct RowDrag {
+    block: String,
+    row: String,
+    label: String,
+}
+
+struct DragGhost(String);
+
+impl Render for DragGhost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(10.))
+            .py(px(5.))
+            .rounded(px(8.))
+            .bg(theme::card_surface_2())
+            .border_1()
+            .border_color(theme::card_violet())
+            .text_size(px(12.))
+            .text_color(theme::ink())
+            .child(self.0.clone())
+    }
+}
+
+fn new_id(prefix: &str) -> String {
+    let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+    format!("{prefix}-{:x}", (n ^ (std::process::id() as u128) << 20) & 0xff_ffff_ffff)
+}
+
+/// A short name for a block (drag ghost, ✦ quote).
+fn block_label(b: &Block) -> String {
+    let cut = |t: &str| {
+        let t = t.trim();
+        if t.chars().count() > 40 { format!("{}…", t.chars().take(40).collect::<String>()) } else { t.to_owned() }
+    };
+    match &b.kind {
+        BlockKind::Title(t) | BlockKind::Paragraph(t) => cut(&t.text),
+        BlockKind::Heading { text, .. } | BlockKind::Callout { text, .. } => cut(&text.text),
+        BlockKind::Tickets { label, .. } => label.clone(),
+        BlockKind::Checklist(_) => "Checklist".to_owned(),
+        BlockKind::Divider => "Separador".to_owned(),
+        BlockKind::Unknown(t) => t.clone(),
+    }
+}
 const MAX_W: f32 = 720.;
 
 struct FieldEditor {
@@ -50,6 +109,12 @@ pub struct NotebookView {
     outbox: Vec<Vec<u8>>,
     sending: bool,
     focus: FocusHandle,
+    /// A field just created by the user (new block, row, item) that should take the caret.
+    focus_next: Option<Field>,
+    /// Single-line inputs for a row's plain fields, keyed by (block, row, key).
+    plain: HashMap<(String, String, &'static str), (Entity<InputState>, Subscription)>,
+    /// The row whose "who" avatar is being edited.
+    editing_who: Option<(String, String)>,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -152,6 +217,9 @@ impl NotebookView {
             outbox: vec![],
             sending: false,
             focus: cx.focus_handle(),
+            focus_next: None,
+            plain: HashMap::new(),
+            editing_who: None,
         };
         this.reload(cx);
         this
@@ -225,6 +293,15 @@ impl NotebookView {
             }
         }
         self.editors.retain(|f, _| live.contains(f));
+        let rows: HashSet<(String, String)> = self
+            .blocks
+            .iter()
+            .flat_map(|b| match &b.kind {
+                BlockKind::Tickets { rows, .. } => rows.iter().map(|r| (b.id.clone(), r.id.clone())).collect(),
+                _ => vec![],
+            })
+            .collect();
+        self.plain.retain(|(b, r, _), _| rows.contains(&(b.clone(), r.clone())));
         self.stale.retain(|f| live.contains(f));
     }
 
@@ -313,6 +390,63 @@ impl NotebookView {
         self.redecorate(field, cx);
     }
 
+    fn undo_local(&mut self, cx: &mut Context<Self>) {
+        if let Some(update) = self.doc.undo() {
+            self.refresh_blocks();
+            self.push_update(update, cx);
+            cx.notify();
+        }
+    }
+
+    fn redo_local(&mut self, cx: &mut Context<Self>) {
+        if let Some(update) = self.doc.redo() {
+            self.refresh_blocks();
+            self.push_update(update, cx);
+            cx.notify();
+        }
+    }
+
+    fn add_paragraph_after(&mut self, after: &str, cx: &mut Context<Self>) {
+        let id = new_id("par");
+        let res = self.doc.insert_text_block(Some(after), "paragraph", &id);
+        self.focus_next = Some(Field::Block(id));
+        self.apply_local(res, cx);
+    }
+
+    fn delete_block(&mut self, id: &str, cx: &mut Context<Self>) {
+        let res = self.doc.delete_block(id);
+        self.apply_local(res, cx);
+    }
+
+    fn add_row(&mut self, block: &str, cx: &mut Context<Self>) {
+        let id = new_id("r");
+        let res = self.doc.insert_row(block, &id);
+        self.focus_next = Some(Field::RowTitle { block: block.to_owned(), row: id });
+        self.apply_local(res, cx);
+    }
+
+    fn add_item(&mut self, block: &str, cx: &mut Context<Self>) {
+        let id = new_id("i");
+        let res = self.doc.insert_checklist_item(block, None, &id);
+        self.focus_next = Some(Field::Item { block: block.to_owned(), item: id });
+        self.apply_local(res, cx);
+    }
+
+    fn drop_block(&mut self, moving: &str, before: &str, cx: &mut Context<Self>) {
+        if moving != before {
+            let res = self.doc.move_block(moving, Some(before));
+            self.apply_local(res, cx);
+        }
+    }
+
+    fn drop_row(&mut self, d: &RowDrag, to_block: &str, before: Option<&str>, cx: &mut Context<Self>) {
+        if before == Some(d.row.as_str()) {
+            return;
+        }
+        let res = self.doc.move_row(&d.block, &d.row, to_block, before);
+        self.apply_local(res, cx);
+    }
+
     fn toggle_item(&mut self, block: &str, item: &Item, cx: &mut Context<Self>) {
         let res = self.doc.set_checked(block, &item.id, !item.checked);
         self.apply_local(res, cx);
@@ -397,7 +531,48 @@ impl NotebookView {
                 self.redecorate(field, cx);
             }
         }
-        self.editors[field].state.clone()
+        let state = self.editors[field].state.clone();
+        if self.focus_next.as_ref() == Some(field) {
+            self.focus_next = None;
+            state.update(cx, |s, cx| s.focus(window, cx));
+        }
+        state
+    }
+
+    /// A single-line input over a row's plain field, kept in step with the doc while it is not focused.
+    fn plain_input(&mut self, block: &str, row: &Row, key: &'static str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
+        let value = match key {
+            "ticket" => row.ticket.clone(),
+            "who" => row.who.clone(),
+            _ => row.pr.clone(),
+        };
+        let k = (block.to_owned(), row.id.clone(), key);
+        if let Some((state, _)) = self.plain.get(&k) {
+            let state = state.clone();
+            if state.read(cx).value() != value.as_str() && !state.read(cx).focus_handle(cx).is_focused(window) {
+                state.update(cx, |s, cx| s.set_value(value, window, cx));
+            }
+            return state;
+        }
+        let state = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder(placeholder);
+            s.set_value(value, window, cx);
+            s
+        });
+        let (b, r) = (block.to_owned(), row.id.clone());
+        let sub = cx.subscribe_in(&state, window, move |this, st, ev: &InputEvent, _w, cx| {
+            if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) && key == "who" {
+                this.editing_who = None;
+                cx.notify();
+            }
+            if matches!(ev, InputEvent::Change) {
+                let v = st.read(cx).value().to_string();
+                let res = this.doc.set_row_field(&b, &r, key, v.trim());
+                this.apply_local(res, cx);
+            }
+        });
+        self.plain.insert(k, (state.clone(), sub));
+        state
     }
 
     fn text_input(&mut self, field: Field, placeholder: &'static str, size: f32, weight: FontWeight, color: Rgba, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -464,18 +639,86 @@ impl NotebookView {
                 for item in items.clone() {
                     col = col.child(self.render_item(&id, &item, window, cx));
                 }
-                col.into_any_element()
+                let b = id.clone();
+                col.child(
+                    div()
+                        .id(SharedString::from(format!("nb-additem-{id}")))
+                        .pl(px(26.))
+                        .py(px(3.))
+                        .text_size(px(12.))
+                        .text_color(theme::ink_muted())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::ink()))
+                        .child("+ Agregar pendiente")
+                        .on_click(cx.listener(move |this, _, _, cx| this.add_item(&b, cx))),
+                )
+                .into_any_element()
             }
             BlockKind::Tickets { label, tone, rows } => self.render_tickets(&id, label, tone, rows, window, cx),
             BlockKind::Unknown(t) => div().text_size(px(12.)).text_color(theme::ink_muted()).child(format!("Bloque «{t}» (actualiza la app para verlo)")).into_any_element(),
         };
+        let group = SharedString::from(format!("nb-g-{id}"));
+        let label = block_label(b);
+        let is_title = matches!(b.kind, BlockKind::Title(_));
+        let (id_add, id_del, id_ask, id_drop) = (id.clone(), id.clone(), id.clone(), id.clone());
+        let ask_label = label.clone();
+        let drag = BlockDrag { id: id.clone(), label: label.clone() };
+        let gutter_btn = |key: String, glyph: IconName, tip: &'static str| {
+            div()
+                .id(SharedString::from(key))
+                .size(px(20.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .hover(|s| s.bg(theme::card_surface_2()))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
+                .child(ui::icon(glyph, 12., theme::ink_muted()))
+        };
+        let gutter = div()
+            .absolute()
+            .left(px(-50.))
+            .top(px(2.))
+            .flex()
+            .gap(px(1.))
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .child(gutter_btn(format!("nb-add-{id}"), IconName::Plus, "Agregar párrafo debajo").on_click(cx.listener(move |this, _, _, cx| this.add_paragraph_after(&id_add, cx))))
+            .when(!is_title, |d| {
+                d.child(
+                    gutter_btn(format!("nb-drag-{id}"), IconName::GripVertical, "Arrastrar para mover").cursor_grab().on_drag(drag, |d, _, _, cx| {
+                        let l = d.label.clone();
+                        cx.new(move |_| DragGhost(l))
+                    }),
+                )
+            });
+        let side = div()
+            .absolute()
+            .right(px(-34.))
+            .top(px(2.))
+            .flex()
+            .flex_col()
+            .gap(px(1.))
+            .invisible()
+            .group_hover(group.clone(), |s| s.visible())
+            .child(gutter_btn(format!("nb-ask-{id}"), IconName::Sparkles, "Preguntarle al agente sobre este bloque").on_click(cx.listener(move |_, _, _, cx| {
+                cx.emit(NotebookEvent::AskAbout { block: id_ask.clone(), label: ask_label.clone() })
+            })))
+            .when(!is_title, |d| d.child(gutter_btn(format!("nb-del-{id}"), IconName::Trash, "Borrar bloque").on_click(cx.listener(move |this, _, _, cx| this.delete_block(&id_del, cx)))));
         div()
             .id(SharedString::from(format!("nb-block-{id}")))
+            .group(group)
+            .relative()
             .w_full()
             .rounded(px(10.))
             .my(px(3.))
             .when(glow > 0., |d| d.bg(theme::alpha(theme::card_violet(), 0.22 * glow)).border_l_2().border_color(theme::alpha(theme::card_violet(), glow)))
+            .drag_over::<BlockDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
+            .on_drop(cx.listener(move |this, d: &BlockDrag, _, cx| this.drop_block(&d.id, &id_drop, cx)))
+            .child(gutter)
             .child(body)
+            .child(side)
             .into_any_element()
     }
 
@@ -538,7 +781,7 @@ impl NotebookView {
                 .child(div().w(px(86.)).flex_none().flex().child(a))
                 .child(div().flex_1().min_w_0().child(b))
                 .child(div().w(px(190.)).flex_none().min_w_0().child(c3))
-                .child(div().w(px(52.)).flex_none().flex().justify_end().child(d))
+                .child(div().w(px(52.)).flex_none().flex().child(d))
         };
         let caption = |s: &'static str| div().text_size(px(10.)).text_color(theme::ink_muted()).child(s).into_any_element();
         let mut card = div()
@@ -556,15 +799,14 @@ impl NotebookView {
         for r in rows {
             let title = self.text_input(Field::RowTitle { block: block.to_owned(), row: r.id.clone() }, "Título", 13., FontWeight::NORMAL, theme::ink(), window, cx);
             let next = self.text_input(Field::RowNext { block: block.to_owned(), row: r.id.clone() }, "Siguiente paso", 12.5, FontWeight::NORMAL, theme::ink_2(), window, cx);
+            let ticket_in = self.plain_input(block, r, "ticket", "ID", window, cx);
+            let who_in = self.plain_input(block, r, "who", "Quién", window, cx);
+            let pr_in = self.plain_input(block, r, "pr", "—", window, cx);
             let pill = div()
-                .px(px(7.))
-                .py(px(2.))
+                .w(px(78.))
                 .rounded(px(6.))
                 .bg(theme::alpha(c, 0.13))
-                .text_color(c)
-                .font_family(theme::FONT_MONO)
-                .text_size(px(11.))
-                .child(if r.ticket.is_empty() { "—".to_owned() } else { r.ticket.clone() })
+                .child(Input::new(&ticket_in).appearance(false).with_size(Size::XSmall).text_color(c).font_family(theme::FONT_MONO).text_size(px(11.)))
                 .into_any_element();
             let who = r.who.trim();
             let avatar = div()
@@ -578,25 +820,115 @@ impl NotebookView {
                 .text_size(px(9.5))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme::card_bg())
+                .when(who.is_empty(), |d| d.bg(theme::card_surface_2()).border_1().border_dashed().border_color(theme::card_line_2()))
                 .child(who.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default());
-            let next_cell = div().flex().items_center().gap(px(8.)).when(!who.is_empty(), |d| d.child(avatar)).child(div().flex_1().min_w_0().child(next)).into_any_element();
+            // The avatar is the "who" field: a click swaps it for an input.
+            let key = (block.to_owned(), r.id.clone());
+            let who_cell = if self.editing_who.as_ref() == Some(&key) {
+                div().w(px(72.)).flex_none().rounded(px(5.)).bg(theme::card_surface_2()).child(Input::new(&who_in).appearance(false).with_size(Size::XSmall).text_size(px(11.))).into_any_element()
+            } else {
+                let tip = if who.is_empty() { "Asignar".to_owned() } else { who.to_owned() };
+                avatar
+                    .id(SharedString::from(format!("nb-who-{block}-{}", r.id)))
+                    .cursor_pointer()
+                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.editing_who = Some(key.clone());
+                        if let Some((st, _)) = this.plain.get(&(key.0.clone(), key.1.clone(), "who")) {
+                            st.update(cx, |s, cx| s.focus(window, cx));
+                        }
+                        cx.notify();
+                    }))
+                    .into_any_element()
+            };
+            let next_cell = div().flex().items_center().gap(px(8.)).child(who_cell).child(div().flex_1().min_w_0().child(next)).into_any_element();
             let pr = div()
-                .font_family(theme::FONT_MONO)
-                .text_size(px(11.))
-                .text_color(if r.pr.is_empty() { theme::ink_muted() } else { theme::ink_2() })
-                .child(if r.pr.is_empty() { "—".to_owned() } else { r.pr.clone() })
+                .w(px(52.))
+                .child(Input::new(&pr_in).appearance(false).with_size(Size::XSmall).font_family(theme::FONT_MONO).text_size(px(11.)).text_color(theme::ink_2()))
                 .into_any_element();
+            let drag = RowDrag { block: block.to_owned(), row: r.id.clone(), label: if r.ticket.is_empty() { "Ticket".to_owned() } else { r.ticket.clone() } };
+            let (to_block, before) = (block.to_owned(), r.id.clone());
+            let (del_block, del_row) = (block.to_owned(), r.id.clone());
+            let rgroup = SharedString::from(format!("nb-rg-{block}-{}", r.id));
             card = card.child(
                 div()
                     .id(SharedString::from(format!("nb-row-{block}-{}", r.id)))
+                    .group(rgroup.clone())
+                    .relative()
                     .py(px(8.))
                     .border_t_1()
                     .border_color(theme::card_line())
                     .hover(|s| s.bg(theme::card_surface_2()))
+                    .drag_over::<RowDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
+                    .on_drop(cx.listener(move |this, d: &RowDrag, _, cx| this.drop_row(d, &to_block, Some(&before), cx)))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("nb-rowgrip-{block}-{}", r.id)))
+                            .absolute()
+                            .left(px(1.))
+                            .top(px(10.))
+                            .invisible()
+                            .group_hover(rgroup.clone(), |s| s.visible())
+                            .cursor_grab()
+                            .child(ui::icon(IconName::GripVertical, 11., theme::ink_muted()))
+                            .on_drag(drag, |d, _, _, cx| {
+                                let l = d.label.clone();
+                                cx.new(move |_| DragGhost(l))
+                            }),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("nb-rowdel-{block}-{}", r.id)))
+                            .absolute()
+                            .right(px(4.))
+                            .top(px(9.))
+                            .invisible()
+                            .group_hover(rgroup, |s| s.visible())
+                            .cursor_pointer()
+                            .child(ui::icon(IconName::X, 11., theme::ink_muted()))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let res = this.doc.delete_row(&del_block, &del_row);
+                                this.apply_local(res, cx);
+                            })),
+                    )
                     .child(cols(pill, title, next_cell, pr)),
             );
         }
-        card.into_any_element()
+        let (add_block, drop_block) = (block.to_owned(), block.to_owned());
+        card.child(
+            div()
+                .id(SharedString::from(format!("nb-addrow-{block}")))
+                .px(px(16.))
+                .py(px(8.))
+                .border_t_1()
+                .border_color(theme::card_line())
+                .text_size(px(12.))
+                .text_color(theme::ink_muted())
+                .cursor_pointer()
+                .hover(|s| s.text_color(theme::ink()))
+                .drag_over::<RowDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
+                .on_drop(cx.listener(move |this, d: &RowDrag, _, cx| this.drop_row(d, &drop_block, None, cx)))
+                .child("+ Agregar ticket")
+                .on_click(cx.listener(move |this, _, _, cx| this.add_row(&add_block, cx))),
+        )
+        .into_any_element()
+    }
+}
+
+#[cfg(feature = "snapshot")]
+impl NotebookView {
+    /// `CODIBY_SNAPSHOT_NOTEBOOK_TYPE=1`: type into the title the way the IME
+    /// does, bold its first word and add a ticket row, as a user would.
+    pub fn selftest_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(title) = self.blocks.iter().find(|b| matches!(b.kind, BlockKind::Title(_))).map(|b| Field::Block(b.id.clone())) else { return };
+        let Some(state) = self.editors.get(&title).map(|e| e.state.clone()) else { return };
+        let end = utf16_len(&state.read(cx).value());
+        state.update(cx, |s, cx| s.replace_text_in_range(Some(end..end), " ✓", window, cx));
+        state.update(cx, |s, cx| s.set_selected_range(0..6, cx));
+        self.toggle_mark(&title, Mark::Bold, cx);
+        if let Some(t) = self.blocks.iter().find(|b| matches!(b.kind, BlockKind::Tickets { .. })).map(|b| b.id.clone()) {
+            self.add_row(&t, cx);
+        }
     }
 }
 
@@ -619,7 +951,7 @@ fn fields_of(b: &Block) -> Vec<(Field, RichText)> {
     }
 }
 
-actions!(notebook, [ToggleBold, ToggleItalic, ToggleStrike, ToggleCode]);
+actions!(notebook, [ToggleBold, ToggleItalic, ToggleStrike, ToggleCode, Undo, Redo]);
 
 /// Cmd-B / Cmd-I / Cmd-Shift-X / Cmd-E inside a notebook field.
 pub fn init(cx: &mut App) {
@@ -628,6 +960,12 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-i", ToggleItalic, Some("Input")),
         KeyBinding::new("cmd-shift-x", ToggleStrike, Some("Input")),
         KeyBinding::new("cmd-e", ToggleCode, Some("Input")),
+        // Inside the notebook, undo goes through the doc's own history (only the
+        // user's edits), not the input's, which would also hold remote changes.
+        KeyBinding::new("cmd-z", Undo, Some("Notebook > Input")),
+        KeyBinding::new("cmd-shift-z", Redo, Some("Notebook > Input")),
+        KeyBinding::new("cmd-z", Undo, Some("Notebook")),
+        KeyBinding::new("cmd-shift-z", Redo, Some("Notebook")),
     ]);
 }
 
@@ -698,6 +1036,8 @@ impl Render for NotebookView {
         div()
             .key_context("Notebook")
             .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.undo_local(cx)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.redo_local(cx)))
             .size_full()
             .flex()
             .flex_col()

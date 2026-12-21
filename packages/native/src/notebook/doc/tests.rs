@@ -134,3 +134,25 @@ fn cross_check_writes_from_yrs() {
     base.apply_update(&diff).unwrap();
     assert_eq!(base.blocks(), doc.blocks());
 }
+
+#[test]
+fn undo_reverts_only_the_users_edits() {
+    let mut app = fixture();
+    let bridge = fixture();
+    let title = Field::Block("title".into());
+    app.edit_text(&title, &[TextEdit { range: 9..9, insert: "!".into(), marks: Marks::default() }]).unwrap();
+    let agent = bridge.set_mark(&Field::Block("focus".into()), 6..12, Mark::Code, true).unwrap();
+    app.apply_update(&agent).unwrap();
+
+    let update = app.undo().expect("something to undo");
+    let blocks = app.blocks();
+    assert_eq!(text_of(&blocks[0]).text, "Semana 52");
+    assert_eq!(text_of(&blocks[1]).spans.len(), 2, "the agent's code mark stays");
+    assert!(app.undo().is_none());
+
+    // The undo travels like any other edit.
+    bridge.apply_update(&update).unwrap();
+    assert_eq!(text_of(&bridge.blocks()[0]).text, "Semana 52");
+    assert!(app.redo().is_some());
+    assert_eq!(text_of(&app.blocks()[0]).text, "Semana 52!");
+}

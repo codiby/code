@@ -384,6 +384,16 @@ mod snapshot {
                 if let Some(ms) = std::env::var("CODIBY_SNAPSHOT_DOCK_WAIT").ok().and_then(|v| v.parse().ok()) {
                     cx.background_executor().timer(Duration::from_millis(ms)).await;
                 }
+                if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_TYPE").is_some() {
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        view.update(cx, |v, cx| {
+                            if let Some(sid) = v.active.clone() {
+                                v.notebook_selftest(&sid, window, cx);
+                            }
+                        })
+                    });
+                    cx.background_executor().timer(Duration::from_millis(1500)).await;
+                }
             }
             crate::layout::snapshot::run(view.clone(), window, cx).await;
             crate::terminal::snapshot::after_drag(view.clone(), window, cx).await;
