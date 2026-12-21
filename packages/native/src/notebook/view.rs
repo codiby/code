@@ -87,7 +87,7 @@ fn block_label(b: &Block) -> String {
 }
 const MAX_W: f32 = 720.;
 /// How long the agent's cursor takes to travel to a block, and how long it lingers after the last change.
-const TRAVEL: Duration = Duration::from_millis(500);
+const TRAVEL: Duration = Duration::from_millis(350);
 const LINGER: Duration = Duration::from_millis(1600);
 const FADE: Duration = Duration::from_millis(400);
 
@@ -1148,48 +1148,25 @@ impl NotebookView {
     }
 }
 
-/// The agent's pointer art: a rounded arrow with a white rim, a violet
-/// gradient and a soft drop shadow, rendered from SVG so the curves and the
-/// shadow stay smooth at any scale.
-const POINTER_SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="56" height="60" viewBox="0 0 28 30">
-<defs>
-<linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#c4b5fd"/><stop offset="1" stop-color="#7c3aed"/></linearGradient>
-<filter id="s" x="-60%" y="-60%" width="220%" height="220%"><feDropShadow dx="0" dy="1.6" stdDeviation="1.6" flood-color="#000" flood-opacity="0.45"/></filter>
-</defs>
-<path filter="url(#s)" d="M6 4.2c0-.9 1-1.4 1.7-.9l14.6 9.6c.8.5.5 1.7-.4 1.9l-6 1.1c-.4.1-.7.3-.9.7l-2.9 5.9c-.4.8-1.6.7-1.8-.2z" fill="url(#g)" stroke="#ffffff" stroke-width="1.5" stroke-linejoin="round"/>
-</svg>"##;
-
-fn pointer_image() -> std::sync::Arc<Image> {
-    static IMG: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
-    IMG.get_or_init(|| std::sync::Arc::new(Image::from_bytes(ImageFormat::Svg, POINTER_SVG.as_bytes().to_vec()))).clone()
-}
-
-/// The agent's pointer: the arrow plus an "agente" pill, modern multiplayer-cursor style.
+/// The agent's marker, as in the first (Editor.js) mockup: a small violet
+/// "agente" tag that sits on the top-left corner of the block it edits, its
+/// bottom-left corner square so it reads as pointing at the block.
 fn agent_pointer(opacity: f32) -> impl IntoElement {
     div()
-        .relative()
         .opacity(opacity)
-        // The arrow's tip sits at (6, 4) of its 28×30 box: shift so the tip is the anchor.
-        .child(img(pointer_image()).absolute().left(px(-6.)).top(px(-4.)).w(px(28.)).h(px(30.)))
-        .child(
-            div()
-                .absolute()
-                .left(px(13.))
-                .top(px(18.))
-                .px(px(9.))
-                .py(px(3.))
-                .rounded_full()
-                .bg(linear_gradient(135., linear_color_stop(gpui_kit::rgb(0x9f7aea), 0.), linear_color_stop(gpui_kit::rgb(0x6d28d9), 1.)))
-                .border_1()
-                .border_color(theme::alpha(gpui_kit::rgb(0xffffff), 0.28))
-                .shadow_lg()
-                .text_size(px(11.))
-                .line_height(px(14.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(gpui_kit::rgb(0xffffff))
-                .whitespace_nowrap()
-                .child("agente"),
-        )
+        .px(px(6.))
+        .py(px(1.))
+        .rounded_tl(px(4.))
+        .rounded_tr(px(4.))
+        .rounded_br(px(4.))
+        .bg(gpui_kit::rgb(0x8b7cff))
+        .shadow_md()
+        .text_size(px(10.5))
+        .line_height(px(14.))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(gpui_kit::rgb(0xffffff))
+        .whitespace_nowrap()
+        .child("agente")
 }
 
 impl NotebookView {
@@ -1204,8 +1181,8 @@ impl NotebookView {
         }
         let bounds = *self.block_bounds.borrow().get(&c.to)?;
         let origin = self.origin.get();
-        // Where the mockup rests it: 35% across the block, at its middle.
-        let target = point(bounds.origin.x - origin.x + bounds.size.width * 0.35, bounds.origin.y - origin.y + bounds.size.height / 2. - px(4.));
+        // On the block's top-left corner, just above it (the tag is 16px tall).
+        let target = point(bounds.origin.x - origin.x - px(4.), bounds.origin.y - origin.y - px(16.));
         let t = (c.started.elapsed().as_secs_f32() / TRAVEL.as_secs_f32()).clamp(0., 1.);
         let from = c.from.unwrap_or(point(target.x - px(40.), target.y - px(30.)));
         let k = ease_out(t);
