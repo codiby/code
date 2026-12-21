@@ -215,6 +215,10 @@ fn bind_static_keys(cx: &mut App) {
         KeyBinding::new("ctrl-cmd-left", PrevSpace, None),
         // Shift+Tab cycles permission mode globally in a session (and in composer).
         KeyBinding::new("shift-tab", CyclePermissionMode, None),
+        // Terminal clipboard & selection actions.
+        KeyBinding::new("cmd-c", gpui_kit::component::input::Copy, Some("Terminal")),
+        KeyBinding::new("cmd-v", gpui_kit::component::input::Paste, Some("Terminal")),
+        KeyBinding::new("cmd-a", gpui_kit::component::input::SelectAll, Some("Terminal")),
         // Cmd+T opens a split agent beside the active chat when not focused in a Terminal
         // (inside a Terminal, `new-terminal` in the `Terminal` context takes precedence).
         KeyBinding::new("cmd-t", NewSplitSession, Some("!Terminal")),

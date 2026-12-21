@@ -20,7 +20,10 @@ export function createWebSocketsRouter(): Router {
     // says what name they reached us under. Both are gone by the time the
     // `websocket.open` handler runs, so they ride along in `data`. See
     // network/client-origin.ts for what the agent does with it.
-    const origin = describeClientOrigin(peerAddress(c), c.req.header('host') ?? null, c.req.raw.headers);
+    const rawOrigin = describeClientOrigin(peerAddress(c), c.req.header('host') ?? null, c.req.raw.headers);
+    const origin = c.req.query('remote') === '1' && !rawOrigin.remote
+      ? { ...rawOrigin, remote: true, route: 'ssh-tunnel' as const }
+      : rawOrigin;
     return upgradeWebSocket(c, { type: 'frontend', origin, openSessionsOnly: c.req.query('sessions') === 'open' });
   });
 

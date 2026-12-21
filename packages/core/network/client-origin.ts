@@ -35,6 +35,8 @@ export function isLoopbackAddress(address: string | null | undefined): boolean {
  * How a client reaches this bridge, which decides what links it can open.
  *
  * - `this-machine`: loopback with a local Host — the desktop app here.
+ * - `ssh-tunnel`: loopback carrying `x-codiby-remote: 1` (or `?remote=1`) —
+ *   the desktop app on another machine reaching this bridge over an SSH tunnel.
  * - `lan`: a private (RFC 1918 / ULA / link-local) peer.
  * - `tailnet`: a Tailscale peer (100.64/10, fd7a:115c:a1e0::/48), or Tailscale
  *   Serve, which proxies from loopback but stamps `Tailscale-User-Login`.
@@ -43,7 +45,7 @@ export function isLoopbackAddress(address: string | null | undefined): boolean {
  *   the desktop app, because tailscaled connects from 127.0.0.1.
  * - `internet`: any other public peer.
  */
-export type ClientRoute = 'this-machine' | 'lan' | 'tailnet' | 'tailscale-funnel' | 'internet';
+export type ClientRoute = 'this-machine' | 'ssh-tunnel' | 'lan' | 'tailnet' | 'tailscale-funnel' | 'internet';
 
 function isTailscaleAddress(addr: string): boolean {
   const v4 = addr.match(/^100\.(\d+)\.\d+\.\d+$/);
@@ -67,6 +69,7 @@ export function classifyRoute(
     if (host && /\.ts\.net$/i.test(host)) {
       return headers?.get('tailscale-user-login') ? 'tailnet' : 'tailscale-funnel';
     }
+    if (headers?.get('x-codiby-remote') === '1') return 'ssh-tunnel';
     return 'this-machine';
   }
   if (isTailscaleAddress(address)) return 'tailnet';
@@ -172,7 +175,7 @@ export function remoteViewerHosts(): string[] {
   const hosts: string[] = [];
   const funnel: string[] = [];
   for (const origin of origins.values()) {
-    if (!origin.remote) continue;
+    if (!origin.remote || origin.route === 'ssh-tunnel') continue;
     const candidate = origin.host || origin.address;
     // Funnel only carries 443 → the bridge, so `host:<port>` from it opens
     // only on tailnet devices; rank it after names that route directly.

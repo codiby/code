@@ -71,7 +71,7 @@ const usageWindow = z.object({
   windowMinutes: z.number().optional(),
 });
 const providerUsage = z.object({
-  provider: z.enum(['claude', 'codex']),
+  provider: z.enum(['claude', 'codex', 'antigravity']),
   status: z.enum(['ok', 'logged_out', 'error']),
   account: z.object({ email: z.string().nullable().optional(), plan: z.string().nullable().optional() }).optional(),
   windows: z.array(usageWindow),

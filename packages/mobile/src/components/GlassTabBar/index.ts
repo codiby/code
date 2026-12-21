@@ -1,2 +1,2 @@
-export { AgentIcon, ChatIcon } from './icons';
+export { ChatIcon } from './icons';
 export type { TabIconProps } from './types';

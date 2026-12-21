@@ -109,7 +109,6 @@ export interface HomeScreenProps {
   readonly drafts: Drafts;
   /** The direct chat; with text, that text is already sent. */
   readonly onOpenDirect: (text: string) => void;
-  readonly onOpenAgent: () => void;
   readonly onOpenSettings: () => void;
 }
 
@@ -155,7 +154,6 @@ export function HomeScreen({
   onOpenSession,
   drafts,
   onOpenDirect,
-  onOpenAgent,
   onOpenSettings,
 }: HomeScreenProps) {
   const ink = useInk();
@@ -1385,10 +1383,6 @@ export function HomeScreen({
     );
   };
 
-  const agentHost = servers.find(server => server.agent);
-  const isAgentOnline =
-    agentHost !== undefined && (routes[agentHost.id]?.baseUrl.length ?? 0) > 0;
-
   return (
     <View className="flex-1 bg-white">
       <SpaceBackdrop palettes={palettes} width={width} scrollX={scrollX} />
@@ -1493,12 +1487,10 @@ export function HomeScreen({
             current={current}
             width={width}
             scrollX={scrollX}
-            isAgentOnline={isAgentOnline}
             // Tocar el que ya está abierto enseña sus opciones.
             onSelect={index =>
               index === current && index > 0 ? setIsSpaceOpen(true) : goTo(index)
             }
-            onOpenAgent={onOpenAgent}
             onOpenSettings={onOpenSettings}
           />
         )}

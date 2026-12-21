@@ -7,8 +7,10 @@ import {
   formatClaudePlan,
   formatCodexPlan,
   loadClaudeCredentials,
+  normalizeAntigravityUsage,
   normalizeClaudeUsage,
   normalizeCodexUsage,
+  readAntigravityUsage,
   readClaudeKeychain,
   readClaudeUsage,
 } from './usage';
@@ -163,5 +165,73 @@ describe('Claude keychain lookup', () => {
     expect(calls).toHaveLength(0);
     expect(read.credentials).toBeNull();
     expect(read.keychain).toBeNull();
+  });
+});
+
+describe('Antigravity usage', () => {
+  const agyPayload = {
+    status: 'SUCCESS',
+    command: {
+      name: 'usage',
+      data: {
+        groups: [
+          {
+            name: 'Gemini Models',
+            buckets: [
+              { id: 'gemini-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 0.775, reset_time: '2026-12-26T22:52:29Z' },
+              { id: 'gemini-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 0.05, reset_time: '2026-12-21T11:58:25Z' },
+            ],
+          },
+          {
+            name: 'Claude and GPT models',
+            buckets: [
+              { id: '3p-weekly', name: 'Weekly Limit Remaining', window: 'weekly', remaining_fraction: 1 },
+              { id: '3p-5h', name: 'Five Hour Limit Remaining', window: '5h', remaining_fraction: 1 },
+            ],
+          },
+        ],
+      },
+    },
+  };
+
+  it('converts remaining_fraction into percent used, sorted session-first', () => {
+    const usage = normalizeAntigravityUsage(agyPayload);
+    expect(usage.provider).toBe('antigravity');
+    expect(usage.status).toBe('ok');
+    expect(usage.windows.map(w => [w.id, w.kind, w.scope, w.percent, w.severity])).toEqual([
+      ['3p-5h', 'session', 'Claude and GPT models', 0, 'normal'],
+      ['gemini-5h', 'session', 'Gemini Models', 95, 'critical'],
+      ['3p-weekly', 'weekly', 'Claude and GPT models', 0, 'normal'],
+      ['gemini-weekly', 'weekly', 'Gemini Models', 22, 'normal'],
+    ]);
+    expect(usage.windows.find(w => w.id === 'gemini-weekly')?.resetsAt).toBe('2026-12-26T22:52:29Z');
+    expect(usage.windows.find(w => w.id === 'gemini-5h')?.windowMinutes).toBe(300);
+  });
+
+  it('reports logged_out when agy is not installed or not signed in', async () => {
+    const missing = await readAntigravityUsage({ findBin: () => null });
+    expect(missing.status).toBe('logged_out');
+
+    const signedOut = await readAntigravityUsage({
+      findBin: () => '/usr/local/bin/agy',
+      run: async () => ({ exitCode: 1, stdout: '', stderr: 'Error: not signed in, run agy login' }),
+    });
+    expect(signedOut.status).toBe('logged_out');
+  });
+
+  it('parses JSON output even when preceded by log lines and surfaces timeouts as error', async () => {
+    const ok = await readAntigravityUsage({
+      findBin: () => '/usr/local/bin/agy',
+      run: async () => ({ exitCode: 0, stdout: `I1221 boot\n${JSON.stringify(agyPayload)}\n`, stderr: '' }),
+    });
+    expect(ok.status).toBe('ok');
+    expect(ok.windows).toHaveLength(4);
+
+    const timedOut = await readAntigravityUsage({
+      findBin: () => '/usr/local/bin/agy',
+      run: async () => ({ exitCode: null, stdout: '', stderr: '', timedOut: true }),
+    });
+    expect(timedOut.status).toBe('error');
+    expect(timedOut.error).toContain('timed out');
   });
 });

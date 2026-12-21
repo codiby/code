@@ -13,7 +13,7 @@ export interface UsageWindow {
   windowMinutes?: number;
 }
 export interface ProviderUsage {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'antigravity';
   status: 'ok' | 'logged_out' | 'error';
   account?: { email?: string | null; plan?: string | null };
   windows: UsageWindow[];
@@ -44,7 +44,7 @@ export function fetchUsage(baseUrl: string, token: string, refresh = false) {
         !snapshot.providers.every(
           p =>
             p &&
-            ['claude', 'codex'].includes(p.provider) &&
+            ['claude', 'codex', 'antigravity'].includes(p.provider) &&
             ['ok', 'error', 'logged_out'].includes(p.status) &&
             Array.isArray(p.windows) &&
             p.windows.every(

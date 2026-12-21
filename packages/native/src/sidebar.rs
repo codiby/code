@@ -69,7 +69,6 @@ impl CodibyApp {
             return div().into_any_element();
         }
         let now = now_ms();
-        let agent_online = self.agent.is_online();
 
         // 0. Arc Sidebar Top Chrome Row (clears macOS traffic lights on the left,
         //    draggable window handle, Theme toggle + Collapse Sidebar on the right).
@@ -176,24 +175,12 @@ impl CodibyApp {
                 .children(badge)
         };
 
-        let agent_dot = agent_online.then(|| {
-            div()
-                .absolute()
-                .top(px(5.))
-                .right(px(5.))
-                .size(px(5.5))
-                .rounded_full()
-                .bg(theme::dot_run())
-                .into_any_element()
-        });
-
         let favorites = div()
             .px(px(8.))
             .flex()
             .items_center()
             .gap(px(5.))
-            .child(fav_tile("fav-board", IconName::SquareKanban, "Board", NavView::Board, None))
-            .child(fav_tile("fav-agent", IconName::Bot, "Agent", NavView::Agent, agent_dot));
+            .child(fav_tile("fav-board", IconName::SquareKanban, "Board", NavView::Board, None));
 
         // 3. Active Space Header + Scrollable Content (the Inbox, or Pinned vs. Today).
         let space_header = self.render_space_header(&pal, cx);

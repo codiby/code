@@ -436,6 +436,22 @@ impl CodibyApp {
         self.terminals.live.get(proc_id)
     }
 
+    /// Returns the URL of any link under `pos` in an active live terminal pane.
+    pub(crate) fn terminal_link_at(&self, pos: Point<Pixels>, cx: &App) -> Option<String> {
+        let sid = self.active.as_deref()?;
+        for sh in self.terminals.lists.get(sid)? {
+            if self.terminals.detached.contains_key(&sh.proc_id) {
+                continue;
+            }
+            if let Some(live) = self.terminals.live.get(&sh.proc_id) {
+                if let Some(url) = live.view.read(cx).link_at_point(pos, cx) {
+                    return Some(url);
+                }
+            }
+        }
+        None
+    }
+
     /// The tab's name: the user's, else the bridge's label.
     pub(crate) fn terminal_label(&self, info: &TermInfo) -> String {
         self.terminals.names.get(&info.proc_id).cloned().unwrap_or_else(|| info.label())

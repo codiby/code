@@ -39,7 +39,6 @@ import * as PredictiveBack from './lib/predictiveBack';
 import { PushBridge, type PushOpenRequest } from './push';
 import { EnrollScreen } from './screens/EnrollScreen';
 import {
-  AgentScreen,
   ChatScreen,
   HomeScreen,
   MockupViewer,
@@ -51,7 +50,7 @@ import {
 } from './screens';
 
 /** `home` son los Spaces; las demás se abren desde ahí y vuelven ahí. */
-type Screen = 'home' | 'chat' | 'agent' | 'settings';
+type Screen = 'home' | 'chat' | 'settings';
 
 /** Capas apiladas sobre la conversación. */
 type Layer =
@@ -521,7 +520,6 @@ function AppContent() {
               setDirectPrompt(text);
               setActiveTab('chat');
             }}
-            onOpenAgent={() => setActiveTab('agent')}
             onOpenSettings={() => setActiveTab('settings')}
           />
         </View>
@@ -531,9 +529,6 @@ function AppContent() {
             onBack={backToConversations}
             initialPrompt={directPrompt}
           />
-        ) : null}
-        {activeTab === 'agent' ? (
-          <AgentScreen onOpenChat={openOnServer} onBack={backToConversations} />
         ) : null}
         {activeTab === 'settings' ? (
           <SettingsScreen onBack={backToConversations} />

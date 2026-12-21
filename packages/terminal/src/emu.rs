@@ -436,6 +436,14 @@ impl Emu {
     pub fn scroll_to(&mut self, p: Point) {
         self.term.scroll_to_point(p);
     }
+
+    /// The OSC 8 hyperlink or plain-text URL under visible `(row, col)`, with
+    /// its visible highlight spans.
+    pub fn link_at(&self, row: usize, col: usize) -> Option<(String, Vec<Span>)> {
+        let m = crate::links::find_link_at(&self.term, row, col)?;
+        let spans = self.visible_spans(&(m.start..=m.end));
+        (!spans.is_empty()).then_some((m.url, spans))
+    }
 }
 
 fn same_style(a: &Run, b: &Run) -> bool {

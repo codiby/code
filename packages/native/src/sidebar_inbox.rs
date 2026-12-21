@@ -18,8 +18,8 @@ use crate::tree;
 use crate::ui::icon;
 use crate::views::activity::Dot;
 
-/// How many sessions `Continue` offers to go back to.
-const MAX_RECENT: usize = 20;
+/// Threshold after which untouched Inbox sessions fold away (matches mobile's `DAY_MS`).
+const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -32,19 +32,31 @@ enum Kind {
 
 /// Each session once: waiting on you beats being recent. `Continue` goes by
 /// when *you* last wrote, so agents working on their own never push down the
-/// session you were in.
+/// session you were in. Sessions untouched for a day or more fold into `older`
+/// unless active (working, unread, draft) — the latest one always stays visible.
 pub(crate) fn split_inbox<'a>(
     sessions: impl Iterator<Item = &'a SessionInfo>,
     needs: impl Fn(&SessionInfo) -> bool,
     temporary: impl Fn(&SessionInfo) -> bool,
-) -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
+    is_active: impl Fn(&SessionInfo) -> bool,
+    now: f64,
+) -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
     let (mut waiting, mut recent): (Vec<_>, Vec<_>) = sessions.partition(|s| needs(s));
     waiting.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
     // A direct chat lives in the Hub; here only while it waits on you.
     recent.retain(|s| !temporary(s));
     recent.sort_by(|a, b| sent_at(b).total_cmp(&sent_at(a)));
-    recent.truncate(MAX_RECENT);
-    (waiting, recent)
+    let cutoff = now - DAY_MS;
+    let mut fresh = Vec::new();
+    let mut older = Vec::new();
+    for (i, s) in recent.into_iter().enumerate() {
+        if i > 0 && sent_at(s) < cutoff && !is_active(s) {
+            older.push(s);
+        } else {
+            fresh.push(s);
+        }
+    }
+    (waiting, fresh, older)
 }
 
 fn sent_at(s: &SessionInfo) -> f64 {
@@ -72,10 +84,22 @@ impl CodibyApp {
         matches!(self.dot_state(s), Dot::Waiting | Dot::Error)
     }
 
+    fn inbox_is_active(&self, s: &SessionInfo, cx: &Context<Self>) -> bool {
+        let dot = self.dot_state(s);
+        let active = self.nav == NavView::Sessions && self.active.as_deref() == Some(s.id.as_str());
+        let unread = !active && self.activity.awaiting.contains(&s.id);
+        let has_draft = !active && self.session_has_draft(&s.id, cx);
+        matches!(dot, Dot::Waiting | Dot::Error | Dot::Working | Dot::Starting) || unread || has_draft
+    }
+
     pub(crate) fn render_inbox_rows(&self, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (waiting, recent) = split_inbox(self.open_sessions(), |s| self.needs_you(s), |s| {
-            self.hub_section().is_some_and(|hub| spaces::nodes_contain(&hub.nodes, &s.id))
-        });
+        let (waiting, fresh, older) = split_inbox(
+            self.open_sessions(),
+            |s| self.needs_you(s),
+            |s| self.hub_section().is_some_and(|hub| spaces::nodes_contain(&hub.nodes, &s.id)),
+            |s| self.inbox_is_active(s, cx),
+            now,
+        );
         let mut owners: HashMap<&str, (&str, Rgba)> = HashMap::new();
         for sec in self.space_sections().into_iter().chain(self.hub_section()) {
             let accent = spaces::palette_for(Some(self.space_swatch(sec))).accent;
@@ -85,7 +109,7 @@ impl CodibyApp {
         }
 
         let mut out = Vec::new();
-        if waiting.is_empty() && recent.is_empty() {
+        if waiting.is_empty() && fresh.is_empty() && older.is_empty() {
             out.push(
                 div().px(px(8.)).py(px(10.)).text_size(px(12.)).text_color(theme::zinc_500()).child("No open sessions").into_any_element(),
             );
@@ -97,11 +121,46 @@ impl CodibyApp {
                 out.push(self.render_inbox_row(s, Kind::Need, owners.get(s.id.as_str()).copied(), now, pal, cx));
             }
         }
-        if !recent.is_empty() {
+        if !fresh.is_empty() {
             out.push(heading("CONTINUE", pal));
-            for (i, s) in recent.into_iter().enumerate() {
+            for (i, s) in fresh.into_iter().enumerate() {
                 let kind = if i == 0 { Kind::Latest } else { Kind::Recent };
                 out.push(self.render_inbox_row(s, kind, owners.get(s.id.as_str()).copied(), now, pal, cx));
+            }
+        }
+        if !older.is_empty() {
+            let is_open = self.spaces.inbox_older_open;
+            let label = format!("{} older, untouched for a day or more", older.len());
+            let row_hover = pal.row_hover;
+            out.push(
+                div()
+                    .id("inbox-older-fold")
+                    .mt(px(4.))
+                    .px(px(8.))
+                    .py(px(6.))
+                    .rounded(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(7.))
+                    .cursor_pointer()
+                    .hover(move |st| st.bg(row_hover))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.spaces.inbox_older_open = !this.spaces.inbox_older_open;
+                        cx.notify();
+                    }))
+                    .child(icon(IconName::Clock, 12., theme::zinc_500()))
+                    .child(div().flex_1().min_w_0().truncate().text_size(px(11.)).text_color(theme::zinc_500()).child(label))
+                    .child(icon(
+                        if is_open { IconName::ChevronDown } else { IconName::ChevronRight },
+                        12.,
+                        theme::zinc_500(),
+                    ))
+                    .into_any_element(),
+            );
+            if is_open {
+                for s in older {
+                    out.push(self.render_inbox_row(s, Kind::Recent, owners.get(s.id.as_str()).copied(), now, pal, cx));
+                }
             }
         }
         out
@@ -292,12 +351,47 @@ mod tests {
 
     #[test]
     fn waiting_goes_first_and_the_rest_by_what_you_wrote() {
+        let now = 10.0 * super::DAY_MS;
+        let fresh_ts = now - 1000.0;
         // `busy` just heard from its agent, but you wrote in `mine` later;
         // `talk` is a temporary chat, and so is `blocked`, which waits on you.
-        let all = [session("busy", 10., 99.), session("mine", 50., 50.), session("talk", 60., 60.), session("blocked", 70., 70.)];
-        let (needs, recent) = split_inbox(all.iter(), |s| s.id == "blocked", |s| s.id == "talk" || s.id == "blocked");
+        let all = [
+            session("busy", fresh_ts - 40.0, now),
+            session("mine", fresh_ts, fresh_ts),
+            session("talk", fresh_ts + 10.0, fresh_ts + 10.0),
+            session("blocked", fresh_ts + 20.0, fresh_ts + 20.0),
+        ];
+        let (needs, fresh, older) = split_inbox(
+            all.iter(),
+            |s| s.id == "blocked",
+            |s| s.id == "talk" || s.id == "blocked",
+            |_| false,
+            now,
+        );
         assert_eq!(needs.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["blocked"]);
-        assert_eq!(recent.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["mine", "busy"]);
+        assert_eq!(fresh.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["mine", "busy"]);
+        assert!(older.is_empty());
+    }
+
+    #[test]
+    fn untouched_sessions_fold_into_older_except_latest_and_active() {
+        let now = 10.0 * super::DAY_MS;
+        let old_ts = now - 2.0 * super::DAY_MS;
+        let all = [
+            session("latest-old", old_ts + 500.0, old_ts + 500.0),
+            session("active-old", old_ts + 200.0, old_ts + 200.0),
+            session("quiet-old", old_ts, old_ts),
+        ];
+        let (needs, fresh, older) = split_inbox(
+            all.iter(),
+            |_| false,
+            |_| false,
+            |s| s.id == "active-old",
+            now,
+        );
+        assert!(needs.is_empty());
+        assert_eq!(fresh.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["latest-old", "active-old"]);
+        assert_eq!(older.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["quiet-old"]);
     }
 
     #[test]

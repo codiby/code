@@ -15,7 +15,7 @@ import Animated, {
 import { withAlpha, type SpacePalette } from '../../lib/spacePalette';
 import { HUB_KEY, INBOX_KEY, type Space } from '../../lib/spaces';
 import { useInk } from '../../theme';
-import { AgentIcon, ChatIcon } from '../GlassTabBar';
+import { ChatIcon } from '../GlassTabBar';
 import { InboxIcon, SlidersIcon } from './icons';
 import { DOT } from './surfaces';
 
@@ -221,13 +221,11 @@ export interface SpaceRailProps {
   readonly current: number;
   readonly width: number;
   readonly scrollX: SharedValue<number>;
-  readonly isAgentOnline: boolean;
   readonly onSelect: (index: number) => void;
-  readonly onOpenAgent: () => void;
   readonly onOpenSettings: () => void;
 }
 
-/** The whole header: the Spaces, and the two screens that are not one. */
+/** The whole header: the Spaces, and the settings button. */
 export function SpaceRail({
   spaces,
   palettes,
@@ -235,9 +233,7 @@ export function SpaceRail({
   current,
   width,
   scrollX,
-  isAgentOnline,
   onSelect,
-  onOpenAgent,
   onOpenSettings,
 }: SpaceRailProps) {
   const ink = useInk();
@@ -299,20 +295,6 @@ export function SpaceRail({
           ))}
         </View>
       </ScrollView>
-      <Pressable
-        accessibilityRole="button"
-        accessibilityLabel={isAgentOnline ? 'Agent, online' : 'Agent'}
-        onPress={onOpenAgent}
-        className="h-10 w-10 items-center justify-center rounded-full active:bg-slate-500/15"
-      >
-        <AgentIcon size={17} color={ink('#64748b')} />
-        {isAgentOnline ? (
-          <View
-            style={{ backgroundColor: DOT.working }}
-            className="absolute right-[7px] top-2 h-1.5 w-1.5 rounded-full"
-          />
-        ) : null}
-      </Pressable>
       <Pressable
         accessibilityRole="button"
         accessibilityLabel="Settings"

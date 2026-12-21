@@ -4,7 +4,6 @@
 pub(crate) mod activity;
 pub(crate) mod archived;
 pub(crate) mod overview;
-pub mod agent;
 pub mod automations;
 pub mod board;
 
@@ -40,7 +39,6 @@ impl CodibyApp {
             "overview" => NavView::Overview,
             "board" => NavView::Board,
             "automations" => NavView::Automations,
-            "agent" => NavView::Agent,
             "archived" => NavView::Archived,
             _ => NavView::Sessions,
         };

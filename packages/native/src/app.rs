@@ -83,7 +83,6 @@ pub struct CodibyApp {
     pub(crate) board: crate::views::board::BoardState,
     pub(crate) archived: crate::views::archived::ArchivedState,
     pub(crate) automations: crate::views::automations::AutomationsState,
-    pub(crate) agent: crate::views::agent::AgentState,
     pub(crate) activity: crate::views::activity::Activity,
     pub(crate) overview: crate::views::overview::OverviewState,
     pub(crate) terminals: crate::terminal::Terminals,
@@ -264,7 +263,6 @@ impl CodibyApp {
             board: crate::views::board::BoardState::new(window, cx),
             archived: crate::views::archived::ArchivedState::new(window, cx),
             automations: Default::default(),
-            agent: Default::default(),
             activity: Default::default(),
             overview: Default::default(),
             terminals: Default::default(),
@@ -573,9 +571,10 @@ impl CodibyApp {
 
     fn render_general_context_menu(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let pos = self.general_menu?;
+        let term_link = self.terminal_link_at(pos, cx);
         let vp = window.viewport_size();
         let w = 176.;
-        let h = 160.;
+        let h = if term_link.is_some() { 224. } else { 160. };
         let x = f32::from(pos.x).clamp(8., (f32::from(vp.width) - w - 8.).max(8.));
         let y = f32::from(pos.y).clamp(8., (f32::from(vp.height) - h - 8.).max(8.));
         let item = |id: &'static str, label: &'static str| {
@@ -592,7 +591,7 @@ impl CodibyApp {
                 .cursor_pointer()
                 .child(label)
         };
-        let panel = div()
+        let mut panel = div()
             .id("general-context-menu")
             .occlude()
             .absolute()
@@ -609,7 +608,23 @@ impl CodibyApp {
             .flex_col()
             .gap(px(2.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        if let Some(url) = term_link {
+            let url_open = url.clone();
+            panel = panel
+                .child(item("gmenu-open-link", "Open Link").on_click(cx.listener(move |this, _, _, cx| {
+                    this.general_menu = None;
+                    cx.open_url(&url_open);
+                    cx.notify();
+                })))
+                .child(item("gmenu-copy-link", "Copy Link").on_click(cx.listener(move |this, _, _, cx| {
+                    this.general_menu = None;
+                    cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                    cx.notify();
+                })))
+                .child(div().h(px(1.)).my(px(2.)).mx(px(4.)).bg(theme::border()));
+        }
+        let panel = panel
             .child(item("gmenu-copy", "Copy").on_click(cx.listener(|this, _, window, cx| {
                 this.general_menu = None;
                 window.dispatch_action(Box::new(gpui_kit::component::input::Copy), cx);

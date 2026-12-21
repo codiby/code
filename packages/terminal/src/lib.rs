@@ -18,6 +18,7 @@
 
 pub mod emu;
 pub mod keys;
+pub mod links;
 mod model;
 pub mod mouse;
 pub mod theme;

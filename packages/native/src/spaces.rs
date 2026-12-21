@@ -112,6 +112,8 @@ pub(crate) struct SpacesState {
     /// The pointer is on a split pane's drag grip: the pane header must not
     /// start a window move, or it would swallow the drag.
     pub split_grip_hover: bool,
+    /// Whether the Inbox's "older, untouched for a day or more" fold is expanded.
+    pub inbox_older_open: bool,
 }
 
 /// A split pane being dragged by its grip to a new position.

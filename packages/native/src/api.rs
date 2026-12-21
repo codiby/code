@@ -564,7 +564,7 @@ impl Client {
             "type": "send_message",
             "sessionId": session_id,
             "text": text,
-            "client": {"kind": "native", "device": std::env::consts::OS},
+            "client": {"kind": "desktop-app", "device": std::env::consts::OS},
         });
         if !images.is_null() {
             frame["images"] = images;
@@ -683,23 +683,26 @@ pub fn fetch_older_messages(port: u16, session_id: &str, before_seq: u64, limit:
 /// `packages/ui/src/lib/conn.ts` (2 s doubling, capped at 15 s) and replays
 /// the subscriptions it has seen go out.
 pub fn connect(port: u16) -> (Client, async_channel::Receiver<Event>) {
-    connect_to(Arc::new(AtomicU16::new(port)), "codiby-ws")
+    connect_to(Arc::new(AtomicU16::new(port)), "codiby-ws", false)
 }
 
 /// Same as `connect`, but the port is read on every (re)connect, so a remote's
 /// SSH tunnel can move to a new local port under a live client. Port 0 means
 /// "not known yet": the thread waits instead of dialing anything.
-pub fn connect_to(port: Arc<AtomicU16>, name: &str) -> (Client, async_channel::Receiver<Event>) {
+/// When `is_remote` is true, the socket announces `?remote=1` and advertises
+/// `remoteForward: true` so the remote bridge knows the user is on an external
+/// host and can ask this app to tunnel ports back over SSH.
+pub fn connect_to(port: Arc<AtomicU16>, name: &str, is_remote: bool) -> (Client, async_channel::Receiver<Event>) {
     let (out_tx, out_rx) = mpsc::channel::<Value>();
     let (ev_tx, ev_rx) = async_channel::unbounded::<Event>();
     thread::Builder::new()
         .name(name.into())
-        .spawn(move || run(port, out_rx, ev_tx))
+        .spawn(move || run(port, is_remote, out_rx, ev_tx))
         .expect("spawn ws thread");
     (Client { out: out_tx }, ev_rx)
 }
 
-fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Event>) {
+fn run(port: Arc<AtomicU16>, is_remote: bool, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel::Sender<Event>) {
     let mut backoff = Duration::from_secs(2);
     let mut subscribed: Vec<(String, bool)> = Vec::new();
     loop {
@@ -715,11 +718,11 @@ fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel
             thread::sleep(Duration::from_millis(500));
             continue;
         }
-        match open(p) {
+        match open(p, is_remote) {
             Ok(mut ws) => {
                 backoff = Duration::from_secs(2);
                 let _ = ev_tx.send_blocking(Event::Connected);
-                let _ = write(&mut ws, &json!({"type": "client_capabilities", "browserCdp": cfg!(target_os = "macos"), "remoteForward": false}));
+                let _ = write(&mut ws, &json!({"type": "client_capabilities", "browserCdp": cfg!(target_os = "macos"), "remoteForward": is_remote}));
                 for (id, lite) in &subscribed {
                     let frame = if *lite {
                         json!({"type": "subscribe", "sessionId": id, "state": false})
@@ -751,13 +754,18 @@ fn run(port: Arc<AtomicU16>, out_rx: mpsc::Receiver<Value>, ev_tx: async_channel
     }
 }
 
-fn open(port: u16) -> anyhow::Result<WebSocket<MaybeTlsStream<TcpStream>>> {
+fn open(port: u16, is_remote: bool) -> anyhow::Result<WebSocket<MaybeTlsStream<TcpStream>>> {
     let stream = TcpStream::connect(("127.0.0.1", port))?;
     stream.set_nodelay(true)?;
     let mut cfg = tungstenite::protocol::WebSocketConfig::default();
     cfg.max_message_size = None;
     cfg.max_frame_size = None;
-    let (ws, _) = tungstenite::client::client_with_config(format!("ws://localhost:{port}/ws"), MaybeTlsStream::Plain(stream), Some(cfg))
+    let url = if is_remote {
+        format!("ws://localhost:{port}/ws?remote=1")
+    } else {
+        format!("ws://localhost:{port}/ws")
+    };
+    let (ws, _) = tungstenite::client::client_with_config(url, MaybeTlsStream::Plain(stream), Some(cfg))
         .map_err(|e| anyhow::anyhow!("handshake: {e}"))?;
     if let MaybeTlsStream::Plain(s) = ws.get_ref() {
         s.set_read_timeout(Some(Duration::from_millis(30)))?;

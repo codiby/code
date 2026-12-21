@@ -38,15 +38,12 @@ export function publishedUrlIsGuess(): boolean {
 
 function guidanceLines(): string[] {
   const hosts = remoteViewerHosts();
-  const where = hosts.length ? `\`${hosts[0]}\`` : 'a different machine on the network';
+  const where = hosts.length ? `\`${hosts[0]}\`` : 'an external host';
   return [
-    'Remote viewer (Codiby Code-specific):',
-    `- The user's browser is NOT on this machine. It reaches this bridge as ${where}. Everything you start here — dev servers, previews, databases, docs sites — binds to *this* machine's loopback, which their browser cannot reach.`,
-    '- Never hand over a `localhost` or `127.0.0.1` URL, and never assume a link printed by a dev server is one they can open. Before giving the user any URL for something you started, call `ui_forward_port` with that port and give them the URL the tool returns.',
-    '- `ui_list_port_forwards` shows what this session has already forwarded — check it before forwarding again. `ui_close_port_forward` takes one down once the process behind it is gone.',
-    '- If `ui_forward_port` reports the port is already in use, pick a different `public_port` rather than retrying the same one.',
-    '- A forwarded port is reachable by anyone who can route to this machine, and there is no auth in front of it. Forward what the user asked to see, not everything you happen to have running.',
-    '- Browser automation tools (`browser_open`, `browser_navigate`) drive a browser on THIS machine, so they can still use `localhost` directly. The forwarding rule is only about URLs you hand to the user.',
+    'Remote user (Codiby Code):',
+    `- The user is on an external host (${where}), NOT on this machine.`,
+    '- Whenever they ask to run/start something "locally" (dev server, preview, API, etc.), run it on THIS host, forward its port(s) with `ui_forward_port`, and give them the URL it returns — never raw `localhost`/`127.0.0.1` unless returned by `ui_forward_port`.',
+    '- Check `ui_list_port_forwards` before forwarding again; close finished forwards with `ui_close_port_forward`. (`browser_*` tools run on this host and can use `localhost`.)',
   ];
 }
 

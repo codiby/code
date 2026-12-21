@@ -147,7 +147,6 @@ let tree: ReactTestRenderer.ReactTestRenderer;
 const props = {
   onOpenSession: jest.fn(),
   onOpenDirect: jest.fn(),
-  onOpenAgent: jest.fn(),
   onOpenSettings: jest.fn(),
 };
 

@@ -21,6 +21,7 @@
 import { readFileSync } from 'fs';
 import { homedir } from 'os';
 import { join } from 'path';
+import { findAgy } from '../provider/antigravity-runtime';
 import { CodexAppServer } from '../provider/codex-app-server';
 
 export type UsageSeverity = 'normal' | 'warning' | 'critical';
@@ -54,7 +55,7 @@ export type UsageCredits = {
 };
 
 export type ProviderUsage = {
-  provider: 'claude' | 'codex';
+  provider: 'claude' | 'codex' | 'antigravity';
   status: 'ok' | 'logged_out' | 'error';
   account?: { email?: string | null; plan?: string | null };
   windows: UsageWindow[];
@@ -76,8 +77,12 @@ export async function getUsageSnapshot(force = false): Promise<UsageSnapshot> {
   if (!force && cached && cached.expires > Date.now()) return cached.snapshot;
   if (inflight) return inflight;
   inflight = (async () => {
-    const [claude, codex] = await Promise.all([readClaudeUsage(), readCodexUsage()]);
-    return { fetchedAt: new Date().toISOString(), providers: [claude, codex] };
+    const [claude, codex, antigravity] = await Promise.all([
+      readClaudeUsage(),
+      readCodexUsage(),
+      readAntigravityUsage(),
+    ]);
+    return { fetchedAt: new Date().toISOString(), providers: [claude, codex, antigravity] };
   })();
   const snapshot = await inflight;
   const healthy = snapshot.providers.some(p => p.status === 'ok');
@@ -362,6 +367,104 @@ export function formatCodexPlan(planType: unknown): string | null {
 function toMinorUnits(balance: unknown): number | null {
   const value = typeof balance === 'string' ? Number(balance) : typeof balance === 'number' ? balance : NaN;
   return Number.isFinite(value) ? Math.round(value * 100) : null;
+}
+
+/* ------------------------------------------------------------- Antigravity */
+
+export const AGY_USAGE_TIMEOUT_MS = 15_000;
+
+export type AgyUsageRun = (bin: string) => Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut?: boolean }>;
+
+async function runAgyUsage(bin: string): Promise<{ exitCode: number | null; stdout: string; stderr: string; timedOut?: boolean }> {
+  const proc = Bun.spawn([bin, 'usage', '--json'], { stdout: 'pipe', stderr: 'pipe' });
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    try { proc.kill(); } catch {}
+  }, AGY_USAGE_TIMEOUT_MS);
+  try {
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    return { exitCode, stdout, stderr, timedOut };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function readAntigravityUsage(deps: { findBin?: () => string | null; run?: AgyUsageRun } = {}): Promise<ProviderUsage> {
+  const bin = (deps.findBin ?? findAgy)();
+  if (!bin) return { provider: 'antigravity', status: 'logged_out', windows: [] };
+  try {
+    const { exitCode, stdout, stderr, timedOut } = await (deps.run ?? runAgyUsage)(bin);
+    if (timedOut) {
+      return { provider: 'antigravity', status: 'error', windows: [], error: `agy usage timed out after ${AGY_USAGE_TIMEOUT_MS / 1000}s` };
+    }
+    const combined = `${stdout}\n${stderr}`;
+    if (exitCode !== 0) {
+      if (/not (logged|signed) in|unauthenticated|run.*agy login|please login|no credentials/i.test(combined)) {
+        return { provider: 'antigravity', status: 'logged_out', windows: [] };
+      }
+      const msg = stderr.trim().split('\n').filter(Boolean).pop() || stdout.trim() || `agy usage exited with ${exitCode}`;
+      return { provider: 'antigravity', status: 'error', windows: [], error: msg };
+    }
+    const jsonLine = stdout
+      .split('\n')
+      .map(l => l.trim())
+      .find(l => l.startsWith('{'));
+    if (!jsonLine) {
+      return { provider: 'antigravity', status: 'error', windows: [], error: 'Unexpected empty response from agy usage' };
+    }
+    return normalizeAntigravityUsage(JSON.parse(jsonLine));
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/ENOENT|not found/i.test(message)) return { provider: 'antigravity', status: 'logged_out', windows: [] };
+    return { provider: 'antigravity', status: 'error', windows: [], error: message };
+  }
+}
+
+/** Turn `agy usage --json` output into provider-neutral windows. Exported for tests. */
+export function normalizeAntigravityUsage(payload: any): ProviderUsage {
+  const groups = Array.isArray(payload?.command?.data?.groups) ? payload.command.data.groups : [];
+  const windows: UsageWindow[] = [];
+
+  for (const group of groups) {
+    const scope = typeof group?.name === 'string' && group.name.trim() ? group.name.trim() : null;
+    const buckets = Array.isArray(group?.buckets) ? group.buckets : [];
+    for (const bucket of buckets) {
+      const rem = typeof bucket?.remaining_fraction === 'number'
+        ? bucket.remaining_fraction
+        : typeof bucket?.remaining_fraction === 'string'
+        ? Number(bucket.remaining_fraction)
+        : NaN;
+      if (!Number.isFinite(rem)) continue;
+      const clampedRem = Math.max(0, Math.min(1, rem));
+      const percent = clampPercent((1 - clampedRem) * 100);
+      if (percent === null) continue;
+      const win = typeof bucket?.window === 'string' ? bucket.window.toLowerCase() : '';
+      const kind: UsageWindow['kind'] = win === '5h' || win === 'session' ? 'session' : win === 'weekly' ? 'weekly' : 'other';
+      const windowMinutes = win === '5h' ? 300 : win === 'weekly' ? 10080 : undefined;
+      windows.push({
+        id: typeof bucket?.id === 'string' && bucket.id ? bucket.id : `${scope ?? 'agy'}-${windows.length}`,
+        kind,
+        label: kind === 'other' ? (typeof bucket?.name === 'string' && bucket.name ? bucket.name : 'Limit') : undefined,
+        scope,
+        percent,
+        severity: normalizeSeverity(null, percent),
+        resetsAt: typeof bucket?.reset_time === 'string' && bucket.reset_time ? bucket.reset_time : null,
+        windowMinutes,
+      });
+    }
+  }
+
+  return {
+    provider: 'antigravity',
+    status: 'ok',
+    windows: sortWindows(windows),
+    credits: null,
+  };
 }
 
 /* ------------------------------------------------------------------ shared */

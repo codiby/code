@@ -432,11 +432,11 @@ impl CodibyApp {
 }
 
 fn provider_section(p: &Provider, now: f64, last: bool) -> Div {
-    let claude = p.provider == "claude";
-    let label = match p.provider.as_str() {
-        "claude" => "Claude",
-        "codex" => "Codex",
-        other => other,
+    let (label, mark_bg, mark_fg, mark_glyph) = match p.provider.as_str() {
+        "claude" => ("Claude", tokens::claude_mark(), rgb(0x1b0f09), "✳"),
+        "codex" => ("Codex", theme::zinc_200(), rgb(0x18181b), "◎"),
+        "antigravity" => ("Antigravity", crate::new_session::provider_color("antigravity"), rgb(0x1b0f2e), "✦"),
+        other => (other, theme::zinc_200(), rgb(0x18181b), "◎"),
     };
     let mut sec = div()
         .px(px(14.))
@@ -458,9 +458,9 @@ fn provider_section(p: &Provider, now: f64, last: bool) -> Div {
                         .justify_center()
                         .text_size(px(10.))
                         .font_weight(FontWeight::BOLD)
-                        .bg(if claude { tokens::claude_mark() } else { theme::zinc_200() })
-                        .text_color(if claude { rgb(0x1b0f09) } else { rgb(0x18181b) })
-                        .child(if claude { "✳" } else { "◎" }),
+                        .bg(mark_bg)
+                        .text_color(mark_fg)
+                        .child(mark_glyph),
                 )
                 .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::zinc_100()).child(label.to_owned()))
                 .when_some(p.plan.clone(), |d, plan| {

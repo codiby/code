@@ -195,7 +195,11 @@ function ProviderDetails({ usage }: { usage: ProviderUsage }) {
     <View className="mb-3 rounded-2xl bg-slate-50 p-3">
       <View className="mb-2 flex-row flex-wrap items-center gap-2">
         <Text className="text-sm font-bold text-slate-900">
-          {usage.provider === 'claude' ? 'Claude' : 'Codex'}
+          {usage.provider === 'claude'
+            ? 'Claude'
+            : usage.provider === 'antigravity'
+            ? 'Antigravity'
+            : 'Codex'}
         </Text>
         {usage.account?.plan ? (
           <Text className="rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-semibold text-violet-800">

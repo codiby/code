@@ -16,14 +16,16 @@ describe('classifyRoute', () => {
     expect(classifyRoute('100.20.0.1', 'x')).toBe('internet');
   });
 
-  test('Funnel arrives from loopback; Serve adds the tailnet identity', () => {
+  test('Funnel arrives from loopback; Serve adds the tailnet identity; SSH tunnel flags x-codiby-remote', () => {
     const host = 'macbook-pro-de-jovanny.feist-draco.ts.net';
     expect(classifyRoute('127.0.0.1', host, headers({}))).toBe('tailscale-funnel');
     expect(classifyRoute('127.0.0.1', host, headers({ 'tailscale-user-login': 'jova@github' }))).toBe('tailnet');
+    expect(classifyRoute('127.0.0.1', 'localhost:3111', headers({ 'x-codiby-remote': '1' }))).toBe('ssh-tunnel');
   });
 
-  test('a Funnel client counts as remote, not as the desktop app', () => {
+  test('a Funnel or SSH-tunnel client counts as remote, not as the desktop app on this machine', () => {
     expect(describeClientOrigin('127.0.0.1', 'mac.feist-draco.ts.net', headers({})).remote).toBe(true);
+    expect(describeClientOrigin('127.0.0.1', 'localhost:3111', headers({ 'x-codiby-remote': '1' })).remote).toBe(true);
     expect(describeClientOrigin('127.0.0.1', 'localhost:3111').remote).toBe(false);
   });
 });
@@ -54,7 +56,12 @@ describe('message origin', () => {
     expect(funnel).toContain('https://mac.feist-draco.ts.net/');
     expect(funnel).toContain('will NOT open');
     const lan = describeMessageOrigin(buildMessageOrigin(describeClientOrigin('192.168.3.205', '192.168.3.10:3111'), { client: 'android-app', transport: 'wifi' }));
+    expect(lan).toContain('external host');
     expect(lan).toContain('http://192.168.3.10:<port>');
+    expect(lan).toContain('ui_forward_port');
+    const tunnel = describeMessageOrigin(buildMessageOrigin(describeClientOrigin('127.0.0.1', 'localhost:3111', headers({ 'x-codiby-remote': '1' })), { client: 'desktop-app', device: 'macos' }));
+    expect(tunnel).toContain('external host over an SSH tunnel');
+    expect(tunnel).toContain('ui_forward_port');
     const local = describeMessageOrigin(buildMessageOrigin(describeClientOrigin('127.0.0.1', 'localhost:3111'), { client: 'desktop-app' }));
     expect(local).toContain('`localhost` URLs open fine');
   });

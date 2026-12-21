@@ -85,10 +85,11 @@ function where(origin: MessageOrigin): string {
   const host = origin.host || origin.address;
   switch (origin.route) {
     case 'this-machine': return 'on this same machine';
-    case 'lan': return `over the local network, reaching this bridge at \`${host}\``;
-    case 'tailnet': return `over Tailscale, reaching this bridge as \`${host}\``;
-    case 'tailscale-funnel': return `over the public internet through Tailscale Funnel, as \`https://${host}\``;
-    case 'internet': return `over the public internet, as \`${host}\``;
+    case 'ssh-tunnel': return 'from an external host over an SSH tunnel';
+    case 'lan': return `from an external host over LAN (\`${host}\`)`;
+    case 'tailnet': return `from an external host over Tailscale (\`${host}\`)`;
+    case 'tailscale-funnel': return `from an external host via Tailscale Funnel (\`https://${host}\`)`;
+    case 'internet': return `from an external host over the internet (\`${host}\`)`;
   }
 }
 
@@ -97,14 +98,16 @@ function linkRule(origin: MessageOrigin): string {
   switch (origin.route) {
     case 'this-machine':
       return '`localhost` URLs open fine for them.';
+    case 'ssh-tunnel':
+      return 'When asked to run/start something locally, run it on THIS host and forward its port(s) with `ui_forward_port` (it tunnels to their machine and returns a working URL); never give raw `localhost` without forwarding.';
     case 'lan':
-      return `Give links on \`${host}\` (e.g. \`http://${host}:<port>\`), never \`localhost\`. Tailscale addresses only work if their device is also on the tailnet.`;
+      return `When asked to run/start something locally, run it on THIS host and forward ports with \`ui_forward_port\` (giving \`http://${host}:<port>\`, never \`localhost\`).`;
     case 'tailnet':
-      return `Give links on \`${host}\` (e.g. \`http://${host}:<port>\`), never \`localhost\`. LAN addresses (192.168.x.x) only work if they happen to be on the same network.`;
+      return `When asked to run/start something locally, run it on THIS host and forward ports with \`ui_forward_port\` (giving \`http://${host}:<port>\`, never \`localhost\`).`;
     case 'tailscale-funnel':
-      return `Only public HTTPS links open for them, such as \`https://${host}/...\`. LAN addresses (192.168.x.x), Tailscale IPs (100.x) and \`localhost\` will NOT open; to show a page, publish it under that Funnel URL.`;
+      return `When asked to run/start something locally, run it on THIS host and expose it under \`https://${host}/...\` (only public HTTPS opens; \`localhost\`, LAN, and Tailscale IPs will NOT open).`;
     case 'internet':
-      return 'Only public URLs open for them; `localhost`, LAN and Tailscale addresses will not.';
+      return 'When asked to run/start something locally, run it on THIS host and expose it publicly; `localhost`, LAN and Tailscale URLs will not open.';
   }
 }
 

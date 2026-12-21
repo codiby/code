@@ -319,7 +319,7 @@ impl CodibyApp {
                 continue;
             }
             let port = Arc::new(AtomicU16::new(0));
-            let (client, events) = api::connect_to(port.clone(), &format!("codiby-ws-{}", t.id));
+            let (client, events) = api::connect_to(port.clone(), &format!("codiby-ws-{}", t.id), true);
             let rid = t.id.clone();
             let pump = cx.spawn(async move |this, cx| {
                 while let Ok(ev) = events.recv().await {
@@ -434,6 +434,46 @@ impl CodibyApp {
                 r.default_mode = p.get("defaultPermissionMode").and_then(Value::as_str).map(str::to_owned);
                 r.prefs = Some(Prefs::parse(&p));
                 self.rebuild_sections();
+            }
+            // Remote bridge asking this desktop app to SSH-forward a port back to localhost.
+            Event::Raw { ref kind, ref frame } if kind == "remote_forward_request" => {
+                let request_id = frame.get("requestId").and_then(Value::as_str).unwrap_or_default().to_owned();
+                let remote_port = frame.get("remotePort").and_then(Value::as_u64);
+                let label = frame.get("label").and_then(Value::as_str).map(str::to_owned);
+                let client = self.remotes.list[idx].client.clone();
+                if request_id.is_empty() || remote_port.is_none() {
+                    return;
+                }
+                let rid_owned = rid.to_owned();
+                let local_bridge_port = api::server_port();
+                cx.spawn(async move |_, cx| {
+                    let body = serde_json::json!({ "remotePort": remote_port.unwrap(), "label": label });
+                    let path = format!("/remote-tunnels/{}/forwards", enc(&rid_owned));
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { api::send_json(local_bridge_port, "POST", &path, &body) })
+                        .await;
+                    let reply = match res {
+                        Ok(v) if v.get("localPort").and_then(Value::as_u64).is_some() => serde_json::json!({
+                            "type": "remote_forward_response",
+                            "requestId": request_id,
+                            "localPort": v.get("localPort").and_then(Value::as_u64).unwrap(),
+                        }),
+                        Ok(v) => serde_json::json!({
+                            "type": "remote_forward_response",
+                            "requestId": request_id,
+                            "error": v.get("error").and_then(Value::as_str).unwrap_or("Port forward failed"),
+                        }),
+                        Err(e) => serde_json::json!({
+                            "type": "remote_forward_response",
+                            "requestId": request_id,
+                            "error": e.to_string(),
+                        }),
+                    };
+                    client.send(reply);
+                })
+                .detach();
+                return;
             }
             // A remote's own remotes and the like belong to that
             // machine's window, not this one; only session-scoped frames pass.

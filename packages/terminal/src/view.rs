@@ -9,10 +9,10 @@ use alacritty_terminal::index::Side;
 use alacritty_terminal::term::TermMode;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Icon;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{Copy, Input, InputEvent, InputState, Paste, SelectAll};
 use gpui_kit::*;
 
-use crate::emu::{CursorKind, Run, SelectKind};
+use crate::emu::{CursorKind, Run, SelectKind, Span};
 use crate::keys::{encode_key, paste};
 use crate::model::{FIND_LIMIT, Terminal};
 use crate::mouse::{self, Action, Button, Mods};
@@ -40,14 +40,31 @@ impl Layout {
     }
 }
 
+#[derive(Clone, PartialEq, Eq)]
+struct HoveredLink {
+    url: String,
+    spans: Vec<Span>,
+}
+
+struct PressedLink {
+    url: String,
+    pos: Point<Pixels>,
+    modifier_click: bool,
+}
+
 #[derive(Default)]
 struct Pointer {
     layout: Option<Layout>,
+    bounds: Option<Bounds<Pixels>>,
     /// A left-button drag is extending the selection.
     selecting: bool,
     /// Button held while the program is reporting the mouse.
     reported: Option<Button>,
     last_cell: Option<(usize, usize)>,
+    /// Link currently highlighted under the pointer.
+    hovered_link: Option<HoveredLink>,
+    /// Link pressed on mouse-down, opened on a clean mouse-up.
+    pressed_link: Option<PressedLink>,
     /// Sub-line wheel movement carried to the next event.
     wheel: f32,
 }
@@ -91,6 +108,17 @@ impl TerminalView {
 
     pub fn terminal(&self) -> &Entity<Terminal> {
         &self.terminal
+    }
+
+    /// Returns the URL of any hyperlink or plain-text link under `pos` in window coordinates.
+    pub fn link_at_point(&self, pos: Point<Pixels>, cx: &App) -> Option<String> {
+        let p = self.pointer.borrow();
+        let layout = p.layout?;
+        if !p.bounds.is_some_and(|b| b.contains(&pos)) {
+            return None;
+        }
+        let (row, col, _) = layout.cell(pos);
+        self.terminal.read(cx).emu.link_at(row, col).map(|(url, _)| url)
     }
 
     pub fn set_theme(&mut self, theme: TerminalTheme, cx: &mut Context<Self>) {
@@ -157,6 +185,63 @@ impl TerminalView {
         self.terminal.update(cx, |t, cx| t.find_step(older, cx));
     }
 
+    fn copy_selection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(text) = self.terminal.read(cx).emu.selection_text() else {
+            return false;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        #[cfg(not(target_os = "macos"))]
+        self.terminal.update(cx, |t, cx| {
+            t.emu.clear_selection();
+            cx.notify();
+        });
+        true
+    }
+
+    fn paste_clipboard(&mut self, cx: &mut Context<Self>) {
+        let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+        if text.is_empty() {
+            return;
+        }
+        self.terminal.update(cx, |t, cx| {
+            let bracketed = t.emu.mode().contains(TermMode::BRACKETED_PASTE);
+            t.emu.clear_selection();
+            t.input(&paste(&text, bracketed), cx);
+        });
+    }
+
+    fn on_copy(&mut self, _: &Copy, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        if self.copy_selection(cx) {
+            return;
+        }
+        // On non-macOS, Root binds `ctrl-c` to `Copy`, so an empty selection must still send SIGINT.
+        #[cfg(not(target_os = "macos"))]
+        self.terminal.update(cx, |t, cx| t.input("\x03", cx));
+    }
+
+    fn on_paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.paste_clipboard(cx);
+    }
+
+    fn on_select_all(&mut self, _: &SelectAll, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            cx.propagate();
+            return;
+        }
+        self.terminal.update(cx, |t, cx| {
+            t.emu.select_all();
+            cx.notify();
+        });
+    }
+
     fn on_key(&mut self, ev: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // Keys typed into the find bar bubble through here; leave them be.
         if !self.focus.is_focused(window) {
@@ -164,24 +249,13 @@ impl TerminalView {
         }
         let ks = &ev.keystroke;
         let m = ks.modifiers;
+        #[cfg(target_os = "macos")]
         if m.platform {
             match ks.key.as_str() {
                 "c" => {
-                    let text = self.terminal.read(cx).emu.selection_text();
-                    match text {
-                        Some(t) => cx.write_to_clipboard(ClipboardItem::new_string(t)),
-                        // Nothing selected: ⌘C interrupts, like ^C.
-                        None => self.terminal.update(cx, |t, cx| t.input("\x03", cx)),
-                    }
+                    self.copy_selection(cx);
                 }
-                "v" => {
-                    let text = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
-                    self.terminal.update(cx, |t, cx| {
-                        let bracketed = t.emu.mode().contains(TermMode::BRACKETED_PASTE);
-                        t.emu.clear_selection();
-                        t.input(&paste(&text, bracketed), cx);
-                    });
-                }
+                "v" => self.paste_clipboard(cx),
                 "a" => self.terminal.update(cx, |t, cx| {
                     t.emu.select_all();
                     cx.notify();
@@ -192,6 +266,45 @@ impl TerminalView {
             }
             cx.stop_propagation();
             return;
+        }
+        #[cfg(not(target_os = "macos"))]
+        if m.control && !m.alt && !m.platform {
+            match ks.key.as_str() {
+                "c" => {
+                    if self.copy_selection(cx) {
+                        cx.stop_propagation();
+                        return;
+                    } else if m.shift {
+                        cx.stop_propagation();
+                        return;
+                    }
+                    // No selection and plain Ctrl+C: fall through to send SIGINT (\x03).
+                }
+                "v" => {
+                    self.paste_clipboard(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "a" if m.shift => {
+                    self.terminal.update(cx, |t, cx| {
+                        t.emu.select_all();
+                        cx.notify();
+                    });
+                    cx.stop_propagation();
+                    return;
+                }
+                "f" => {
+                    self.open_find(window, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "g" if self.find.is_some() => {
+                    self.find_step(!m.shift, cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                _ => {}
+            }
         }
         let handled = self.terminal.update(cx, |t, cx| {
             let app_cursor = t.emu.mode().contains(TermMode::APP_CURSOR);
@@ -208,12 +321,50 @@ impl TerminalView {
         }
     }
 
+    fn on_modifiers_changed(&mut self, ev: &ModifiersChangedEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let pos = window.mouse_position();
+        let next = {
+            let p = self.pointer.borrow();
+            let Some(layout) = p.layout else { return };
+            if p.bounds.is_some_and(|b| b.contains(&pos)) {
+                let t = self.terminal.read(cx);
+                let reporting = mouse::reporting(t.emu.mode()) && t.exit_code().is_none();
+                if !reporting || link_modifier(&ev.modifiers) {
+                    let (row, col, _) = layout.cell(pos);
+                    t.emu.link_at(row, col).map(|(url, spans)| HoveredLink { url, spans })
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        };
+        let mut p = self.pointer.borrow_mut();
+        if p.hovered_link != next {
+            p.hovered_link = next;
+            drop(p);
+            cx.notify();
+        }
+    }
+
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
         let Some(layout) = self.pointer.borrow().layout else { return };
         let (row, col, side) = layout.cell(ev.position);
         let mode = self.terminal.read(cx).emu.mode();
         let exited = self.terminal.read(cx).exit_code().is_some();
+
+        // Cmd+Click (macOS) / Ctrl+Click (other) opens links even in mouse-reporting programs.
+        if ev.button == MouseButton::Left && link_modifier(&ev.modifiers) {
+            if let Some((url, _)) = self.terminal.read(cx).emu.link_at(row, col) {
+                let mut p = self.pointer.borrow_mut();
+                p.pressed_link = Some(PressedLink { url, pos: ev.position, modifier_click: true });
+                p.selecting = false;
+                cx.stop_propagation();
+                return;
+            }
+        }
+
         // Shift forces a selection even when the program wants the mouse.
         if mouse::reporting(mode) && !ev.modifiers.shift && !exited {
             let button = match ev.button {
@@ -228,11 +379,22 @@ impl TerminalView {
             let mut p = self.pointer.borrow_mut();
             p.reported = Some(button);
             p.last_cell = Some((row, col));
+            p.pressed_link = None;
+            cx.stop_propagation();
             return;
         }
         if ev.button != MouseButton::Left {
             return;
         }
+        let pressed_link = if ev.click_count == 1 {
+            self.terminal
+                .read(cx)
+                .emu
+                .link_at(row, col)
+                .map(|(url, _)| PressedLink { url, pos: ev.position, modifier_click: false })
+        } else {
+            None
+        };
         let kind = match ev.click_count {
             2 => SelectKind::Word,
             n if n >= 3 => SelectKind::Line,
@@ -242,13 +404,16 @@ impl TerminalView {
             t.emu.start_selection(row, col, side, kind);
             cx.notify();
         });
-        self.pointer.borrow_mut().selecting = true;
+        let mut p = self.pointer.borrow_mut();
+        p.selecting = true;
+        p.pressed_link = pressed_link;
     }
 
     fn on_scroll(&mut self, ev: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let line_h = px(self.theme.line_height);
         let lines = {
             let mut p = self.pointer.borrow_mut();
+            p.hovered_link = None;
             p.wheel += ev.delta.pixel_delta(line_h).y / line_h;
             let whole = p.wheel.trunc();
             p.wheel -= whole;
@@ -332,7 +497,7 @@ impl TerminalView {
                 if ev.keystroke.key == "escape" {
                     this.close_find(window, cx);
                     cx.stop_propagation();
-                } else if ev.keystroke.modifiers.platform && ev.keystroke.key == "g" {
+                } else if ev.keystroke.modifiers.secondary(cx) && ev.keystroke.key == "g" {
                     this.find_step(!ev.keystroke.modifiers.shift, cx);
                     cx.stop_propagation();
                 }
@@ -351,6 +516,10 @@ fn mods(m: &Modifiers) -> Mods {
     Mods { shift: m.shift, alt: m.alt, ctrl: m.control }
 }
 
+fn link_modifier(m: &Modifiers) -> bool {
+    if cfg!(target_os = "macos") { m.platform } else { m.control }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.find.is_some() {
@@ -358,23 +527,40 @@ impl Render for TerminalView {
         }
         let focused = self.focus.is_focused(window);
         let reporting = mouse::reporting(self.terminal.read(cx).emu.mode());
+        let hovering_link = self.pointer.borrow().hovered_link.is_some();
         let find = self.find.clone().map(|i| self.render_find(&i, cx));
-        let (terminal, theme, pointer, view_id) = (self.terminal.clone(), self.theme.clone(), self.pointer.clone(), cx.entity_id());
+        let (terminal, theme, pointer, view_id, view) = (
+            self.terminal.clone(),
+            self.theme.clone(),
+            self.pointer.clone(),
+            cx.entity_id(),
+            cx.weak_entity(),
+        );
         div()
             .id("terminal")
             .size_full()
             .relative()
             .key_context("Terminal")
             .track_focus(&self.focus)
-            .cursor(if reporting { CursorStyle::Arrow } else { CursorStyle::IBeam })
+            .cursor(if hovering_link {
+                CursorStyle::PointingHand
+            } else if reporting {
+                CursorStyle::Arrow
+            } else {
+                CursorStyle::IBeam
+            })
+            .on_action(cx.listener(Self::on_copy))
+            .on_action(cx.listener(Self::on_paste))
+            .on_action(cx.listener(Self::on_select_all))
             .on_key_down(cx.listener(Self::on_key))
+            .on_modifiers_changed(cx.listener(Self::on_modifiers_changed))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_mouse_down))
             .on_scroll(cx.listener(Self::on_scroll))
             .child(
                 canvas(|_, _, _| (), move |bounds, _, window, cx| {
-                    paint(&terminal, view_id, &theme, &pointer, bounds, focused, window, cx)
+                    paint(&terminal, view_id, &view, &theme, &pointer, bounds, focused, window, cx)
                 })
                 .size_full(),
             )
@@ -435,6 +621,7 @@ pub fn grid_size(bounds: Bounds<Pixels>, theme: &TerminalTheme, window: &Window)
 fn paint(
     terminal: &Entity<Terminal>,
     view_id: EntityId,
+    view: &WeakEntity<TerminalView>,
     theme: &Rc<TerminalTheme>,
     pointer: &Rc<RefCell<Pointer>>,
     bounds: Bounds<Pixels>,
@@ -466,7 +653,12 @@ fn paint(
     let (grid_cols, grid_rows) = (t.emu.cols as usize, t.emu.rows as usize);
 
     let origin = bounds.origin + point(px(theme.padding), px(theme.padding));
-    pointer.borrow_mut().layout = Some(Layout { origin, cell_w, line_h, cols: grid_cols, rows: grid_rows });
+    let hovered_spans: Vec<Span> = {
+        let mut p = pointer.borrow_mut();
+        p.layout = Some(Layout { origin, cell_w, line_h, cols: grid_cols, rows: grid_rows });
+        p.bounds = Some(bounds);
+        p.hovered_link.as_ref().map(|h| h.spans.clone()).unwrap_or_default()
+    };
 
     window.paint_quad(fill(bounds, hsla(theme.palette.background)));
     let cell = |row: usize, col: usize, w: usize| {
@@ -483,6 +675,16 @@ fn paint(
     }
     for s in &selection {
         window.paint_quad(fill(cell(s.row, s.start, s.end - s.start), theme.selection));
+    }
+    if !hovered_spans.is_empty() {
+        let link_color = hsla(theme.palette.ansi[4]);
+        for s in &hovered_spans {
+            let b = cell(s.row, s.start, s.end - s.start);
+            window.paint_quad(fill(
+                Bounds::new(b.origin + point(px(0.), line_h - px(1.5)), gpui_kit::size(b.size.width, px(1.))),
+                link_color,
+            ));
+        }
     }
     let cursor_color = hsla(theme.palette.cursor);
     if let Some(c) = &cursor {
@@ -532,7 +734,7 @@ fn paint(
 
     // Drags and releases are tracked window-wide: they often end outside.
     window.on_mouse_event({
-        let (terminal, pointer) = (terminal.clone(), pointer.clone());
+        let (terminal, pointer, view) = (terminal.clone(), pointer.clone(), view.clone());
         move |ev: &MouseMoveEvent, phase, _, cx| {
             if phase != DispatchPhase::Bubble {
                 return;
@@ -541,17 +743,36 @@ fn paint(
             let Some(layout) = p.layout else { return };
             let (row, col, side) = layout.cell(ev.position);
             if p.selecting && ev.pressed_button == Some(MouseButton::Left) {
+                if let Some(pressed) = &p.pressed_link {
+                    let moved = (ev.position.x - pressed.pos.x).abs() + (ev.position.y - pressed.pos.y).abs();
+                    if moved >= px(4.) {
+                        p.pressed_link = None;
+                    }
+                }
                 terminal.update(cx, |t, cx| {
                     t.emu.update_selection(row, col, side);
                     cx.notify();
                 });
                 return;
             }
-            let mode = terminal.read(cx).emu.mode();
+            let inside = bounds.contains(&ev.position);
+            let t_read = terminal.read(cx);
+            let mode = t_read.emu.mode();
+            let exited = t_read.exit_code().is_some();
+            if ev.pressed_button.is_none() {
+                let next_hover = if inside && (!mouse::reporting(mode) || link_modifier(&ev.modifiers) || exited) {
+                    t_read.emu.link_at(row, col).map(|(url, spans)| HoveredLink { url, spans })
+                } else {
+                    None
+                };
+                if p.hovered_link != next_hover {
+                    p.hovered_link = next_hover;
+                    let _ = view.update(cx, |_, cx| cx.notify());
+                }
+            }
             if !mouse::reporting(mode) || p.last_cell == Some((row, col)) {
                 return;
             }
-            let inside = bounds.contains(&ev.position);
             let button = match p.reported {
                 Some(b) => b,
                 None if inside => Button::None,
@@ -570,6 +791,7 @@ fn paint(
                 return;
             }
             let mut p = pointer.borrow_mut();
+            let pressed_link = p.pressed_link.take();
             if p.selecting {
                 p.selecting = false;
                 terminal.update(cx, |t, cx| {
@@ -578,6 +800,19 @@ fn paint(
                     }
                     cx.notify();
                 });
+            }
+            if ev.button == MouseButton::Left {
+                if let Some(pressed) = pressed_link {
+                    let moved = (ev.position.x - pressed.pos.x).abs() + (ev.position.y - pressed.pos.y).abs();
+                    let still_on_link = bounds.contains(&ev.position)
+                        && p.layout.is_some_and(|l| {
+                            let (r, c, _) = l.cell(ev.position);
+                            terminal.read(cx).emu.link_at(r, c).is_some_and(|(u, _)| u == pressed.url)
+                        });
+                    if moved < px(4.) && still_on_link && (pressed.modifier_click || !terminal.read(cx).emu.has_selection()) {
+                        cx.open_url(&pressed.url);
+                    }
+                }
             }
             if let Some(button) = p.reported.take() {
                 let Some(layout) = p.layout else { return };
