@@ -444,20 +444,56 @@ function applyAll(doc: Y.Doc, ops: EditOp[]): ApplyResult {
  * tagged AGENT_ORIGIN, so the undo manager and the clients see one change.
  */
 export function applyOps(doc: Y.Doc, ops: EditOp[]): ApplyResult | { error: string } {
+  const error = prepareOps(doc, ops);
+  if (error) return { error };
+  let result: ApplyResult = { applied: [], touched: [] };
+  doc.transact(() => { result = applyAll(doc, ops); }, AGENT_ORIGIN);
+  return result;
+}
+
+/**
+ * Check the agent's ops without touching `doc`: give new elements their ids,
+ * then run everything on a throwaway copy (a Y.Doc cannot roll back a
+ * half-done transaction). Null when they all apply.
+ */
+export function prepareOps(doc: Y.Doc, ops: EditOp[]): string | null {
   assignIds(ops);
   const dry = new Y.Doc();
   Y.applyUpdate(dry, Y.encodeStateAsUpdate(doc));
   try {
     applyAll(dry, structuredClone(ops));
+    return null;
   } catch (e) {
-    if (e instanceof EditError) return { error: e.message };
+    if (e instanceof EditError) return e.message;
     throw e;
   } finally {
     dry.destroy();
   }
-  let result: ApplyResult = { applied: [], touched: [] };
-  doc.transact(() => { result = applyAll(doc, ops); }, AGENT_ORIGIN);
-  return result;
+}
+
+/** Apply one prepared op in its own agent transaction (the stepwise path, so viewers see each change land). */
+export function applyStep(doc: Y.Doc, op: EditOp, i: number): { applied: string; touched: string[] } | { error: string } {
+  const touched = new Set<string>();
+  let applied = '';
+  try {
+    doc.transact(() => { applied = applyOne(doc, op, i, touched); }, AGENT_ORIGIN);
+  } catch (e) {
+    if (e instanceof EditError) return { error: e.message };
+    throw e;
+  }
+  const alive = new Set(blocksOf(doc).toArray().map(m => String(m.get('id'))));
+  return { applied, touched: [...touched].filter(id => alive.has(id)) };
+}
+
+/** The block the agent's cursor should sit on while `op` is applied (null: nowhere to point). */
+export function pointOf(doc: Y.Doc, op: EditOp): string | null {
+  const ids = blocksOf(doc).toArray().map(m => String(m.get('id')));
+  const has = (id: string | undefined) => (id && ids.includes(id) ? id : null);
+  switch (op.op) {
+    case 'insert': return has(op.after) ?? (op.after === 'start' ? ids[0] ?? null : ids[ids.length - 1] ?? null);
+    case 'replace': return ids[0] ?? null;
+    default: return has(op.id);
+  }
 }
 
 /** Which blocks differ between two reads, for telling the agent what the user changed. */

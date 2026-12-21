@@ -10,12 +10,17 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { applyOps, BLOCK_TYPES, readBlocks, TONES, type EditOp } from '../notebook/doc';
-import { getNotebook, hasNotebook, markNotebookSeen, sealAgentEdit } from '../notebook/store';
+import { applyStep, BLOCK_TYPES, pointOf, prepareOps, readBlocks, TONES, type EditOp } from '../notebook/doc';
+import { beginAgentEdit, getNotebook, hasNotebook, markNotebookSeen, sealAgentEdit } from '../notebook/store';
 import type { SessionToolDef } from './sdk-tools';
 
 const ok = (text: string): CallToolResult => ({ content: [{ type: 'text', text }] });
 const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text }], isError: true });
+
+/** How long the agent's cursor rests on a block before the change lands, and the cap for a whole call. */
+const STEP_MS = 350;
+const STEP_BUDGET_MS = 4000;
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 const RICH = 'Inline markdown: **bold**, *italic*, ~~strike~~, `code`, [text](url).';
 
@@ -101,13 +106,33 @@ export function notebookTools(sessionId: string, broadcastToSession: (sessionId:
       })).min(1).max(50),
     }, async (args) => {
       const wasEmpty = !hasNotebook(sessionId);
-      const res = applyOps(getNotebook(sessionId), args.ops as EditOp[]);
-      if ('error' in res) return err(res.error);
-      sealAgentEdit(sessionId);
-      markNotebookSeen(sessionId);
-      broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', blocks: res.touched });
+      const doc = getNotebook(sessionId);
+      const ops = args.ops as EditOp[];
+      const error = prepareOps(doc, ops);
+      if (error) return err(error);
       if (wasEmpty) open();
-      return ok(`Applied: ${res.applied.join('; ')}.`);
+      // One op at a time: the viewers' agent cursor travels to the block, then
+      // the change lands there. All of it is still one undo step.
+      const pause = ops.length > 1 ? Math.max(120, Math.min(STEP_MS, Math.floor(STEP_BUDGET_MS / ops.length))) : STEP_MS;
+      const applied: string[] = [];
+      beginAgentEdit(sessionId);
+      try {
+        for (const [i, op] of ops.entries()) {
+          const target = pointOf(doc, op);
+          if (target) broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', phase: 'point', blocks: [target] });
+          await sleep(pause);
+          const res = applyStep(doc, op, i);
+          // Only a concurrent user edit can make a checked op fail here.
+          if ('error' in res) return err(`Stopped after ${applied.length} of ${ops.length} ops (the user changed the notebook meanwhile): ${res.error}${applied.length ? `\nApplied: ${applied.join('; ')}.` : ''}`);
+          applied.push(res.applied);
+          broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', phase: 'edit', blocks: res.touched });
+        }
+      } finally {
+        sealAgentEdit(sessionId);
+      }
+      markNotebookSeen(sessionId);
+      broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', phase: 'done', blocks: [] });
+      return ok(`Applied: ${applied.join('; ')}.`);
     }),
 
     def('notebook_open', NOTEBOOK_OPEN_DESCRIPTION, {}, async () => {

@@ -8,7 +8,9 @@
 //! Yjs update is POSTed to the bridge); a remote change rewrites only the part
 //! of the input that changed, so the caret stays where the user left it.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::ops::Range;
 use std::time::{Duration, Instant};
 
@@ -84,6 +86,22 @@ fn block_label(b: &Block) -> String {
     }
 }
 const MAX_W: f32 = 720.;
+/// How long the agent's cursor takes to travel to a block, and how long it lingers after the last change.
+const TRAVEL: Duration = Duration::from_millis(420);
+const LINGER: Duration = Duration::from_millis(1600);
+const FADE: Duration = Duration::from_millis(400);
+
+/// The agent's cursor: where it starts, the block it is heading to, and when.
+struct AgentCursor {
+    from: Option<Point<Pixels>>,
+    to: String,
+    started: Instant,
+    last_activity: Instant,
+}
+
+fn ease_out(t: f32) -> f32 {
+    1. - (1. - t).powi(3)
+}
 
 struct FieldEditor {
     state: Entity<TextareaState>,
@@ -115,6 +133,13 @@ pub struct NotebookView {
     plain: HashMap<(String, String, &'static str), (Entity<InputState>, Subscription)>,
     /// The row whose "who" avatar is being edited.
     editing_who: Option<(String, String)>,
+    /// Laid-out bounds of every block (window coordinates), filled while painting.
+    block_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
+    /// The notebook view's own origin, to place the cursor inside it.
+    origin: Rc<Cell<Point<Pixels>>>,
+    cursor: Option<AgentCursor>,
+    /// Where the cursor was last drawn (view coordinates), so the next trip starts there.
+    cursor_at: Option<Point<Pixels>>,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -220,6 +245,10 @@ impl NotebookView {
             focus_next: None,
             plain: HashMap::new(),
             editing_who: None,
+            block_bounds: Rc::new(RefCell::new(HashMap::new())),
+            origin: Rc::new(Cell::new(Point::default())),
+            cursor: None,
+            cursor_at: None,
         };
         this.reload(cx);
         this
@@ -273,8 +302,27 @@ impl NotebookView {
     /// A `notebook_presence` frame: light up the blocks the agent just touched.
     pub fn on_presence_frame(&mut self, frame: &Value, cx: &mut Context<Self>) {
         let now = Instant::now();
-        for id in frame.get("blocks").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-            self.glow.insert(id.to_owned(), now);
+        let blocks: Vec<String> = frame.get("blocks").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect();
+        match frame.get("phase").and_then(Value::as_str) {
+            // The agent is about to change this block: the cursor travels there first.
+            Some("point") => {
+                if let Some(target) = blocks.first() {
+                    self.cursor = Some(AgentCursor { from: self.cursor_at, to: target.clone(), started: now, last_activity: now });
+                }
+            }
+            Some("done") => {
+                if let Some(c) = &mut self.cursor {
+                    c.last_activity = now;
+                }
+            }
+            _ => {
+                for id in &blocks {
+                    self.glow.insert(id.clone(), now);
+                }
+                if let Some(c) = &mut self.cursor {
+                    c.last_activity = now;
+                }
+            }
         }
         self.agent_at = Some(now);
         self.can_undo_agent = true;
@@ -716,6 +764,14 @@ impl NotebookView {
             .when(glow > 0., |d| d.bg(theme::alpha(theme::card_violet(), 0.22 * glow)).border_l_2().border_color(theme::alpha(theme::card_violet(), glow)))
             .drag_over::<BlockDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
             .on_drop(cx.listener(move |this, d: &BlockDrag, _, cx| this.drop_block(&d.id, &id_drop, cx)))
+            .child({
+                let (map, bid) = (self.block_bounds.clone(), id.clone());
+                canvas(move |bounds, _, _| {
+                    map.borrow_mut().insert(bid, bounds);
+                }, |_, _, _, _| {})
+                .absolute()
+                .size_full()
+            })
             .child(gutter)
             .child(body)
             .child(side)
@@ -975,6 +1031,70 @@ impl Focusable for NotebookView {
     }
 }
 
+/// The agent's pointer: an arrow with its name, drawn in the notebook's violet.
+fn agent_pointer(opacity: f32) -> impl IntoElement {
+    let color = theme::alpha(theme::card_violet(), opacity);
+    let label_bg = theme::alpha(theme::card_violet(), opacity);
+    div()
+        .relative()
+        .child(
+            canvas(|_, _, _| {}, move |bounds, _, window, _| {
+                let o = bounds.origin;
+                let pt = |x: f32, y: f32| point(o.x + px(x), o.y + px(y));
+                let mut b = PathBuilder::fill();
+                b.move_to(pt(0., 0.));
+                b.line_to(pt(13., 7.5));
+                b.line_to(pt(7., 8.8));
+                b.line_to(pt(4., 15.));
+                b.close();
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, color);
+                }
+            })
+            .size(px(16.)),
+        )
+        .child(
+            div()
+                .absolute()
+                .left(px(12.))
+                .top(px(13.))
+                .px(px(6.))
+                .py(px(1.))
+                .rounded(px(5.))
+                .bg(label_bg)
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme::alpha(theme::card_bg(), opacity))
+                .whitespace_nowrap()
+                .child("agente"),
+        )
+}
+
+impl NotebookView {
+    /// Where the cursor is this frame (view coordinates) and its opacity, or None when hidden.
+    fn cursor_frame(&mut self, window: &mut Window) -> Option<(Point<Pixels>, f32)> {
+        let c = self.cursor.as_ref()?;
+        let idle = c.last_activity.elapsed();
+        if idle > LINGER + FADE {
+            self.cursor = None;
+            self.cursor_at = None;
+            return None;
+        }
+        let bounds = *self.block_bounds.borrow().get(&c.to)?;
+        let origin = self.origin.get();
+        // Rest near the start of the block, a little inside it.
+        let target = point(bounds.origin.x - origin.x + (bounds.size.width * 0.28).min(px(160.)), bounds.origin.y - origin.y + px(14.));
+        let t = (c.started.elapsed().as_secs_f32() / TRAVEL.as_secs_f32()).clamp(0., 1.);
+        let from = c.from.unwrap_or(point(target.x - px(40.), target.y - px(30.)));
+        let k = ease_out(t);
+        let pos = point(from.x + (target.x - from.x) * k, from.y + (target.y - from.y) * k);
+        let opacity = if idle > LINGER { 1. - ((idle - LINGER).as_secs_f32() / FADE.as_secs_f32()).clamp(0., 1.) } else { 1. };
+        self.cursor_at = Some(pos);
+        window.request_animation_frame();
+        Some((pos, opacity))
+    }
+}
+
 impl Render for NotebookView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.glow.retain(|_, t| t.elapsed() < GLOW);
@@ -1017,6 +1137,7 @@ impl Render for NotebookView {
                 )
             });
 
+        let cursor = self.cursor_frame(window);
         let blocks = self.blocks.clone();
         let mut page = div().w_full().max_w(px(MAX_W)).mx_auto().px(px(40.)).pt(px(14.)).pb(px(120.)).flex().flex_col();
         if self.loaded && blocks.is_empty() {
@@ -1042,7 +1163,13 @@ impl Render for NotebookView {
             .flex()
             .flex_col()
             .bg(theme::card_bg())
+            .relative()
+            .child({
+                let origin = self.origin.clone();
+                canvas(move |bounds, _, _| origin.set(bounds.origin), |_, _, _, _| {}).absolute().size_full()
+            })
             .child(status)
             .child(div().id("nb-scroll").flex_1().min_h_0().overflow_y_scroll().child(page))
+            .when_some(cursor, |d, (pos, opacity)| d.child(div().absolute().left(pos.x).top(pos.y).child(agent_pointer(opacity))))
     }
 }

@@ -116,6 +116,14 @@ impl CodibyApp {
 
 #[cfg(feature = "snapshot")]
 impl CodibyApp {
+    /// `CODIBY_SNAPSHOT_NOTEBOOK_CURSOR=<block id>`: the agent's cursor heads to that block.
+    pub(crate) fn notebook_point(&mut self, sid: &str, block: &str, cx: &mut Context<Self>) {
+        if let Some(v) = self.notebooks.views.get(sid).cloned() {
+            let frame = serde_json::json!({"sessionId": sid, "phase": "point", "blocks": [block]});
+            v.update(cx, |v, cx| v.on_presence_frame(&frame, cx));
+        }
+    }
+
     pub(crate) fn notebook_selftest(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(v) = self.notebooks.views.get(sid).cloned() {
             v.update(cx, |v, cx| v.selftest_type(window, cx));

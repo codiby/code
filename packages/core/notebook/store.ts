@@ -114,9 +114,22 @@ export function applyClientUpdate(sessionId: string, updateB64: string, client: 
   for (const b of changed) if (!entry.userChanges.has(b.id)) entry.userChanges.set(b.id, `edited ${label(b)}`);
 }
 
+/**
+ * Group the agent's next transactions into one undo step: a stepwise
+ * notebook_edit applies its ops one by one, and the user still undoes it in
+ * one click. sealAgentEdit closes the group.
+ */
+export function beginAgentEdit(sessionId: string): void {
+  const undo = entryFor(sessionId).undo;
+  undo.stopCapturing();
+  undo.captureTimeout = 10 * 60_000;
+}
+
 /** Close the undo capture after an agent edit, so each notebook_edit undoes as one step. */
 export function sealAgentEdit(sessionId: string): void {
-  entryFor(sessionId).undo.stopCapturing();
+  const undo = entryFor(sessionId).undo;
+  undo.stopCapturing();
+  undo.captureTimeout = 0;
 }
 
 export function undoAgent(sessionId: string): boolean {

@@ -384,6 +384,19 @@ mod snapshot {
                 if let Some(ms) = std::env::var("CODIBY_SNAPSHOT_DOCK_WAIT").ok().and_then(|v| v.parse().ok()) {
                     cx.background_executor().timer(Duration::from_millis(ms)).await;
                 }
+                if let Ok(block) = std::env::var("CODIBY_SNAPSHOT_NOTEBOOK_CURSOR") {
+                    for target in block.split(',') {
+                        let target = target.to_owned();
+                        let _ = cx.update(|cx| {
+                            view.update(cx, |v, cx| {
+                                if let Some(sid) = v.active.clone() {
+                                    v.notebook_point(&sid, &target, cx);
+                                }
+                            })
+                        });
+                        cx.background_executor().timer(Duration::from_millis(600)).await;
+                    }
+                }
                 if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_TYPE").is_some() {
                     let _ = cx.update_window(window, |_, window, cx| {
                         view.update(cx, |v, cx| {

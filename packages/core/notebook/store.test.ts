@@ -38,3 +38,19 @@ test('a client edit becomes a notice for the agent, and undo only reverts the ag
   expect(undoAgent(SID)).toBe(true);
   expect(readBlocks(doc).map(b => [b.id, b.text])).toEqual([['t', 'Semana 52'], ['x', undefined]]);
 });
+
+test('a stepwise agent edit still undoes in one step', async () => {
+  const { applyStep, prepareOps } = await import('./doc');
+  const { beginAgentEdit } = await import('./store');
+  const doc = getNotebook(SID);
+  applyOps(doc, [{ op: 'replace', blocks: [{ id: 'a', type: 'paragraph', text: 'uno' }] }]);
+  sealAgentEdit(SID);
+  const ops = [{ op: 'update' as const, id: 'a', block: { text: 'dos' } }, { op: 'insert' as const, block: { id: 'b', type: 'divider' as const } }];
+  expect(prepareOps(doc, ops)).toBeNull();
+  beginAgentEdit(SID);
+  ops.forEach((o, i) => applyStep(doc, o, i));
+  sealAgentEdit(SID);
+  expect(readBlocks(doc).map(b => b.id)).toEqual(['a', 'b']);
+  undoAgent(SID);
+  expect(readBlocks(doc)).toEqual([{ id: 'a', type: 'paragraph', text: 'uno' }]);
+});
