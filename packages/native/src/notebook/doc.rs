@@ -75,14 +75,53 @@ impl RichText {
     }
 }
 
+/// How a column's cells are drawn. Every cell is rich text underneath.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ColumnKind {
+    Text,
+    Id,
+    Tag,
+    Person,
+    Date,
+    Number,
+    Checkbox,
+    Link,
+}
+
+impl ColumnKind {
+    pub const ALL: [ColumnKind; 8] =
+        [Self::Text, Self::Link, Self::Tag, Self::Person, Self::Date, Self::Number, Self::Checkbox, Self::Id];
+
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Id => "id",
+            Self::Tag => "tag",
+            Self::Person => "person",
+            Self::Date => "date",
+            Self::Number => "number",
+            Self::Checkbox => "checkbox",
+            Self::Link => "link",
+        }
+    }
+
+    fn from_key(k: &str) -> Self {
+        Self::ALL.into_iter().find(|c| c.key() == k).unwrap_or(Self::Text)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Column {
+    pub id: String,
+    pub name: String,
+    pub kind: ColumnKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Row {
     pub id: String,
-    pub ticket: String,
-    pub title: RichText,
-    pub next: RichText,
-    pub who: String,
-    pub pr: String,
+    /// One per column, in column order; empty text where the row has no cell yet.
+    pub cells: Vec<RichText>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -100,7 +139,7 @@ pub enum BlockKind {
     Callout { tone: String, icon: String, text: RichText },
     Divider,
     Checklist(Vec<Item>),
-    Tickets { label: String, tone: String, rows: Vec<Row> },
+    Table { label: String, tone: String, columns: Vec<Column>, rows: Vec<Row> },
     /// A type this build does not know (a newer bridge); shown as a placeholder.
     Unknown(String),
 }
@@ -116,8 +155,7 @@ pub struct Block {
 pub enum Field {
     /// The `text` of a title, heading, paragraph or callout.
     Block(String),
-    RowTitle { block: String, row: String },
-    RowNext { block: String, row: String },
+    Cell { block: String, row: String, column: String },
     Item { block: String, item: String },
 }
 
@@ -125,7 +163,7 @@ impl Field {
     pub fn block_id(&self) -> &str {
         match self {
             Field::Block(b) => b,
-            Field::RowTitle { block, .. } | Field::RowNext { block, .. } | Field::Item { block, .. } => block,
+            Field::Cell { block, .. } | Field::Item { block, .. } => block,
         }
     }
 }
@@ -288,10 +326,11 @@ impl NotebookDoc {
         })
     }
 
-    /// Insert a new paragraph (or other text block) after `after` (`None`: at the end). Returns (id, update).
-    pub fn insert_text_block(&self, after: Option<&str>, kind: &str, id: &str) -> Res<Vec<u8>> {
-        if !matches!(kind, "paragraph" | "heading" | "callout") {
-            return err(format!("not a text block type: {kind}"));
+    /// Insert a new block of any type after `after` (`None`: at the end). A
+    /// table starts with two columns and an empty row, a checklist with an item.
+    pub fn insert_block(&self, after: Option<&str>, kind: &str, id: &str) -> Res<Vec<u8>> {
+        if !matches!(kind, "paragraph" | "heading" | "callout" | "divider" | "checklist" | "table") {
+            return err(format!("not a block type: {kind}"));
         }
         self.edit(|txn, blocks| {
             let at = match after {
@@ -301,7 +340,6 @@ impl NotebookDoc {
             let m = blocks.insert(txn, at, MapPrelim::default());
             m.insert(txn, "id", id);
             m.insert(txn, "type", kind);
-            m.insert(txn, "text", TextPrelim::new(""));
             match kind {
                 "heading" => {
                     m.insert(txn, "level", 2.0);
@@ -310,7 +348,26 @@ impl NotebookDoc {
                     m.insert(txn, "tone", "gray");
                     m.insert(txn, "icon", "💡");
                 }
+                "checklist" => {
+                    let items = m.insert(txn, "items", ArrayPrelim::default());
+                    let it = items.insert(txn, 0, MapPrelim::default());
+                    it.insert(txn, "id", format!("{id}-1"));
+                    it.insert(txn, "checked", false);
+                    it.insert(txn, "text", TextPrelim::new(""));
+                }
+                "table" => {
+                    m.insert(txn, "label", "Tabla");
+                    m.insert(txn, "tone", "gray");
+                    let columns = m.insert(txn, "columns", ArrayPrelim::default());
+                    put_column(txn, &columns, 0, "nombre", "Nombre", ColumnKind::Text);
+                    put_column(txn, &columns, 1, "notas", "Notas", ColumnKind::Text);
+                    let rows = m.insert(txn, "rows", ArrayPrelim::default());
+                    rows.insert(txn, 0, MapPrelim::default()).insert(txn, "id", format!("{id}-1"));
+                }
                 _ => {}
+            }
+            if matches!(kind, "paragraph" | "heading" | "callout") {
+                m.insert(txn, "text", TextPrelim::new(""));
             }
             Ok(())
         })
@@ -331,31 +388,87 @@ impl NotebookDoc {
         })
     }
 
-    /// A new, empty ticket row at the end of a tickets block.
+    /// A new, empty row at the end of a table.
     pub fn insert_row(&self, block: &str, id: &str) -> Res<Vec<u8>> {
         self.edit(|txn, blocks| {
             let rows = child_array(txn, &find_block(txn, blocks, block)?.1, "rows")?;
             let at = rows.len(txn);
-            let m = rows.insert(txn, at, MapPrelim::default());
-            m.insert(txn, "id", id);
-            for k in ["ticket", "who", "pr"] {
-                m.insert(txn, k, "");
-            }
-            m.insert(txn, "title", TextPrelim::new(""));
-            m.insert(txn, "next", TextPrelim::new(""));
+            rows.insert(txn, at, MapPrelim::default()).insert(txn, "id", id);
             Ok(())
         })
     }
 
-    /// Set a row's plain field (`ticket`, `who` or `pr`).
-    pub fn set_row_field(&self, block: &str, row: &str, key: &str, value: &str) -> Res<Vec<u8>> {
-        if !matches!(key, "ticket" | "who" | "pr") {
-            return err(format!("{key} is not a plain row field"));
-        }
+    /// A new column at the end of a table.
+    pub fn insert_column(&self, block: &str, id: &str, name: &str, kind: ColumnKind) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let columns = child_array(txn, &find_block(txn, blocks, block)?.1, "columns")?;
+            let at = columns.len(txn);
+            put_column(txn, &columns, at, id, name, kind);
+            Ok(())
+        })
+    }
+
+    pub fn rename_column(&self, block: &str, column: &str, name: &str) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let columns = child_array(txn, &find_block(txn, blocks, block)?.1, "columns")?;
+            find_child(txn, &columns, column)?.1.insert(txn, "name", name);
+            Ok(())
+        })
+    }
+
+    pub fn set_column_kind(&self, block: &str, column: &str, kind: ColumnKind) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let columns = child_array(txn, &find_block(txn, blocks, block)?.1, "columns")?;
+            find_child(txn, &columns, column)?.1.insert(txn, "kind", kind.key());
+            Ok(())
+        })
+    }
+
+    /// Delete a column and its cells.
+    pub fn delete_column(&self, block: &str, column: &str) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let (_, table) = find_block(txn, blocks, block)?;
+            let columns = child_array(txn, &table, "columns")?;
+            let (at, _) = find_child(txn, &columns, column)?;
+            columns.remove(txn, at);
+            for row in children(txn, &table, "rows") {
+                row.remove(txn, &cell_key(column));
+            }
+            Ok(())
+        })
+    }
+
+    /// Move a column one place left (`-1`) or right (`1`); at the edge, nothing changes.
+    pub fn shift_column(&self, block: &str, column: &str, by: i32) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            let columns = child_array(txn, &find_block(txn, blocks, block)?.1, "columns")?;
+            let (at, m) = find_child(txn, &columns, column)?;
+            let to = at as i32 + by;
+            if to < 0 || to >= columns.len(txn) as i32 {
+                return Ok(());
+            }
+            let snap = snapshot_map(txn, &m);
+            columns.remove(txn, at);
+            let copy = columns.insert(txn, to as u32, MapPrelim::default());
+            restore_map(txn, &copy, snap);
+            Ok(())
+        })
+    }
+
+    /// Rename a table (its `label`).
+    pub fn set_label(&self, block: &str, label: &str) -> Res<Vec<u8>> {
+        self.edit(|txn, blocks| {
+            find_block(txn, blocks, block)?.1.insert(txn, "label", label);
+            Ok(())
+        })
+    }
+
+    /// Tick or untick a checkbox cell ("x" or empty).
+    pub fn set_cell_checked(&self, block: &str, row: &str, column: &str, checked: bool) -> Res<Vec<u8>> {
         self.edit(|txn, blocks| {
             let rows = child_array(txn, &find_block(txn, blocks, block)?.1, "rows")?;
             let (_, m) = find_child(txn, &rows, row)?;
-            m.insert(txn, key, value);
+            m.insert(txn, cell_key(column), TextPrelim::new(if checked { "x" } else { "" }));
             Ok(())
         })
     }
@@ -406,14 +519,36 @@ impl NotebookDoc {
         })
     }
 
-    /// Move a ticket row into `to_block` before row `before` (`None`: at the end).
+    /// Move a row into `to_block` before row `before` (`None`: at the end). Its
+    /// cells follow their column by id or name; a filled one the other table
+    /// lacks brings its column along, so nothing is lost.
     pub fn move_row(&self, block: &str, row: &str, to_block: &str, before: Option<&str>) -> Res<Vec<u8>> {
         self.edit(|txn, blocks| {
-            let rows = child_array(txn, &find_block(txn, blocks, block)?.1, "rows")?;
+            let (_, from_table) = find_block(txn, blocks, block)?;
+            let (_, to_table) = find_block(txn, blocks, to_block)?;
+            let rows = child_array(txn, &from_table, "rows")?;
             let (from, m) = find_child(txn, &rows, row)?;
-            let snap = snapshot_map(txn, &m);
+            let mut snap = snapshot_map(txn, &m);
+            if block != to_block {
+                let theirs = child_array(txn, &to_table, "columns")?;
+                for col in read_columns(txn, &from_table) {
+                    let key = cell_key(&col.id);
+                    let Some(cell) = snap.iter_mut().find(|(k, _)| *k == key) else { continue };
+                    let have = read_columns(txn, &to_table);
+                    let same = have.iter().find(|c| c.id == col.id).or_else(|| have.iter().find(|c| c.name.trim().to_lowercase() == col.name.trim().to_lowercase()));
+                    let id = match same {
+                        Some(c) => c.id.clone(),
+                        None if matches!(&cell.1, Snap::Text(runs) if runs.is_empty()) => continue,
+                        None => {
+                            put_column(txn, &theirs, have.len() as u32, &col.id, &col.name, col.kind);
+                            col.id.clone()
+                        }
+                    };
+                    cell.0 = cell_key(&id);
+                }
+            }
             rows.remove(txn, from);
-            let dest = child_array(txn, &find_block(txn, blocks, to_block)?.1, "rows")?;
+            let dest = child_array(txn, &to_table, "rows")?;
             let to = match before {
                 Some(b) => find_child(txn, &dest, b)?.0,
                 None => dest.len(txn),
@@ -486,6 +621,29 @@ fn children<T: ReadTxn>(txn: &T, m: &MapRef, key: &str) -> Vec<MapRef> {
     }
 }
 
+/// The key a row keeps a column's cell under.
+fn cell_key(column: &str) -> String {
+    format!("c:{column}")
+}
+
+fn read_columns<T: ReadTxn>(txn: &T, table: &MapRef) -> Vec<Column> {
+    children(txn, table, "columns")
+        .iter()
+        .map(|c| Column {
+            id: get_string(txn, c, "id"),
+            name: get_string(txn, c, "name"),
+            kind: ColumnKind::from_key(&get_string(txn, c, "kind")),
+        })
+        .collect()
+}
+
+fn put_column(txn: &mut TransactionMut, columns: &ArrayRef, at: u32, id: &str, name: &str, kind: ColumnKind) {
+    let m = columns.insert(txn, at, MapPrelim::default());
+    m.insert(txn, "id", id);
+    m.insert(txn, "name", name);
+    m.insert(txn, "kind", kind.key());
+}
+
 fn read_block<T: ReadTxn>(txn: &T, m: &MapRef) -> Block {
     let id = get_string(txn, m, "id");
     let ty = get_string(txn, m, "type");
@@ -512,21 +670,17 @@ fn read_block<T: ReadTxn>(txn: &T, m: &MapRef) -> Block {
                 })
                 .collect(),
         ),
-        "tickets" => BlockKind::Tickets {
-            label: get_string(txn, m, "label"),
-            tone: get_string(txn, m, "tone"),
-            rows: children(txn, m, "rows")
+        "table" => {
+            let columns = read_columns(txn, m);
+            let rows = children(txn, m, "rows")
                 .iter()
                 .map(|r| Row {
                     id: get_string(txn, r, "id"),
-                    ticket: get_string(txn, r, "ticket"),
-                    title: rich_field(txn, r, "title"),
-                    next: rich_field(txn, r, "next"),
-                    who: get_string(txn, r, "who"),
-                    pr: get_string(txn, r, "pr"),
+                    cells: columns.iter().map(|c| rich_field(txn, r, &cell_key(&c.id))).collect(),
                 })
-                .collect(),
-        },
+                .collect();
+            BlockKind::Table { label: get_string(txn, m, "label"), tone: get_string(txn, m, "tone"), columns, rows }
+        }
         other => BlockKind::Unknown(other.to_string()),
     };
     Block { id, kind }
@@ -572,15 +726,23 @@ fn child_array<T: ReadTxn>(txn: &T, m: &MapRef, key: &str) -> Res<ArrayRef> {
     }
 }
 
-fn find_text<T: ReadTxn>(txn: &T, blocks: &ArrayRef, field: &Field) -> Res<TextRef> {
+/// The Y.Text of a field. A table cell nobody has written yet is created here.
+fn find_text(txn: &mut TransactionMut, blocks: &ArrayRef, field: &Field) -> Res<TextRef> {
     let (_, block) = find_block(txn, blocks, field.block_id())?;
     let (map, key) = match field {
-        Field::Block(_) => (block, "text"),
-        Field::RowTitle { row, .. } => (find_child(txn, &child_array(txn, &block, "rows")?, row)?.1, "title"),
-        Field::RowNext { row, .. } => (find_child(txn, &child_array(txn, &block, "rows")?, row)?.1, "next"),
-        Field::Item { item, .. } => (find_child(txn, &child_array(txn, &block, "items")?, item)?.1, "text"),
+        Field::Block(_) => (block, "text".to_owned()),
+        Field::Cell { row, column, .. } => {
+            find_child(txn, &child_array(txn, &block, "columns")?, column)?;
+            let (_, row) = find_child(txn, &child_array(txn, &block, "rows")?, row)?;
+            let key = cell_key(column);
+            if !matches!(row.get(txn, &key), Some(Out::YText(_))) {
+                row.insert(txn, key.clone(), TextPrelim::new(""));
+            }
+            (row, key)
+        }
+        Field::Item { item, .. } => (find_child(txn, &child_array(txn, &block, "items")?, item)?.1, "text".to_owned()),
     };
-    match map.get(txn, key) {
+    match map.get(txn, &key) {
         Some(Out::YText(t)) => Ok(t),
         _ => err(format!("{field:?} is not a rich text field")),
     }

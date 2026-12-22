@@ -2,6 +2,8 @@
 //! agent edit together (packages/core/notebook/).
 
 pub mod doc;
+mod links;
+mod table;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
@@ -121,6 +123,16 @@ impl CodibyApp {
         if let Some(v) = self.notebooks.views.get(sid).cloned() {
             let frame = serde_json::json!({"sessionId": sid, "phase": "point", "blocks": [block]});
             v.update(cx, |v, cx| v.on_presence_frame(&frame, cx));
+        }
+    }
+
+    pub(crate) fn notebook_selftest_links(&mut self, sid: &str) -> Option<Entity<NotebookView>> {
+        self.notebooks.views.get(sid).cloned()
+    }
+
+    pub(crate) fn notebook_selftest_menu(&mut self, sid: &str, which: &str, cx: &mut Context<Self>) {
+        if let Some(v) = self.notebooks.views.get(sid).cloned() {
+            v.update(cx, |v, cx| v.selftest_menu(which, cx));
         }
     }
 

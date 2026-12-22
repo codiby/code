@@ -1127,6 +1127,7 @@ export function SessionChatScreen({
             >
               <NotebookView
                 blocks={notebook.blocks}
+                repoUrl={notebook.repoUrl}
                 touched={notebook.touched}
                 canUndoAgent={notebook.canUndoAgent}
                 onUndoAgent={undoAgentNotebook}

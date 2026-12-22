@@ -32,11 +32,12 @@ fn reads_every_block_type_written_by_yjs() {
     assert_eq!(text.text, "Foco: cerrar OnSwitch ñ");
     assert_eq!(text.spans, vec![(0..5, bold())]);
 
-    let BlockKind::Tickets { label, tone, rows } = &blocks[2].kind else { panic!() };
+    let BlockKind::Table { label, tone, columns, rows } = &blocks[2].kind else { panic!() };
     assert_eq!((label.as_str(), tone.as_str()), ("En code review", "violet"));
-    assert_eq!(rows[0].ticket, "FEAT-F90");
-    assert_eq!(rows[0].next.text, "Esperar a Alex");
-    assert_eq!(rows[0].next.spans, vec![(10..14, Marks { italic: true, ..Marks::default() })]);
+    assert_eq!(columns.iter().map(|c| (c.id.as_str(), c.kind.key())).collect::<Vec<_>>(), [("ticket", "id"), ("title", "text"), ("next", "text"), ("who", "person"), ("pr", "link")]);
+    assert_eq!(rows[0].cells[0].text, "FEAT-F90");
+    assert_eq!(rows[0].cells[2].text, "Esperar a Alex");
+    assert_eq!(rows[0].cells[2].spans, vec![(10..14, Marks { italic: true, ..Marks::default() })]);
 
     let BlockKind::Checklist(items) = &blocks[4].kind else { panic!() };
     assert_eq!(items[0].text.spans, vec![(12..18, Marks { link: Some("https://x.y".into()), ..Marks::default() })]);
@@ -91,8 +92,12 @@ fn moves_keep_rich_text() {
     let blocks = doc.blocks();
     let ids: Vec<_> = blocks.iter().map(|b| b.id.as_str()).collect();
     assert_eq!(ids, ["todo", "title", "focus", "cr", "qa", "h", "d"]);
-    let BlockKind::Tickets { rows, .. } = &blocks[4].kind else { panic!() };
-    assert_eq!(rows[0].next.spans.len(), 1);
+    // "En QA" had only Ticket and Título: the filled columns it lacked came along,
+    // and "Título" matched by name although its id differs.
+    let BlockKind::Table { columns, rows, .. } = &blocks[4].kind else { panic!() };
+    assert_eq!(columns.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["Ticket", "Título", "Siguiente", "Quién", "PR"]);
+    assert_eq!(rows[0].cells[1].text, "OnSwitch: agua");
+    assert_eq!(rows[0].cells[2].spans.len(), 1);
     let BlockKind::Checklist(items) = &blocks[0].kind else { panic!() };
     assert_eq!(items[0].text.spans[0].1.link.as_deref(), Some("https://x.y"));
 }
@@ -115,12 +120,15 @@ fn cross_check_writes_from_yrs() {
     let title = Field::Block("title".into());
     doc.set_mark(&title, 0..6, Mark::Bold, true).unwrap();
     doc.edit_text(&title, &[TextEdit { range: 9..9, insert: " 🚀".into(), marks: Marks::default() }]).unwrap();
-    doc.insert_text_block(Some("focus"), "paragraph", "p-new").unwrap();
+    doc.insert_block(Some("focus"), "paragraph", "p-new").unwrap();
     doc.edit_text(&Field::Block("p-new".into()), &[TextEdit { range: 0..0, insert: "Hola".into(), marks: Marks::default() }])
         .unwrap();
     doc.move_row("cr", "f90", "qa", None).unwrap();
     doc.move_block("cr", Some("todo")).unwrap();
     doc.set_checked("todo", "i1", true).unwrap();
+    doc.insert_column("qa", "monto", "Monto", ColumnKind::Number).unwrap();
+    let cell = Field::Cell { block: "qa".into(), row: "f90".into(), column: "monto".into() };
+    doc.edit_text(&cell, &[TextEdit { range: 0..0, insert: "12".into(), marks: Marks::default() }]).unwrap();
 
     // Everything the app changed, relative to the fixture.
     let base = NotebookDoc::new();
@@ -155,4 +163,25 @@ fn undo_reverts_only_the_users_edits() {
     assert_eq!(text_of(&bridge.blocks()[0]).text, "Semana 52");
     assert!(app.redo().is_some());
     assert_eq!(text_of(&app.blocks()[0]).text, "Semana 52!");
+}
+
+#[test]
+fn a_new_table_can_be_shaped_freely() {
+    let doc = fixture();
+    doc.insert_block(Some("title"), "table", "t").unwrap();
+    doc.insert_column("t", "c3", "Listo", ColumnKind::Text).unwrap();
+    doc.set_column_kind("t", "c3", ColumnKind::Checkbox).unwrap();
+    doc.rename_column("t", "nombre", "Tarea").unwrap();
+    doc.shift_column("t", "c3", -1).unwrap();
+    doc.shift_column("t", "nombre", -1).unwrap(); // already first
+    doc.delete_column("t", "notas").unwrap();
+    doc.set_label("t", "Mudanza").unwrap();
+    doc.insert_row("t", "r2").unwrap();
+    doc.set_cell_checked("t", "r2", "c3", true).unwrap();
+    let blocks = doc.blocks();
+    let BlockKind::Table { label, columns, rows, .. } = &blocks[1].kind else { panic!() };
+    assert_eq!(label, "Mudanza");
+    assert_eq!(columns.iter().map(|c| (c.name.as_str(), c.kind)).collect::<Vec<_>>(), [("Tarea", ColumnKind::Text), ("Listo", ColumnKind::Checkbox)]);
+    assert_eq!(rows.iter().map(|r| r.cells[1].text.as_str()).collect::<Vec<_>>(), ["", "x"]);
+    assert!(doc.edit_text(&Field::Cell { block: "t".into(), row: "r2".into(), column: "notas".into() }, &[]).is_err());
 }

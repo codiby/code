@@ -10,12 +10,12 @@
  * the agent's next turn, when takeNotebookNotices tells it what changed.
  */
 
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs';
 import { join } from 'path';
 import * as Y from 'yjs';
 import { CODIBY_DIR } from '../config/config';
 import { log } from '../lib/logger';
-import { AGENT_ORIGIN, blocksOf, diffBlocks, readBlocks, type BlockJSON } from './doc';
+import { AGENT_ORIGIN, blocksOf, diffBlocks, migrateTickets, readBlocks, type BlockJSON } from './doc';
 
 const DIR = join(CODIBY_DIR, 'notebooks');
 const SAVE_DELAY_MS = 400;
@@ -72,6 +72,16 @@ function entryFor(sessionId: string): Entry {
     if (existsSync(fileOf(sessionId))) Y.applyUpdate(doc, readFileSync(fileOf(sessionId)));
   } catch (e) {
     log(`[notebook] load ${sessionId.slice(0, 8)} failed: ${e instanceof Error ? e.message : String(e)}`);
+  }
+  if (migrateTickets(doc)) {
+    // Keep the file as it was, once, and save the converted document.
+    try {
+      const backup = `${fileOf(sessionId)}.pre-tables`;
+      if (!existsSync(backup)) copyFileSync(fileOf(sessionId), backup);
+      writeFileSync(fileOf(sessionId), Y.encodeStateAsUpdate(doc));
+    } catch (e) {
+      log(`[notebook] convert ${sessionId.slice(0, 8)} failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
   }
   const entry: Entry = {
     doc,

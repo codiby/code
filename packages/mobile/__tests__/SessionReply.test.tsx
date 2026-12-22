@@ -39,7 +39,7 @@ jest.mock('../src/api/SocketProvider', () => ({
 }));
 // No notebook in these sessions: the chat renders as before, with no button.
 jest.mock('../src/api/notebook', () => ({
-  fetchNotebook: async () => ({ blocks: [], canUndoAgent: false }),
+  fetchNotebook: async () => ({ blocks: [], canUndoAgent: false, repoUrl: null }),
   undoAgentNotebookEdit: async () => {},
 }));
 jest.mock('../src/api/messages', () => ({

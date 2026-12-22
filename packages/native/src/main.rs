@@ -407,6 +407,21 @@ mod snapshot {
                     });
                     cx.background_executor().timer(Duration::from_millis(120)).await;
                 }
+                if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_LINKS").is_some() {
+                    let _ = cx.update_window(window, |_, window, cx| {
+                        let nb = view.update(cx, |v, _| v.active.clone().and_then(|sid| v.notebook_selftest_links(&sid)));
+                        if let Some(nb) = nb {
+                            crate::notebook::view::NotebookView::selftest_links(&nb, window, cx);
+                        }
+                    });
+                }
+                if let Ok(which) = std::env::var("CODIBY_SNAPSHOT_NOTEBOOK_MENU") {
+                    let _ = cx.update(|cx| view.update(cx, |v, cx| {
+                        if let Some(sid) = v.active.clone() {
+                            v.notebook_selftest_menu(&sid, &which, cx);
+                        }
+                    }));
+                }
                 if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_TYPE").is_some() {
                     let _ = cx.update_window(window, |_, window, cx| {
                         view.update(cx, |v, cx| {

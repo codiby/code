@@ -7,6 +7,7 @@ import type { NotebookBlock } from '../lib/notebook';
 export interface LiveNotebook {
   readonly blocks: readonly NotebookBlock[];
   readonly canUndoAgent: boolean;
+  readonly repoUrl: string | null;
   /** The agent changed it since the user last looked (the header's dot). */
   readonly unseen: boolean;
   /** Blocks the agent just touched, with when: they light up for a moment. */
@@ -30,6 +31,7 @@ export function useNotebook(serverId: string, baseUrl: string, token: string, se
   const { addListener } = useSockets();
   const [blocks, setBlocks] = useState<readonly NotebookBlock[]>([]);
   const [canUndoAgent, setCanUndoAgent] = useState(false);
+  const [repoUrl, setRepoUrl] = useState<string | null>(null);
   const [unseen, setUnseen] = useState(false);
   const [touched, setTouched] = useState<ReadonlyMap<string, number>>(new Map());
   const [pointing, setPointing] = useState<string | null>(null);
@@ -48,6 +50,7 @@ export function useNotebook(serverId: string, baseUrl: string, token: string, se
         if (!cancelled) {
           setBlocks(nb.blocks);
           setCanUndoAgent(nb.canUndoAgent);
+          setRepoUrl(nb.repoUrl);
         }
       })
       .catch(() => {
@@ -108,5 +111,5 @@ export function useNotebook(serverId: string, baseUrl: string, token: string, se
 
   const markSeen = useCallback(() => setUnseen(false), []);
 
-  return { blocks, canUndoAgent, unseen, touched, pointing, markSeen, reload };
+  return { blocks, canUndoAgent, repoUrl, unseen, touched, pointing, markSeen, reload };
 }

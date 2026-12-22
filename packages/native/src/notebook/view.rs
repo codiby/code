@@ -16,13 +16,15 @@ use std::time::{Duration, Instant};
 
 use base64::Engine;
 use gpui_kit::assets::IconName;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState, TextDecoration};
+use gpui_kit::component::input::{InputEvent, InputState, Textarea, TextareaState, TextDecoration};
 use gpui_kit::component::{Sizable as _, Size};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
-use super::doc::{Block, BlockKind, Field, Item, Mark, Marks, NotebookDoc, RichText, Row, TextEdit};
+use super::doc::{Block, BlockKind, ColumnKind, Field, Item, Mark, Marks, NotebookDoc, RichText, TextEdit};
+use super::links::links_in;
+use super::table::{NbMenu, PlainKey, check_box, min_width};
 use crate::{api, theme, ui};
 
 const GLOW: Duration = Duration::from_millis(1800);
@@ -42,13 +44,13 @@ struct BlockDrag {
 }
 
 #[derive(Clone)]
-struct RowDrag {
-    block: String,
-    row: String,
-    label: String,
+pub(super) struct RowDrag {
+    pub block: String,
+    pub row: String,
+    pub label: String,
 }
 
-struct DragGhost(String);
+pub(super) struct DragGhost(pub String);
 
 impl Render for DragGhost {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -65,7 +67,7 @@ impl Render for DragGhost {
     }
 }
 
-fn new_id(prefix: &str) -> String {
+pub(super) fn new_id(prefix: &str) -> String {
     let n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
     format!("{prefix}-{:x}", (n ^ (std::process::id() as u128) << 20) & 0xff_ffff_ffff)
 }
@@ -79,7 +81,7 @@ fn block_label(b: &Block) -> String {
     match &b.kind {
         BlockKind::Title(t) | BlockKind::Paragraph(t) => cut(&t.text),
         BlockKind::Heading { text, .. } | BlockKind::Callout { text, .. } => cut(&text.text),
-        BlockKind::Tickets { label, .. } => label.clone(),
+        BlockKind::Table { label, .. } => label.clone(),
         BlockKind::Checklist(_) => "Checklist".to_owned(),
         BlockKind::Divider => "Separador".to_owned(),
         BlockKind::Unknown(t) => t.clone(),
@@ -151,7 +153,7 @@ pub struct NotebookView {
     sid: String,
     port: u16,
     client: String,
-    doc: NotebookDoc,
+    pub(super) doc: NotebookDoc,
     blocks: Vec<Block>,
     loaded: bool,
     error: Option<String>,
@@ -165,11 +167,18 @@ pub struct NotebookView {
     sending: bool,
     focus: FocusHandle,
     /// A field just created by the user (new block, row, item) that should take the caret.
-    focus_next: Option<Field>,
-    /// Single-line inputs for a row's plain fields, keyed by (block, row, key).
-    plain: HashMap<(String, String, &'static str), (Entity<InputState>, Subscription)>,
-    /// The row whose "who" avatar is being edited.
-    editing_who: Option<(String, String)>,
+    pub(super) focus_next: Option<Field>,
+    /// Single-line inputs for the names of tables and columns.
+    pub(super) plain: HashMap<PlainKey, (Entity<InputState>, Subscription)>,
+    /// A name just created by the user (a new column) that should take the caret.
+    pub(super) focus_plain: Option<PlainKey>,
+    pub(super) menu: Option<NbMenu>,
+    /// The menu a press outside just closed, so that same press does not reopen it.
+    pub(super) menu_closed: Option<(NbMenu, Instant)>,
+    /// The session folder's GitHub page: where a bare "#612" points.
+    repo: Option<String>,
+    /// Where the button went down in a field: a click opens a link, a drag selects.
+    pressed: Option<(Field, Point<Pixels>)>,
     /// Laid-out bounds of every block (window coordinates), filled while painting.
     block_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The notebook view's own origin, to place the cursor inside it.
@@ -217,11 +226,23 @@ fn diff_span(old: &str, new: &str) -> Option<(Range<usize>, String)> {
     Some((start..eo, new[start..en].to_string()))
 }
 
+/// The byte offset of a UTF-16 index.
+fn utf8_offset(s: &str, utf16: usize) -> usize {
+    let mut n = 0;
+    for (i, ch) in s.char_indices() {
+        if n >= utf16 {
+            return i;
+        }
+        n += ch.len_utf16();
+    }
+    s.len()
+}
+
 fn utf16_len(s: &str) -> usize {
     s.encode_utf16().count()
 }
 
-fn tone_color(tone: &str) -> Rgba {
+pub(super) fn tone_color(tone: &str) -> Rgba {
     match tone {
         "violet" => theme::card_violet(),
         "blue" => theme::card_blue(),
@@ -232,13 +253,13 @@ fn tone_color(tone: &str) -> Rgba {
     }
 }
 
-fn person_color(who: &str) -> Rgba {
+pub(super) fn person_color(who: &str) -> Rgba {
     const PALETTE: [u32; 6] = [0xf472b6, 0x60a5fa, 0x34d399, 0xfbbf24, 0xa78bfa, 0xf97316];
     let h = who.bytes().fold(7u32, |h, b| h.wrapping_mul(31).wrapping_add(b as u32));
     theme::rgb(PALETTE[(h as usize) % PALETTE.len()])
 }
 
-fn decorations(rich: &RichText, base: Option<HighlightStyle>) -> Vec<TextDecoration> {
+fn decorations(rich: &RichText, base: Option<HighlightStyle>, links: &[(Range<usize>, String)]) -> Vec<TextDecoration> {
     let mut out = Vec::new();
     if let Some(b) = base {
         if !rich.text.is_empty() {
@@ -260,11 +281,15 @@ fn decorations(rich: &RichText, base: Option<HighlightStyle>) -> Vec<TextDecorat
             s.background_color = Some(theme::card_surface_2().into());
             s.color = Some(theme::amber_hi().into());
         }
-        if m.link.is_some() {
-            s.color = Some(theme::card_blue().into());
-            s.underline = Some(UnderlineStyle { thickness: px(1.), color: None, wavy: false });
-        }
         out.push(TextDecoration::new(range.clone(), s));
+    }
+    // Only what a click really opens looks like a link.
+    for (range, _) in links {
+        out.push(TextDecoration::new(range.clone(), HighlightStyle {
+            color: Some(theme::card_blue().into()),
+            underline: Some(UnderlineStyle { thickness: px(1.), color: Some(theme::alpha(theme::card_blue(), 0.45).into()), wavy: false }),
+            ..Default::default()
+        }));
     }
     out
 }
@@ -289,7 +314,11 @@ impl NotebookView {
             focus: cx.focus_handle(),
             focus_next: None,
             plain: HashMap::new(),
-            editing_who: None,
+            focus_plain: None,
+            menu: None,
+            menu_closed: None,
+            repo: None,
+            pressed: None,
             block_bounds: Rc::new(RefCell::new(HashMap::new())),
             origin: Rc::new(Cell::new(Point::default())),
             cursor: None,
@@ -319,6 +348,7 @@ impl NotebookView {
                             }
                         }
                         this.can_undo_agent = v.get("canUndoAgent").and_then(Value::as_bool).unwrap_or(false);
+                        this.repo = v.get("repoUrl").and_then(Value::as_str).map(str::to_owned);
                         this.loaded = true;
                         this.refresh_blocks();
                     }
@@ -402,9 +432,8 @@ impl NotebookView {
             Some("point") => {
                 if let Some(target) = blocks.first() {
                     let key = |k: &str| frame.get(k).and_then(Value::as_str).map(str::to_owned);
-                    let field = match (key("row"), key("item"), key("field").as_deref()) {
-                        (Some(row), _, Some("title")) => Some(Field::RowTitle { block: target.clone(), row }),
-                        (Some(row), _, _) => Some(Field::RowNext { block: target.clone(), row }),
+                    let field = match (key("row").zip(key("column")), key("item"), key("field").as_deref()) {
+                        (Some((row, column)), _, _) => Some(Field::Cell { block: target.clone(), row, column }),
                         (_, Some(item), _) => Some(Field::Item { block: target.clone(), item }),
                         (_, _, Some("text")) => Some(Field::Block(target.clone())),
                         _ => None,
@@ -449,16 +478,47 @@ impl NotebookView {
             }
         }
         self.editors.retain(|f, _| live.contains(f));
-        let rows: HashSet<(String, String)> = self
-            .blocks
-            .iter()
-            .flat_map(|b| match &b.kind {
-                BlockKind::Tickets { rows, .. } => rows.iter().map(|r| (b.id.clone(), r.id.clone())).collect(),
-                _ => vec![],
-            })
-            .collect();
-        self.plain.retain(|(b, r, _), _| rows.contains(&(b.clone(), r.clone())));
+        let names: HashSet<PlainKey> = self.blocks.iter().flat_map(names_of).map(|(k, _)| k).collect();
+        self.plain.retain(|k, _| names.contains(k));
         self.stale.retain(|f| live.contains(f));
+    }
+
+    /// The name a [`PlainKey`] has in the doc now.
+    pub(super) fn plain_value(&self, key: &PlainKey) -> Option<String> {
+        self.blocks.iter().filter(|b| b.id == key.block()).flat_map(names_of).find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// A field's links: marked ones, bare URLs, and "#612" in a GitHub repo.
+    fn links_of(&self, field: &Field, rich: &RichText) -> Vec<(Range<usize>, String)> {
+        let link_cell = matches!(field, Field::Cell { block, column, .. } if self.blocks.iter().any(|b| &b.id == block
+            && matches!(&b.kind, BlockKind::Table { columns, .. } if columns.iter().any(|c| &c.id == column && c.kind == ColumnKind::Link))));
+        links_in(rich, self.repo.as_deref(), link_cell)
+    }
+
+    /// The link drawn at a window position inside `field`, if any.
+    fn link_at(&self, field: &Field, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) -> Option<String> {
+        let rich = self.rich_of(field)?;
+        let links = self.links_of(field, &rich);
+        if links.is_empty() {
+            return None;
+        }
+        let state = self.editors.get(field)?.state.clone();
+        let text = state.read(cx).value().to_string();
+        if text != rich.text {
+            return None; // mid-typing: the ranges would not line up
+        }
+        // The input answers with the nearest letter even past the end of the
+        // line, so make sure the pointer is really on it.
+        state.update(cx, |s, cx| {
+            // Where the letters are drawn, not the padded box around them.
+            let bounds = s.text_bounds()?;
+            let ix = s.character_index_for_point(at, window, cx)?;
+            let hit = [ix.checked_sub(1), Some(ix)].into_iter().flatten().find(|&i| {
+                s.bounds_for_range(i..i + 1, bounds, window, cx).is_some_and(|b| b.contains(&at))
+            })?;
+            let byte = utf8_offset(&text, hit);
+            links.into_iter().find(|(r, _)| r.contains(&byte)).map(|(_, url)| url)
+        })
     }
 
     fn rich_of(&self, field: &Field) -> Option<RichText> {
@@ -495,7 +555,7 @@ impl NotebookView {
         .detach();
     }
 
-    fn apply_local(&mut self, res: Result<Vec<u8>, super::doc::EditError>, cx: &mut Context<Self>) {
+    pub(super) fn apply_local(&mut self, res: Result<Vec<u8>, super::doc::EditError>, cx: &mut Context<Self>) {
         match res {
             Ok(update) => {
                 self.refresh_blocks();
@@ -565,22 +625,8 @@ impl NotebookView {
         }
     }
 
-    fn add_paragraph_after(&mut self, after: &str, cx: &mut Context<Self>) {
-        let id = new_id("par");
-        let res = self.doc.insert_text_block(Some(after), "paragraph", &id);
-        self.focus_next = Some(Field::Block(id));
-        self.apply_local(res, cx);
-    }
-
     fn delete_block(&mut self, id: &str, cx: &mut Context<Self>) {
         let res = self.doc.delete_block(id);
-        self.apply_local(res, cx);
-    }
-
-    fn add_row(&mut self, block: &str, cx: &mut Context<Self>) {
-        let id = new_id("r");
-        let res = self.doc.insert_row(block, &id);
-        self.focus_next = Some(Field::RowTitle { block: block.to_owned(), row: id });
         self.apply_local(res, cx);
     }
 
@@ -598,7 +644,7 @@ impl NotebookView {
         }
     }
 
-    fn drop_row(&mut self, d: &RowDrag, to_block: &str, before: Option<&str>, cx: &mut Context<Self>) {
+    pub(super) fn drop_row(&mut self, d: &RowDrag, to_block: &str, before: Option<&str>, cx: &mut Context<Self>) {
         if before == Some(d.row.as_str()) {
             return;
         }
@@ -645,9 +691,16 @@ impl NotebookView {
         None
     }
 
+    /// After something every field's look depends on changed (a column's kind, the repo).
+    pub(super) fn redecorate_all(&self, cx: &mut Context<Self>) {
+        for field in self.editors.keys() {
+            self.redecorate(field, cx);
+        }
+    }
+
     fn redecorate(&self, field: &Field, cx: &mut Context<Self>) {
         let (Some(editor), Some(rich)) = (self.editors.get(field), self.rich_of(field)) else { return };
-        let decos = decorations(&rich, self.base_style(field));
+        let decos = decorations(&rich, self.base_style(field), &self.links_of(field, &rich));
         editor.state.update(cx, |s, cx| s.set_decorations(decos, cx));
     }
 
@@ -709,50 +762,15 @@ impl NotebookView {
         state
     }
 
-    /// A single-line input over a row's plain field, kept in step with the doc while it is not focused.
-    fn plain_input(&mut self, block: &str, row: &Row, key: &'static str, placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Entity<InputState> {
-        let value = match key {
-            "ticket" => row.ticket.clone(),
-            "who" => row.who.clone(),
-            _ => row.pr.clone(),
-        };
-        let k = (block.to_owned(), row.id.clone(), key);
-        if let Some((state, _)) = self.plain.get(&k) {
-            let state = state.clone();
-            if state.read(cx).value() != value.as_str() && !state.read(cx).focus_handle(cx).is_focused(window) {
-                state.update(cx, |s, cx| s.set_value(value, window, cx));
-            }
-            return state;
-        }
-        let state = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder(placeholder);
-            s.set_value(value, window, cx);
-            s
-        });
-        let (b, r) = (block.to_owned(), row.id.clone());
-        let sub = cx.subscribe_in(&state, window, move |this, st, ev: &InputEvent, _w, cx| {
-            if matches!(ev, InputEvent::Blur | InputEvent::PressEnter { .. }) && key == "who" {
-                this.editing_who = None;
-                cx.notify();
-            }
-            if matches!(ev, InputEvent::Change) {
-                let v = st.read(cx).value().to_string();
-                let res = this.doc.set_row_field(&b, &r, key, v.trim());
-                this.apply_local(res, cx);
-            }
-        });
-        self.plain.insert(k, (state.clone(), sub));
-        state
-    }
-
-    fn text_input(&mut self, field: Field, placeholder: &'static str, size: f32, weight: FontWeight, color: Rgba, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn text_input(&mut self, field: Field, placeholder: &'static str, size: f32, weight: FontWeight, color: Rgba, font: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.editor(&field, placeholder, window, cx);
         self.field_size.insert(field.clone(), size);
         let (map, key) = (self.field_bounds.clone(), field.clone());
         let f_bold = field.clone();
         let f_italic = field.clone();
         let f_strike = field.clone();
-        let f_code = field;
+        let f_code = field.clone();
+        let (f_down, f_up) = (field.clone(), field);
         // XSmall is the input size with no vertical padding; the margin cancels
         // its 4px side padding so the text lines up with the column captions.
         div()
@@ -765,7 +783,21 @@ impl NotebookView {
             .on_action(cx.listener(move |this, _: &ToggleCode, _, cx| this.toggle_mark(&f_code, Mark::Code, cx)))
             .relative()
             .child(canvas(move |bounds, _, _| { map.borrow_mut().insert(key, bounds); }, |_, _, _, _| {}).absolute().size_full())
-            .child(Textarea::new(&state).appearance(false).with_size(Size::XSmall).text_size(px(size)).font_weight(weight).text_color(color))
+            // A plain click on a link opens it; pressing and dragging still selects.
+            .capture_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, _, _| {
+                let click = ev.button == MouseButton::Left && ev.click_count == 1 && !ev.modifiers.shift;
+                this.pressed = click.then(|| (f_down.clone(), ev.position));
+            }))
+            .capture_any_mouse_up(cx.listener(move |this, ev: &MouseUpEvent, window, cx| {
+                let Some((field, at)) = this.pressed.take() else { return };
+                let moved = (ev.position.x - at.x).abs().max((ev.position.y - at.y).abs());
+                if field == f_up && moved < px(4.) {
+                    if let Some(url) = this.link_at(&field, ev.position, window, cx) {
+                        open_link(&url, cx);
+                    }
+                }
+            }))
+            .child(Textarea::new(&state).appearance(false).with_size(Size::XSmall).text_size(px(size)).line_height(px((size * 1.5).max(20.).round())).font_weight(weight).text_color(color).when_some(font, |t, f| t.font_family(f)))
             .into_any_element()
     }
 
@@ -780,7 +812,7 @@ impl NotebookView {
         let id = b.id.clone();
         let body: AnyElement = match &b.kind {
             BlockKind::Title(_) => {
-                let input = self.text_input(Field::Block(id.clone()), "Sin título", 28., FontWeight::BOLD, theme::ink(), window, cx);
+                let input = self.text_input(Field::Block(id.clone()), "Sin título", 28., FontWeight::BOLD, theme::ink(), None, window, cx);
                 div().pb(px(14.)).child(input).child(self.render_meta()).into_any_element()
             }
             BlockKind::Heading { level, .. } => {
@@ -789,12 +821,12 @@ impl NotebookView {
                     2 => 17.,
                     _ => 14.5,
                 };
-                div().pt(px(18.)).pb(px(2.)).child(self.text_input(Field::Block(id.clone()), "Encabezado", size, FontWeight::SEMIBOLD, theme::ink(), window, cx)).into_any_element()
+                div().pt(px(18.)).pb(px(2.)).child(self.text_input(Field::Block(id.clone()), "Encabezado", size, FontWeight::SEMIBOLD, theme::ink(), None, window, cx)).into_any_element()
             }
-            BlockKind::Paragraph(_) => self.text_input(Field::Block(id.clone()), "Escribe algo…", 13.5, FontWeight::NORMAL, theme::ink_2(), window, cx),
+            BlockKind::Paragraph(_) => self.text_input(Field::Block(id.clone()), "Escribe algo…", 13.5, FontWeight::NORMAL, theme::ink_2(), None, window, cx),
             BlockKind::Callout { tone, icon, .. } => {
                 let c = tone_color(tone);
-                let input = self.text_input(Field::Block(id.clone()), "Nota", 13., FontWeight::NORMAL, theme::ink_2(), window, cx);
+                let input = self.text_input(Field::Block(id.clone()), "Nota", 13., FontWeight::NORMAL, theme::ink_2(), None, window, cx);
                 div()
                     .flex()
                     .gap(px(10.))
@@ -830,7 +862,7 @@ impl NotebookView {
                 )
                 .into_any_element()
             }
-            BlockKind::Tickets { label, tone, rows } => self.render_tickets(&id, label, tone, rows, window, cx),
+            BlockKind::Table { label, tone, columns, rows } => self.render_table(&id, label, tone, columns, rows, window, cx),
             BlockKind::Unknown(t) => div().text_size(px(12.)).text_color(theme::ink_muted()).child(format!("Bloque «{t}» (actualiza la app para verlo)")).into_any_element(),
         };
         let group = SharedString::from(format!("nb-g-{id}"));
@@ -852,15 +884,16 @@ impl NotebookView {
                 .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip).build(window, cx))
                 .child(ui::icon(glyph, 12., theme::ink_muted()))
         };
+        let insert_menu = self.insert_menu(Some(id.clone()), cx);
+        let menu_open = insert_menu.is_some();
         let gutter = div()
             .absolute()
             .left(px(-50.))
             .top(px(2.))
             .flex()
             .gap(px(1.))
-            .invisible()
-            .group_hover(group.clone(), |s| s.visible())
-            .child(gutter_btn(format!("nb-add-{id}"), IconName::Plus, "Agregar párrafo debajo").on_click(cx.listener(move |this, _, _, cx| this.add_paragraph_after(&id_add, cx))))
+            .when(!menu_open, |d| d.invisible().group_hover(group.clone(), |s| s.visible()))
+            .child(gutter_btn(format!("nb-add-{id}"), IconName::Plus, "Agregar debajo").relative().on_click(cx.listener(move |this, _, _, cx| this.open_insert_menu(Some(id_add.clone()), cx))).children(insert_menu))
             .when(!is_title, |d| {
                 d.child(
                     gutter_btn(format!("nb-drag-{id}"), IconName::GripVertical, "Arrastrar para mover").cursor_grab().on_drag(drag, |d, _, _, cx| {
@@ -908,7 +941,7 @@ impl NotebookView {
 
     fn render_item(&mut self, block: &str, item: &Item, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let field = Field::Item { block: block.to_owned(), item: item.id.clone() };
-        let input = self.text_input(field, "Pendiente", 13.5, FontWeight::NORMAL, theme::ink_2(), window, cx);
+        let input = self.text_input(field, "Pendiente", 13.5, FontWeight::NORMAL, theme::ink_2(), None, window, cx);
         let (b, it) = (block.to_owned(), item.clone());
         let checked = item.checked;
         div()
@@ -917,187 +950,13 @@ impl NotebookView {
             .gap(px(10.))
             .py(px(3.))
             .child(
-                div()
-                    .id(SharedString::from(format!("nb-ck-{}-{}", block, item.id)))
-                    .mt(px(2.))
-                    .size(px(16.))
-                    .flex_none()
-                    .rounded(px(5.))
-                    .border_1()
-                    .cursor_pointer()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(checked, |d| d.bg(theme::card_green()).border_color(theme::card_green()).child(ui::icon(IconName::Check, 11., theme::card_bg())))
-                    .when(!checked, |d| d.border_color(theme::card_line_2()).hover(|s| s.border_color(theme::ink_2())))
+                check_box(format!("nb-ck-{}-{}", block, item.id), checked)
                     .on_click(cx.listener(move |this, _, _, cx| this.toggle_item(&b, &it, cx))),
             )
             .child(div().flex_1().min_w_0().child(input))
             .into_any_element()
     }
 
-    fn render_tickets(&mut self, block: &str, label: &str, tone: &str, rows: &[Row], window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let c = tone_color(tone);
-        let header = div()
-            .flex()
-            .items_center()
-            .gap(px(9.))
-            .px(px(14.))
-            .pt(px(11.))
-            .pb(px(8.))
-            .child(div().size(px(8.)).rounded_full().bg(c).border_2().border_color(theme::alpha(c, 0.25)))
-            .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD).text_color(theme::ink()).child(label.to_owned()))
-            .child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(theme::ink_muted())
-                    .bg(theme::card_surface_2())
-                    .rounded(px(10.))
-                    .px(px(7.))
-                    .child(rows.len().to_string()),
-            );
-        let cols = |a: AnyElement, b: AnyElement, c3: AnyElement, d: AnyElement| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(14.))
-                .px(px(14.))
-                .child(div().w(px(86.)).flex_none().flex().child(a))
-                .child(div().flex_1().min_w_0().child(b))
-                .child(div().w(px(190.)).flex_none().min_w_0().child(c3))
-                .child(div().w(px(52.)).flex_none().flex().child(d))
-        };
-        let caption = |s: &'static str| div().text_size(px(10.)).text_color(theme::ink_muted()).child(s).into_any_element();
-        let mut card = div()
-            .w_full()
-            .rounded(px(12.))
-            .border_1()
-            .border_color(theme::card_border())
-            .bg(theme::card_surface())
-            .overflow_hidden()
-            .child(header)
-            .child(cols(caption("TICKET"), caption("TÍTULO"), caption("SIGUIENTE"), caption("PR")).pb(px(6.)));
-        if rows.is_empty() {
-            card = card.child(div().px(px(16.)).py(px(10.)).border_t_1().border_color(theme::card_line()).text_size(px(12.)).text_color(theme::ink_muted()).child("Sin tickets"));
-        }
-        for r in rows {
-            let title = self.text_input(Field::RowTitle { block: block.to_owned(), row: r.id.clone() }, "Título", 13., FontWeight::NORMAL, theme::ink(), window, cx);
-            let next = self.text_input(Field::RowNext { block: block.to_owned(), row: r.id.clone() }, "Siguiente paso", 12.5, FontWeight::NORMAL, theme::ink_2(), window, cx);
-            let ticket_in = self.plain_input(block, r, "ticket", "ID", window, cx);
-            let who_in = self.plain_input(block, r, "who", "Quién", window, cx);
-            let pr_in = self.plain_input(block, r, "pr", "—", window, cx);
-            let chars = r.ticket.chars().count().max(2) as f32;
-            let pill = div()
-                .w(px((chars * 6.9 + 16.).clamp(34., 86.)))
-                .rounded(px(6.))
-                .bg(theme::alpha(c, 0.13))
-                .child(Input::new(&ticket_in).appearance(false).with_size(Size::XSmall).text_color(c).font_family(theme::FONT_MONO).text_size(px(11.)))
-                .into_any_element();
-            let who = r.who.trim();
-            let avatar = div()
-                .size(px(18.))
-                .flex_none()
-                .rounded_full()
-                .bg(person_color(who))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(9.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(theme::card_bg())
-                .when(who.is_empty(), |d| d.bg(theme::card_surface_2()).border_1().border_dashed().border_color(theme::card_line_2()))
-                .child(who.chars().next().map(|ch| ch.to_uppercase().to_string()).unwrap_or_default());
-            // The avatar is the "who" field: a click swaps it for an input.
-            let key = (block.to_owned(), r.id.clone());
-            let who_cell = if self.editing_who.as_ref() == Some(&key) {
-                div().w(px(72.)).flex_none().rounded(px(5.)).bg(theme::card_surface_2()).child(Input::new(&who_in).appearance(false).with_size(Size::XSmall).text_size(px(11.))).into_any_element()
-            } else {
-                let tip = if who.is_empty() { "Asignar".to_owned() } else { who.to_owned() };
-                avatar
-                    .id(SharedString::from(format!("nb-who-{block}-{}", r.id)))
-                    .cursor_pointer()
-                    .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(tip.clone()).build(window, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        this.editing_who = Some(key.clone());
-                        if let Some((st, _)) = this.plain.get(&(key.0.clone(), key.1.clone(), "who")) {
-                            st.update(cx, |s, cx| s.focus(window, cx));
-                        }
-                        cx.notify();
-                    }))
-                    .into_any_element()
-            };
-            let next_cell = div().flex().items_center().gap(px(8.)).child(who_cell).child(div().flex_1().min_w_0().child(next)).into_any_element();
-            let pr = div()
-                .w(px(52.))
-                .child(Input::new(&pr_in).appearance(false).with_size(Size::XSmall).font_family(theme::FONT_MONO).text_size(px(11.)).text_color(theme::ink_2()))
-                .into_any_element();
-            let drag = RowDrag { block: block.to_owned(), row: r.id.clone(), label: if r.ticket.is_empty() { "Ticket".to_owned() } else { r.ticket.clone() } };
-            let (to_block, before) = (block.to_owned(), r.id.clone());
-            let (del_block, del_row) = (block.to_owned(), r.id.clone());
-            let rgroup = SharedString::from(format!("nb-rg-{block}-{}", r.id));
-            card = card.child(
-                div()
-                    .id(SharedString::from(format!("nb-row-{block}-{}", r.id)))
-                    .group(rgroup.clone())
-                    .relative()
-                    .py(px(8.))
-                    .border_t_1()
-                    .border_color(theme::card_line())
-                    .hover(|s| s.bg(theme::card_surface_2()))
-                    .drag_over::<RowDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
-                    .on_drop(cx.listener(move |this, d: &RowDrag, _, cx| this.drop_row(d, &to_block, Some(&before), cx)))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("nb-rowgrip-{block}-{}", r.id)))
-                            .absolute()
-                            .left(px(1.))
-                            .top(px(10.))
-                            .invisible()
-                            .group_hover(rgroup.clone(), |s| s.visible())
-                            .cursor_grab()
-                            .child(ui::icon(IconName::GripVertical, 11., theme::ink_muted()))
-                            .on_drag(drag, |d, _, _, cx| {
-                                let l = d.label.clone();
-                                cx.new(move |_| DragGhost(l))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("nb-rowdel-{block}-{}", r.id)))
-                            .absolute()
-                            .right(px(4.))
-                            .top(px(9.))
-                            .invisible()
-                            .group_hover(rgroup, |s| s.visible())
-                            .cursor_pointer()
-                            .child(ui::icon(IconName::X, 11., theme::ink_muted()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let res = this.doc.delete_row(&del_block, &del_row);
-                                this.apply_local(res, cx);
-                            })),
-                    )
-                    .child(cols(pill, title, next_cell, pr)),
-            );
-        }
-        let (add_block, drop_block) = (block.to_owned(), block.to_owned());
-        card.child(
-            div()
-                .id(SharedString::from(format!("nb-addrow-{block}")))
-                .px(px(16.))
-                .py(px(8.))
-                .border_t_1()
-                .border_color(theme::card_line())
-                .text_size(px(12.))
-                .text_color(theme::ink_muted())
-                .cursor_pointer()
-                .hover(|s| s.text_color(theme::ink()))
-                .drag_over::<RowDrag>(|s, _, _, _| s.border_t_2().border_color(theme::card_violet()))
-                .on_drop(cx.listener(move |this, d: &RowDrag, _, cx| this.drop_row(d, &drop_block, None, cx)))
-                .child("+ Agregar ticket")
-                .on_click(cx.listener(move |this, _, _, cx| this.add_row(&add_block, cx))),
-        )
-        .into_any_element()
-    }
 }
 
 #[cfg(feature = "snapshot")]
@@ -1105,12 +964,14 @@ impl NotebookView {
     /// `CODIBY_SNAPSHOT_NOTEBOOK_AGENT_TYPING=1`: the agent is halfway through
     /// typing into the first ticket row's next step, cursor at the caret.
     pub fn selftest_agent_typing(&mut self, cx: &mut Context<Self>) {
-        let Some((block, row)) = self.blocks.iter().find_map(|b| match &b.kind {
-            BlockKind::Tickets { rows, .. } => rows.first().map(|r| (b.id.clone(), r.clone())),
+        let Some((block, row, column, old)) = self.blocks.iter().find_map(|b| match &b.kind {
+            BlockKind::Table { rows, columns, .. } => {
+                let i = columns.iter().rposition(|c| c.kind == ColumnKind::Text)?;
+                rows.first().map(|r| (b.id.clone(), r.id.clone(), columns[i].id.clone(), r.cells[i].text.clone()))
+            }
             _ => None,
         }) else { return };
-        let field = Field::RowNext { block: block.clone(), row: row.id.clone() };
-        let old = row.next.text.clone();
+        let field = Field::Cell { block: block.clone(), row, column };
         let insert = " y luego desplegar en ephemeral para que Veni lo pruebe con el caso de internet sin workflow antes del viernes".to_owned();
         let half = typing_time(&insert, 14);
         let now = Instant::now();
@@ -1129,9 +990,52 @@ impl NotebookView {
         state.update(cx, |s, cx| s.replace_text_in_range(Some(end..end), " ✓", window, cx));
         state.update(cx, |s, cx| s.set_selected_range(0..6, cx));
         self.toggle_mark(&title, Mark::Bold, cx);
-        if let Some(t) = self.blocks.iter().find(|b| matches!(b.kind, BlockKind::Tickets { .. })).map(|b| b.id.clone()) {
-            self.add_row(&t, cx);
+        if let Some(t) = self.blocks.iter().find(|b| matches!(b.kind, BlockKind::Table { .. })).map(|b| b.id.clone()) {
+            self.add_row(&t, None, cx);
         }
+    }
+
+    /// `CODIBY_SNAPSHOT_NOTEBOOK_LINKS=1`: click the middle of every link with
+    /// real mouse events, then just past the end of its line, which must open nothing.
+    pub fn selftest_links(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        let spots: Vec<(String, Point<Pixels>, Point<Pixels>)> = this.update(cx, |v, cx| {
+            let fields: Vec<(Field, RichText)> = v.blocks.iter().flat_map(fields_of).collect();
+            let mut out = vec![];
+            for (field, rich) in fields {
+                let Some(state) = v.editors.get(&field).map(|e| e.state.clone()) else { continue };
+                let Some(bounds) = state.read(cx).text_bounds() else { continue };
+                for (r, url) in v.links_of(&field, &rich) {
+                    let mid = utf16_len(&rich.text[..r.start]) + utf16_len(&rich.text[r.clone()]) / 2;
+                    let end = utf16_len(&rich.text);
+                    let at = state.update(cx, |s, cx| s.bounds_for_range(mid..mid + 1, bounds, window, cx)).map(|b| b.center());
+                    let last = state.update(cx, |s, cx| s.bounds_for_range(end - 1..end, bounds, window, cx));
+                    if let (Some(at), Some(last)) = (at, last) {
+                        out.push((url, at, point(last.right() + px(24.), last.center().y)));
+                    }
+                }
+            }
+            out
+        });
+        for (url, on, off) in spots {
+            for (what, position) in [("on", on), ("past", off)] {
+                eprintln!("nb-link: click {what} {url}");
+                window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+                window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
+            }
+        }
+    }
+
+    /// `CODIBY_SNAPSHOT_NOTEBOOK_MENU=column|insert`: that menu, open.
+    pub fn selftest_menu(&mut self, which: &str, cx: &mut Context<Self>) {
+        self.menu = if which == "insert" {
+            Some(NbMenu::Insert(self.blocks.first().map(|b| b.id.clone())))
+        } else {
+            self.blocks.iter().find_map(|b| match &b.kind {
+                BlockKind::Table { columns, .. } => columns.get(1).map(|c| NbMenu::Column { block: b.id.clone(), column: c.id.clone() }),
+                _ => None,
+            })
+        };
+        cx.notify();
     }
 }
 
@@ -1141,17 +1045,31 @@ fn fields_of(b: &Block) -> Vec<(Field, RichText)> {
         BlockKind::Title(t) | BlockKind::Paragraph(t) => vec![(Field::Block(b.id.clone()), t.clone())],
         BlockKind::Heading { text, .. } | BlockKind::Callout { text, .. } => vec![(Field::Block(b.id.clone()), text.clone())],
         BlockKind::Checklist(items) => items.iter().map(|i| (Field::Item { block: b.id.clone(), item: i.id.clone() }, i.text.clone())).collect(),
-        BlockKind::Tickets { rows, .. } => rows
+        BlockKind::Table { columns, rows, .. } => rows
             .iter()
             .flat_map(|r| {
-                [
-                    (Field::RowTitle { block: b.id.clone(), row: r.id.clone() }, r.title.clone()),
-                    (Field::RowNext { block: b.id.clone(), row: r.id.clone() }, r.next.clone()),
-                ]
+                columns.iter().zip(&r.cells).map(|(c, text)| (Field::Cell { block: b.id.clone(), row: r.id.clone(), column: c.id.clone() }, text.clone()))
             })
             .collect(),
         BlockKind::Divider | BlockKind::Unknown(_) => vec![],
     }
+}
+
+/// A table's own name and its columns' names.
+fn names_of(b: &Block) -> Vec<(PlainKey, String)> {
+    let BlockKind::Table { label, columns, .. } = &b.kind else { return vec![] };
+    std::iter::once((PlainKey::Label(b.id.clone()), label.clone()))
+        .chain(columns.iter().map(|c| (PlainKey::Column { block: b.id.clone(), column: c.id.clone() }, c.name.clone())))
+        .collect()
+}
+
+fn open_link(url: &str, cx: &mut App) {
+    #[cfg(feature = "snapshot")]
+    if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_LINKS").is_some() {
+        eprintln!("nb-link: opened {url}");
+        return;
+    }
+    cx.open_url(url);
 }
 
 actions!(notebook, [ToggleBold, ToggleItalic, ToggleStrike, ToggleCode, Undo, Redo]);
@@ -1190,10 +1108,10 @@ fn ago(t: Instant) -> String {
 impl NotebookView {
     /// Under the title: what is in the notebook and when the agent last touched it.
     fn render_meta(&self) -> AnyElement {
-        let (mut tickets, mut open, mut done) = (0, 0, 0);
+        let (mut rows_n, mut open, mut done) = (0, 0, 0);
         for b in &self.blocks {
             match &b.kind {
-                BlockKind::Tickets { rows, .. } => tickets += rows.len(),
+                BlockKind::Table { rows, .. } => rows_n += rows.len(),
                 BlockKind::Checklist(items) => {
                     done += items.iter().filter(|i| i.checked).count();
                     open += items.iter().filter(|i| !i.checked).count();
@@ -1202,8 +1120,8 @@ impl NotebookView {
             }
         }
         let mut parts = vec![];
-        if tickets > 0 {
-            parts.push(format!("{tickets} {}", if tickets == 1 { "ticket" } else { "tickets" }));
+        if rows_n > 0 {
+            parts.push(format!("{rows_n} {}", if rows_n == 1 { "fila" } else { "filas" }));
         }
         if open + done > 0 {
             parts.push(format!("{done}/{} pendientes hechos", open + done));
@@ -1454,7 +1372,32 @@ impl Render for NotebookView {
         }
         for b in &blocks {
             let el = self.render_block(b, window, cx);
-            scroll = scroll.child(row().child(el));
+            // A table with many columns grows past the text's measure while the
+            // pane has room; only then does it scroll sideways.
+            let need = if let BlockKind::Table { columns, .. } = &b.kind { min_width(columns) + 112. + 2. } else { 0. };
+            scroll = scroll.child(row().max_w(px(MAX_W.max(need))).child(el));
+        }
+        if self.loaded {
+            let menu = self.insert_menu(None, cx);
+            scroll = scroll.child(
+                row().child(
+                    div()
+                        .id("nb-add-end")
+                        .relative()
+                        .mt(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .text_size(px(12.5))
+                        .text_color(theme::ink_muted())
+                        .cursor_pointer()
+                        .hover(|s| s.text_color(theme::ink()))
+                        .child(ui::icon(IconName::Plus, 12., theme::ink_muted()))
+                        .child("Agregar bloque")
+                        .on_click(cx.listener(|this, _, _, cx| this.open_insert_menu(None, cx)))
+                        .children(menu),
+                ),
+            );
         }
         scroll = scroll.child(div().h(px(140.)).flex_none());
         // After the blocks: their inputs now hold this frame's text, so the caret lookup agrees with them.

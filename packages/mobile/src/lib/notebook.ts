@@ -12,15 +12,20 @@ export type NotebookBlockType =
   | 'callout'
   | 'divider'
   | 'checklist'
-  | 'tickets';
+  | 'table';
+
+export type NotebookColumnKind = 'text' | 'id' | 'tag' | 'person' | 'date' | 'number' | 'checkbox' | 'link';
+
+export interface NotebookColumn {
+  readonly id: string;
+  readonly name: string;
+  readonly kind: NotebookColumnKind;
+}
 
 export interface NotebookRow {
   readonly id: string;
-  readonly ticket: string;
-  readonly title: string;
-  readonly next: string;
-  readonly who: string;
-  readonly pr: string;
+  /** Inline markdown by column id; empty cells are missing. */
+  readonly cells: Readonly<Record<string, string>>;
 }
 
 export interface NotebookItem {
@@ -38,15 +43,19 @@ export interface NotebookBlock {
   readonly icon: string;
   readonly label: string;
   readonly items: readonly NotebookItem[];
+  readonly columns: readonly NotebookColumn[];
   readonly rows: readonly NotebookRow[];
 }
 
 export interface Notebook {
   readonly blocks: readonly NotebookBlock[];
   readonly canUndoAgent: boolean;
+  /** The session folder's GitHub page, where a bare "#612" points. */
+  readonly repoUrl: string | null;
 }
 
-const TYPES = new Set(['title', 'heading', 'paragraph', 'callout', 'divider', 'checklist', 'tickets']);
+const TYPES = new Set(['title', 'heading', 'paragraph', 'callout', 'divider', 'checklist', 'table']);
+const KINDS = new Set(['text', 'id', 'tag', 'person', 'date', 'number', 'checkbox', 'link']);
 
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
 const obj = (v: unknown): Record<string, unknown> =>
@@ -57,6 +66,7 @@ export function parseNotebook(body: unknown): Notebook {
   const blocks = Array.isArray(root.blocks) ? root.blocks : [];
   return {
     canUndoAgent: root.canUndoAgent === true,
+    repoUrl: str(root.repoUrl) || null,
     blocks: blocks.map(raw => {
       const b = obj(raw);
       const type = str(b.type);
@@ -72,16 +82,15 @@ export function parseNotebook(body: unknown): Notebook {
           const it = obj(i);
           return { id: str(it.id), text: str(it.text), checked: it.checked === true };
         }),
+        columns: (Array.isArray(b.columns) ? b.columns : []).map(c => {
+          const col = obj(c);
+          const kind = str(col.kind);
+          return { id: str(col.id), name: str(col.name), kind: KINDS.has(kind) ? (kind as NotebookColumnKind) : 'text' };
+        }),
         rows: (Array.isArray(b.rows) ? b.rows : []).map(r => {
           const row = obj(r);
-          return {
-            id: str(row.id),
-            ticket: str(row.ticket),
-            title: str(row.title),
-            next: str(row.next),
-            who: str(row.who),
-            pr: str(row.pr),
-          };
+          const cells = Object.entries(obj(row.cells)).filter((e): e is [string, string] => typeof e[1] === 'string');
+          return { id: str(row.id), cells: Object.fromEntries(cells) };
         }),
       };
     }),
@@ -197,19 +206,70 @@ export function inlineSegments(md: string): InlineSegment[] {
   return out;
 }
 
-/** "5 tickets · 1/3 pendientes" under the title. */
+const LINK = /https?:\/\/[^\s<>"]+|(?<![\w#&/])#\d{1,7}\b/g;
+
+/** Only web and mail addresses open: the text comes from an agent. */
+function openable(href: string): string | undefined {
+  const h = href.trim();
+  if (/^(https?:\/\/|mailto:)/i.test(h)) {
+    return h;
+  }
+  return /^[\w-]+(\.[\w-]+)+([/?#]\S*)?$/.test(h) ? `https://${h}` : undefined;
+}
+
+/**
+ * The runs of a field with everything tappable marked: `[text](url)`, bare
+ * URLs, and "#612" when the session's folder is a GitHub repo (the desktop's
+ * notebook/links.rs). `linkCell`: a cell of a link column, where a bare
+ * "example.com" counts too.
+ */
+export function linkedSegments(md: string, repoUrl: string | null, linkCell = false): InlineSegment[] {
+  const out = inlineSegments(md).flatMap((s): InlineSegment[] => {
+    if (s.link !== undefined) {
+      return [{ ...s, link: openable(s.link) }];
+    }
+    const parts: InlineSegment[] = [];
+    let at = 0;
+    for (const m of s.text.matchAll(LINK)) {
+      const text = m[0].startsWith('#') ? m[0] : m[0].replace(/[.,;:!?)\]']+$/, '');
+      const link = m[0].startsWith('#') ? repoUrl && `${repoUrl}/issues/${m[0].slice(1)}` : text;
+      if (!link) {
+        continue;
+      }
+      if (m.index > at) {
+        parts.push({ ...s, text: s.text.slice(at, m.index) });
+      }
+      parts.push({ ...s, text, link });
+      at = m.index + text.length;
+    }
+    if (at < s.text.length) {
+      parts.push({ ...s, text: s.text.slice(at) });
+    }
+    return parts;
+  });
+  const only = out.length === 1 ? out[0]! : null;
+  const whole = linkCell && only && only.link === undefined ? openable(only.text) : undefined;
+  return only && whole ? [{ ...only, link: whole }] : out;
+}
+
+/** Whether a checkbox cell is ticked (the desktop's `is_checked`). */
+export function isCellChecked(text: string | undefined): boolean {
+  return ['x', '✓', '✔', '✅', 'sí', 'si', 'yes', 'true', '1'].includes((text ?? '').trim().toLowerCase());
+}
+
+/** "5 filas · 1/3 pendientes" under the title. */
 export function notebookSummary(blocks: readonly NotebookBlock[]): string {
-  let tickets = 0;
+  let rows = 0;
   let done = 0;
   let total = 0;
   for (const b of blocks) {
-    tickets += b.rows.length;
+    rows += b.rows.length;
     total += b.items.length;
     done += b.items.filter(i => i.checked).length;
   }
   const parts: string[] = [];
-  if (tickets > 0) {
-    parts.push(`${tickets} ${tickets === 1 ? 'ticket' : 'tickets'}`);
+  if (rows > 0) {
+    parts.push(`${rows} ${rows === 1 ? 'fila' : 'filas'}`);
   }
   if (total > 0) {
     parts.push(`${done}/${total} pendientes`);

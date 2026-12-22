@@ -22,7 +22,7 @@ export function fixtureDoc(): Y.Doc {
       { id: 'title', type: 'title', text: 'Semana 52' },
       { id: 'focus', type: 'callout', tone: 'violet', icon: '🎯', text: '**Foco:** cerrar OnSwitch ñ' },
       { id: 'cr', type: 'tickets', label: 'En code review', tone: 'violet', rows: [{ id: 'f90', ticket: 'FEAT-F90', title: 'OnSwitch: agua', next: 'Esperar a *Alex*', who: 'A', pr: '#612' }] },
-      { id: 'qa', type: 'tickets', label: 'En QA', tone: 'amber', rows: [] },
+      { id: 'qa', type: 'table', label: 'En QA', tone: 'amber', columns: [{ name: 'Ticket', kind: 'id' }, { name: 'Título' }], rows: [] },
       { id: 'todo', type: 'checklist', items: [{ id: 'i1', text: 'Contestar a [Alexis](https://x.y)', checked: false }, { id: 'i2', text: '~~Subir~~ mockup', checked: true }] },
       { id: 'h', type: 'heading', level: 3, text: 'Notas' },
       { id: 'd', type: 'divider' },
@@ -51,6 +51,7 @@ test('reads the update the Rust side produced', () => {
   expect(blocks.map(b => b.id)).toEqual(['title', 'focus', 'p-new', 'qa', 'cr', 'todo', 'h', 'd']);
   expect(blocks[0].text).toBe('**Semana** 52 🚀');
   expect(blocks[2]).toEqual({ id: 'p-new', type: 'paragraph', text: 'Hola' });
-  expect(blocks[3].rows!.map(r => [r.ticket, r.next])).toEqual([['FEAT-F90', 'Esperar a *Alex*']]);
+expect(blocks[3].rows!.map(r => r.cells)).toEqual([{ ticket: 'FEAT-F90', titulo: 'OnSwitch: agua', next: 'Esperar a *Alex*', who: 'A', pr: '#612', monto: '12' }]);
+  expect(blocks[3].columns!.map(c => [c.name, c.kind])).toEqual([['Ticket', 'id'], ['Título', 'text'], ['Siguiente', 'text'], ['Quién', 'person'], ['PR', 'link'], ['Monto', 'number']]);
   expect(blocks[5].items!.map(i => i.checked)).toEqual([true, true]);
 });

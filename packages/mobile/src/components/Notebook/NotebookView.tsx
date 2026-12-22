@@ -1,23 +1,39 @@
-import { useEffect, useRef } from 'react';
+import { createContext, useContext, useEffect, useRef } from 'react';
 import { Animated, Linking, Pressable, ScrollView, Text, View } from 'react-native';
 
 import {
-  inlineSegments,
+  isCellChecked,
+  linkedSegments,
   notebookSummary,
   personColor,
   toneColor,
   type NotebookBlock,
+  type NotebookColumn,
   type NotebookRow,
 } from '../../lib/notebook';
 import { useInk } from '../../theme';
 
 const GLOW_MS = 1800;
 
+/** The session's GitHub page, for bare "#612"s. */
+const RepoContext = createContext<string | null>(null);
+
 /** One line of the notebook's inline markdown, as styled runs. */
-function Rich({ text, className, style }: { readonly text: string; readonly className?: string; readonly style?: object }) {
+function Rich({
+  text,
+  className,
+  style,
+  linkCell,
+}: {
+  readonly text: string;
+  readonly className?: string;
+  readonly style?: object;
+  readonly linkCell?: boolean;
+}) {
+  const repo = useContext(RepoContext);
   return (
     <Text className={className} style={style}>
-      {inlineSegments(text).map((s, i) => (
+      {linkedSegments(text, repo, linkCell).map((s, i) => (
         <Text
           key={i}
           onPress={s.link ? () => Linking.openURL(s.link!).catch(() => {}) : undefined}
@@ -64,32 +80,77 @@ function Glow({ at, children }: { readonly at: number | undefined; readonly chil
   );
 }
 
-function TicketCard({ row, color }: { readonly row: NotebookRow; readonly color: string }) {
-  const who = row.who.trim();
+/** One cell under its column's name, drawn by the column's kind. */
+function Cell({ column, text }: { readonly column: NotebookColumn; readonly text: string }) {
+  if (column.kind === 'person') {
+    const who = text.trim();
+    return (
+      <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+        <View style={{ backgroundColor: personColor(who) }} className="h-[18px] w-[18px] items-center justify-center rounded-full">
+          <Text className="text-[9.5px] font-bold text-white">{who[0]?.toUpperCase()}</Text>
+        </View>
+        <Rich text={who} className="min-w-0 flex-1 text-[13px] text-slate-600" />
+      </View>
+    );
+  }
+  return (
+    <Rich
+      text={text}
+      linkCell={column.kind === 'link'}
+      style={column.kind === 'number' ? { fontFamily: 'monospace' } : undefined}
+      className="min-w-0 flex-1 text-[13px] leading-[19px] text-slate-600"
+    />
+  );
+}
+
+/**
+ * A table row as a card, since columns do not fit a phone: its codes, tags and
+ * links on top, the first text column as the title, the rest by name.
+ */
+function RowCard({ row, columns, color }: { readonly row: NotebookRow; readonly columns: readonly NotebookColumn[]; readonly color: string }) {
+  const ink = useInk();
+  const filled = columns.filter(c => c.kind === 'checkbox' || row.cells[c.id]);
+  const title = filled.find(c => c.kind === 'text');
+  const chips = filled.filter(c => c.kind === 'id' || c.kind === 'tag' || c.kind === 'link');
+  const rest = filled.filter(c => c !== title && !chips.includes(c));
   return (
     <View className="mb-2 rounded-[14px] border border-slate-500/20 px-3 py-2.5">
-      <View className="flex-row items-center">
-        <Text
-          style={{ color, backgroundColor: `${color}22`, fontFamily: 'monospace' }}
-          className="overflow-hidden rounded-md px-1.5 py-0.5 text-[11px]"
-        >
-          {row.ticket || '—'}
-        </Text>
-        <Text style={{ fontFamily: 'monospace' }} className="ml-auto text-[11px] text-slate-500">
-          {row.pr || '—'}
-        </Text>
-      </View>
-      {row.title ? <Rich text={row.title} className="mt-1.5 text-[14.5px] font-medium text-slate-900" /> : null}
-      {row.next || who ? (
-        <View className="mt-1.5 flex-row items-center gap-1.5">
-          {who ? (
-            <View style={{ backgroundColor: personColor(who) }} className="h-[18px] w-[18px] items-center justify-center rounded-full">
-              <Text className="text-[9.5px] font-bold text-white">{who[0]!.toUpperCase()}</Text>
-            </View>
-          ) : null}
-          <Rich text={row.next} className="min-w-0 flex-1 text-[13px] text-slate-600" />
+      {chips.length > 0 ? (
+        <View className="mb-1.5 flex-row flex-wrap items-center gap-1.5">
+          {chips.map(c => {
+            const text = row.cells[c.id]!;
+            if (c.kind === 'link') {
+              return <Rich key={c.id} text={text} linkCell className="text-[12px] text-slate-500" />;
+            }
+            const tint = c.kind === 'id' ? color : personColor(text.trim().toLowerCase());
+            return (
+              <View key={c.id} style={{ backgroundColor: `${tint}22` }} className="rounded-md px-1.5 py-0.5">
+                <Rich text={text} style={{ color: tint, fontFamily: c.kind === 'id' ? 'monospace' : undefined }} className="text-[11px] font-medium" />
+              </View>
+            );
+          })}
         </View>
       ) : null}
+      {title ? <Rich text={row.cells[title.id]!} className="text-[14.5px] font-medium text-slate-900" /> : null}
+      {rest.map(c => (
+        <View key={c.id} className="mt-1.5 flex-row items-start gap-2">
+          <Text numberOfLines={1} className="w-[84px] text-[12px] leading-[19px] text-slate-400">
+            {c.name}
+          </Text>
+          {c.kind === 'checkbox' ? (
+            <View
+              accessibilityRole="checkbox"
+              accessibilityState={{ checked: isCellChecked(row.cells[c.id]) }}
+              style={isCellChecked(row.cells[c.id]) ? { backgroundColor: '#10b981', borderColor: '#10b981' } : { borderColor: ink('#94a3b8') }}
+              className="h-[17px] w-[17px] items-center justify-center rounded-[5px] border-[1.5px]"
+            >
+              {isCellChecked(row.cells[c.id]) ? <Text className="text-[10px] font-bold text-white">✓</Text> : null}
+            </View>
+          ) : (
+            <Cell column={c} text={row.cells[c.id]!} />
+          )}
+        </View>
+      ))}
     </View>
   );
 }
@@ -139,7 +200,7 @@ function Block({ block }: { readonly block: NotebookBlock }) {
           ))}
         </View>
       );
-    case 'tickets': {
+    case 'table': {
       const color = toneColor(block.tone);
       return (
         <View>
@@ -148,9 +209,9 @@ function Block({ block }: { readonly block: NotebookBlock }) {
             <Text className="text-[13px] font-semibold text-slate-900">{block.label}</Text>
             <Text className="overflow-hidden rounded-full bg-slate-500/15 px-1.5 text-[11px] text-slate-500">{block.rows.length}</Text>
           </View>
-          {block.rows.length === 0 ? <Text className="mb-2 text-[12px] text-slate-400">Sin tickets</Text> : null}
+          {block.rows.length === 0 ? <Text className="mb-2 text-[12px] text-slate-400">Sin filas</Text> : null}
           {block.rows.map(row => (
-            <TicketCard key={row.id} row={row} color={color} />
+            <RowCard key={row.id} row={row} columns={block.columns} color={color} />
           ))}
         </View>
       );
@@ -162,16 +223,18 @@ function Block({ block }: { readonly block: NotebookBlock }) {
 
 export interface NotebookViewProps {
   readonly blocks: readonly NotebookBlock[];
+  readonly repoUrl: string | null;
   readonly touched: ReadonlyMap<string, number>;
   readonly canUndoAgent: boolean;
   readonly onUndoAgent: () => void;
 }
 
 /** The session's notebook, read on the phone: the same blocks as the desktop tab, stacked for a narrow screen. */
-export function NotebookView({ blocks, touched, canUndoAgent, onUndoAgent }: NotebookViewProps) {
+export function NotebookView({ blocks, repoUrl, touched, canUndoAgent, onUndoAgent }: NotebookViewProps) {
   const title = blocks.find(b => b.type === 'title');
   const summary = notebookSummary(blocks);
   return (
+    <RepoContext.Provider value={repoUrl}>
     <ScrollView contentContainerClassName="px-4 pb-8 pt-3.5">
       {title ? <Rich text={title.text} className="text-[22px] font-bold tracking-[-0.4px] text-slate-900" /> : null}
       <View className="mb-3 mt-0.5 flex-row items-center">
@@ -199,5 +262,6 @@ export function NotebookView({ blocks, touched, canUndoAgent, onUndoAgent }: Not
           </View>
         ))}
     </ScrollView>
+    </RepoContext.Provider>
   );
 }

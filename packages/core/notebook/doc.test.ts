@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test';
 import * as Y from 'yjs';
-import { AGENT_ORIGIN, applyOps, blocksOf, diffBlocks, readBlocks, type EditOp } from './doc';
+import { AGENT_ORIGIN, applyOps, blocksOf, diffBlocks, migrateTickets, pointTargetOf, readBlocks, type EditOp } from './doc';
 import { parseInline, toInline } from './inline';
 
 function seeded(): Y.Doc {
@@ -47,13 +47,14 @@ describe('applyOps', () => {
   test('replace builds the blocks and rich text reads back as markdown', () => {
     const blocks = readBlocks(seeded());
     expect(blocks.map(b => b.id)).toEqual(['title', 'cr', 'qa', 'todo']);
-    expect(blocks[1].rows![0].next).toBe('Esperar a **Alex**');
+    expect(blocks[1].rows![0].cells.next).toBe('Esperar a **Alex**');
+    expect(blocks[1].columns!.map(c => [c.id, c.kind])).toEqual([['ticket', 'id'], ['title', 'text'], ['next', 'text'], ['who', 'person'], ['pr', 'link']]);
   });
 
   test('stores formatting as Y.Text attributes', () => {
     const doc = seeded();
     const row = (blocksOf(doc).get(1).get('rows') as Y.Array<Y.Map<unknown>>).get(0);
-    expect((row.get('next') as Y.Text).toDelta()).toEqual([{ insert: 'Esperar a ' }, { insert: 'Alex', attributes: { bold: true } }]);
+    expect((row.get('c:next') as Y.Text).toDelta()).toEqual([{ insert: 'Esperar a ' }, { insert: 'Alex', attributes: { bold: true } }]);
   });
 
   test('move_row carries the row, its rich text and a patch', () => {
@@ -62,7 +63,7 @@ describe('applyOps', () => {
     expect('error' in res).toBe(false);
     const [, cr, qa] = readBlocks(doc);
     expect(cr.rows).toEqual([]);
-    expect(qa.rows).toEqual([{ id: 'f90', ticket: 'FEAT-F90', title: 'OnSwitch', next: 'Pedir QA a *Veni*', who: 'A', pr: '#612' }]);
+    expect(qa.rows).toEqual([{ id: 'f90', cells: { ticket: 'FEAT-F90', title: 'OnSwitch', next: 'Pedir QA a *Veni*', who: 'A', pr: '#612' } }]);
   });
 
   test('is all or nothing', () => {
@@ -131,4 +132,72 @@ test('diffBlocks', () => {
   b.push({ id: 'n', type: 'divider' });
   const d = diffBlocks(a, b);
   expect([d.added.map(x => x.id), d.removed.map(x => x.id), d.changed.map(x => x.id)]).toEqual([['n'], ['qa'], ['title']]);
+});
+
+describe('tables with free columns', () => {
+  const run = (doc: Y.Doc, ops: EditOp[]) => { const r = applyOps(doc, ops); if ('error' in r) throw new Error(r.error); return readBlocks(doc); };
+  const table = () => {
+    const doc = new Y.Doc();
+    run(doc, [{ op: 'insert', block: { id: 'g', type: 'table', label: 'Gastos', columns: [{ name: 'Concepto' }, { name: 'Fecha límite', kind: 'date' }], rows: [{ id: 'a', cells: { Concepto: '**Renta**', 'fecha límite': '5 ene' } }] } }]);
+    return doc;
+  };
+
+  test('any columns, cells by name or id', () => {
+    const [b] = readBlocks(table());
+    expect(b.columns).toEqual([{ id: 'concepto', name: 'Concepto', kind: 'text' }, { id: 'fecha-limite', name: 'Fecha límite', kind: 'date' }]);
+    expect(b.rows).toEqual([{ id: 'a', cells: { concepto: '**Renta**', 'fecha-limite': '5 ene' } }]);
+  });
+
+  test('add, rename, move and delete columns keep the other cells', () => {
+    const doc = table();
+    let [b] = run(doc, [
+      { op: 'add_column', id: 'g', after: 'Concepto', column: { name: 'Pagado', kind: 'checkbox' } },
+      { op: 'update_row', id: 'g', row_id: 'a', row: { cells: { Pagado: 'x' } } },
+      { op: 'update_column', id: 'g', column_id: 'Concepto', column: { name: 'Qué' } },
+      { op: 'move_column', id: 'g', column_id: 'Pagado', after: 'start' },
+    ]);
+    expect(b.columns!.map(c => c.name)).toEqual(['Pagado', 'Qué', 'Fecha límite']);
+    expect(b.rows![0].cells).toEqual({ pagado: 'x', concepto: '**Renta**', 'fecha-limite': '5 ene' });
+    [b] = run(doc, [{ op: 'delete_column', id: 'g', column_id: 'Fecha límite' }, { op: 'add_column', id: 'g', column: { name: 'Fecha límite' } }]);
+    expect(b.rows![0].cells).toEqual({ pagado: 'x', concepto: '**Renta**' });
+  });
+
+  test('replacing the columns keeps the cells of those that stay', () => {
+    const [b] = run(table(), [{ op: 'update', id: 'g', block: { columns: [{ name: 'Monto', kind: 'number' }, { name: 'Concepto' }] } }]);
+    expect([b.columns!.map(c => c.id), b.rows![0].cells]).toEqual([['monto', 'concepto'], { concepto: '**Renta**' }]);
+  });
+
+  test('moving a row brings along the columns the other table lacks', () => {
+    const doc = table();
+    const blocks = run(doc, [
+      { op: 'insert', block: { id: 'p', type: 'table', columns: [{ name: 'Concepto' }], rows: [] } },
+      { op: 'move_row', id: 'g', row_id: 'a', to: 'p' },
+    ]);
+    expect(blocks[1].columns!.map(c => c.name)).toEqual(['Concepto', 'Fecha límite']);
+    expect(blocks[1].rows).toEqual([{ id: 'a', cells: { concepto: '**Renta**', 'fecha-limite': '5 ene' } }]);
+  });
+
+  test('says which columns exist when one is missing or repeated', () => {
+    const doc = table();
+    expect(applyOps(doc, [{ op: 'update_row', id: 'g', row_id: 'a', row: { cells: { Monto: '1' } } }])).toEqual({ error: 'Table "g" has no column "Monto". Its columns: Concepto, Fecha límite. Add it first with add_column.' });
+    expect(applyOps(doc, [{ op: 'add_column', id: 'g', column: { name: 'concepto' } }])).toHaveProperty('error');
+    expect(applyOps(doc, [{ op: 'insert', block: { type: 'table' } }])).toHaveProperty('error');
+    expect(pointTargetOf(doc, { op: 'update_row', id: 'g', row_id: 'a', row: { cells: { 'Fecha límite': 'x' } } })).toEqual({ row: 'a', column: 'fecha-limite' });
+  });
+
+  test('converts the old fixed tickets table, dropping unused columns', () => {
+    const doc = new Y.Doc();
+    doc.transact(() => {
+      const m = new Y.Map<unknown>(); blocksOf(doc).insert(0, [m]);
+      m.set('id', 'old'); m.set('type', 'tickets'); m.set('label', 'PRs'); m.set('tone', 'green'); m.set('rows', new Y.Array());
+      const r = new Y.Map<unknown>(); (m.get('rows') as Y.Array<unknown>).insert(0, [r]);
+      r.set('id', 'r1'); r.set('ticket', '#368'); r.set('who', ''); r.set('pr', '#368');
+      r.set('title', new Y.Text()); (r.get('title') as Y.Text).insert(0, 'Panel', { bold: true }); r.set('next', new Y.Text());
+    });
+    expect(migrateTickets(doc)).toBe(true);
+    expect(readBlocks(doc)).toEqual([{ id: 'old', type: 'table', label: 'PRs', tone: 'green',
+      columns: [{ id: 'ticket', name: 'Ticket', kind: 'id' }, { id: 'title', name: 'Título', kind: 'text' }, { id: 'pr', name: 'PR', kind: 'link' }],
+      rows: [{ id: 'r1', cells: { ticket: '#368', title: '**Panel**', pr: '#368' } }] }]);
+    expect(migrateTickets(doc)).toBe(false);
+  });
 });

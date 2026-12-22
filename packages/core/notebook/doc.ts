@@ -11,8 +11,15 @@
  *                   level: 1|2|3 (heading), tone + icon (callout)
  *     divider       nothing else
  *     checklist     items: Y.Array<Y.Map{ id, text: Y.Text, checked: boolean }>
- *     tickets       label: string, tone: string,
- *                   rows: Y.Array<Y.Map{ id, ticket, title: Y.Text, next: Y.Text, who, pr }>
+ *     table         label: string, tone: string,
+ *                   columns: Y.Array<Y.Map{ id, name: string, kind: ColumnKind }>
+ *                   rows: Y.Array<Y.Map{ id, 'c:<column id>': Y.Text }>
+ *
+ * A table has whatever columns the user or the agent give it. A column's kind
+ * only decides how its cells are drawn: every cell is rich text (a checkbox is
+ * "x" or empty). `tickets`, the fixed-column table of the first version, is
+ * still accepted from the agent as a preset, and stored ones are converted on
+ * load (migrateTickets).
  *
  * The agent sees rich text as inline markdown (notebook/inline.ts). There is no
  * content schema beyond these types: what goes in the notebook is decided by
@@ -24,12 +31,16 @@ import { INLINE_ATTRS, parseInline, plainOf, toInline, type DeltaOp } from './in
 
 export const AGENT_ORIGIN = 'agent';
 
-export const BLOCK_TYPES = ['title', 'heading', 'paragraph', 'callout', 'divider', 'checklist', 'tickets'] as const;
+export const BLOCK_TYPES = ['title', 'heading', 'paragraph', 'callout', 'divider', 'checklist', 'table'] as const;
 export type BlockType = typeof BLOCK_TYPES[number];
+export const COLUMN_KINDS = ['text', 'id', 'tag', 'person', 'date', 'number', 'checkbox', 'link'] as const;
+export type ColumnKind = typeof COLUMN_KINDS[number];
 export const TONES = ['violet', 'blue', 'amber', 'green', 'red', 'gray'] as const;
 const TEXT_TYPES = new Set<BlockType>(['title', 'heading', 'paragraph', 'callout']);
 
-export interface RowJSON { id: string; ticket: string; title: string; next: string; who: string; pr: string }
+export interface ColumnJSON { id: string; name: string; kind: ColumnKind }
+/** `cells` by column id; empty cells are left out. */
+export interface RowJSON { id: string; cells: Record<string, string> }
 export interface ItemJSON { id: string; text: string; checked: boolean }
 export interface BlockJSON {
   id: string;
@@ -40,26 +51,44 @@ export interface BlockJSON {
   icon?: string;
   label?: string;
   items?: ItemJSON[];
+  columns?: ColumnJSON[];
   rows?: RowJSON[];
 }
 
-/** What the agent may pass for a block, row or item: every field optional. */
-export type BlockInput = Partial<Omit<BlockJSON, 'items' | 'rows'>> & { items?: Partial<ItemJSON>[]; rows?: Partial<RowJSON>[] };
-export type RowInput = Partial<RowJSON>;
+/** The fields a row of the old fixed `tickets` table had; still accepted, as cells of those columns. */
+const TICKET_COLUMNS: ColumnJSON[] = [
+  { id: 'ticket', name: 'Ticket', kind: 'id' },
+  { id: 'title', name: 'Título', kind: 'text' },
+  { id: 'next', name: 'Siguiente', kind: 'text' },
+  { id: 'who', name: 'Quién', kind: 'person' },
+  { id: 'pr', name: 'PR', kind: 'link' },
+];
+type TicketFields = { ticket?: string; title?: string; next?: string; who?: string; pr?: string };
+
+/** What the agent may pass: every field optional; `cells` by column id or name. */
+export type ColumnInput = { id?: string; name?: string; kind?: ColumnKind };
+export type RowInput = { id?: string; cells?: Record<string, string> } & TicketFields;
+export type BlockInput = Partial<Omit<BlockJSON, 'type' | 'items' | 'columns' | 'rows'>> & {
+  type?: BlockType | 'tickets'; items?: Partial<ItemJSON>[]; columns?: ColumnInput[]; rows?: RowInput[];
+};
 export type ItemInput = Partial<ItemJSON>;
 
 export interface EditOp {
   op: 'insert' | 'update' | 'delete' | 'move' | 'replace'
     | 'add_row' | 'update_row' | 'delete_row' | 'move_row'
+    | 'add_column' | 'update_column' | 'delete_column' | 'move_column'
     | 'add_item' | 'update_item' | 'delete_item';
   /** The block the op targets (all but insert/replace). */
   id?: string;
   /** Block id, row id or item id to place after; "start" for the top; omitted for the end. */
   after?: string;
-  /** move_row: the tickets block that receives the row. */
+  /** move_row: the table that receives the row. */
   to?: string;
   row_id?: string;
   item_id?: string;
+  /** Column id or name. */
+  column_id?: string;
+  column?: ColumnInput;
   block?: BlockInput;
   blocks?: BlockInput[];
   row?: RowInput;
@@ -104,15 +133,20 @@ const deltaOf = (v: unknown): DeltaOp[] => (v instanceof Y.Text ? v.toDelta() : 
 
 // ── Read ────────────────────────────────────────────────────────────────────
 
-function rowToJSON(m: Y.Map<unknown>): RowJSON {
-  return {
-    id: String(m.get('id') ?? ''),
-    ticket: String(m.get('ticket') ?? ''),
-    title: richOf(m.get('title')),
-    next: richOf(m.get('next')),
-    who: String(m.get('who') ?? ''),
-    pr: String(m.get('pr') ?? ''),
-  };
+const CELL = 'c:';
+
+function columnToJSON(m: Y.Map<unknown>): ColumnJSON {
+  const kind = m.get('kind') as ColumnKind;
+  return { id: String(m.get('id') ?? ''), name: String(m.get('name') ?? ''), kind: COLUMN_KINDS.includes(kind) ? kind : 'text' };
+}
+
+function rowToJSON(m: Y.Map<unknown>, columns: ColumnJSON[]): RowJSON {
+  const cells: Record<string, string> = {};
+  for (const c of columns) {
+    const v = richOf(m.get(CELL + c.id));
+    if (v) cells[c.id] = v;
+  }
+  return { id: String(m.get('id') ?? ''), cells };
 }
 
 function itemToJSON(m: Y.Map<unknown>): ItemJSON {
@@ -126,10 +160,12 @@ export function blockToJSON(m: Y.Map<unknown>): BlockJSON {
   if (type === 'heading') out.level = Number(m.get('level') ?? 2);
   if (type === 'callout') { out.tone = String(m.get('tone') ?? 'gray'); out.icon = String(m.get('icon') ?? ''); }
   if (type === 'checklist') out.items = ((m.get('items') as Y.Array<Y.Map<unknown>>)?.toArray() ?? []).map(itemToJSON);
-  if (type === 'tickets') {
+  if (type === 'table') {
     out.label = String(m.get('label') ?? '');
     out.tone = String(m.get('tone') ?? 'gray');
-    out.rows = ((m.get('rows') as Y.Array<Y.Map<unknown>>)?.toArray() ?? []).map(rowToJSON);
+    const columns = ((m.get('columns') as Y.Array<Y.Map<unknown>>)?.toArray() ?? []).map(columnToJSON);
+    out.columns = columns;
+    out.rows = ((m.get('rows') as Y.Array<Y.Map<unknown>>)?.toArray() ?? []).map(r => rowToJSON(r, columns));
   }
   return out;
 }
@@ -186,13 +222,82 @@ function checkTone(tone: string | undefined): string | undefined {
   return tone;
 }
 
-function fillRow(m: Y.Map<unknown>, r: RowInput, fresh: boolean): void {
+// ── Tables ──────────────────────────────────────────────────────────────────
+
+type YList = Y.Array<Y.Map<unknown>>;
+const columnsOf = (table: Y.Map<unknown>): ColumnJSON[] => (table.get('columns') as YList).toArray().map(columnToJSON);
+const norm = (s: string) => s.trim().toLowerCase();
+
+/** A column by id, or by its name. */
+function findColumn(columns: ColumnJSON[], ref: string): ColumnJSON | undefined {
+  return columns.find(c => c.id === ref) ?? columns.find(c => norm(c.name) === norm(ref));
+}
+
+/** A readable, unique id from a column's name ("Fecha límite" → "fecha-limite"). */
+function columnId(name: string, taken: ColumnJSON[]): string {
+  const base = name.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'col';
+  let id = base;
+  for (let n = 2; taken.some(c => c.id === id); n++) id = `${base}-${n}`;
+  return id;
+}
+
+function checkKind(kind: ColumnKind | undefined): ColumnKind {
+  if (kind !== undefined && !COLUMN_KINDS.includes(kind)) fail(`Unknown column kind "${kind}". Use one of: ${COLUMN_KINDS.join(', ')}.`);
+  return kind ?? 'text';
+}
+
+function insertColumn(table: Y.Map<unknown>, index: number, c: ColumnInput): ColumnJSON {
+  const existing = columnsOf(table);
+  const name = c.name?.trim() || c.id || 'Columna';
+  if (existing.some(e => norm(e.name) === norm(name))) fail(`The table already has a column "${name}".`);
+  if (c.id && existing.some(e => e.id === c.id)) fail(`The table already has a column with id "${c.id}".`);
+  const col: ColumnJSON = { id: c.id || columnId(name, existing), name, kind: checkKind(c.kind) };
+  const list = table.get('columns') as YList;
+  list.insert(index, [new Y.Map()]);
+  const m = list.get(index);
+  m.set('id', col.id);
+  m.set('name', col.name);
+  m.set('kind', col.kind);
+  return col;
+}
+
+/** Remove a column and its cells. */
+function removeColumn(table: Y.Map<unknown>, id: string): void {
+  const list = table.get('columns') as YList;
+  list.delete(indexOfId(list, id), 1);
+  for (const row of (table.get('rows') as YList).toArray()) row.delete(CELL + id);
+}
+
+/** A row input's cells, the old ticket fields included. */
+function cellsOf(r: RowInput): [string, string][] {
+  const legacy = TICKET_COLUMNS.flatMap(c => {
+    const v = r[c.id as keyof TicketFields];
+    return v === undefined ? [] : [[c.id, v] as [string, string]];
+  });
+  return [...legacy, ...Object.entries(r.cells ?? {})];
+}
+
+function fillRow(table: Y.Map<unknown>, m: Y.Map<unknown>, r: RowInput, fresh: boolean): void {
   if (fresh) m.set('id', r.id || newId('r'));
-  for (const k of ['ticket', 'who', 'pr'] as const) if (r[k] !== undefined || fresh) m.set(k, r[k] ?? '');
-  for (const k of ['title', 'next'] as const) {
-    if (fresh) putText(m, k, r[k] ?? '');
-    else if (r[k] !== undefined) editText(m, k, r[k]!);
+  const columns = columnsOf(table);
+  for (const [ref, value] of cellsOf(r)) {
+    const col = findColumn(columns, ref)
+      ?? fail(`Table "${String(table.get('id'))}" has no column "${ref}". Its columns: ${columns.map(c => c.name).join(', ') || 'none'}. Add it first with add_column.`);
+    editText(m, CELL + col.id, value);
   }
+}
+
+function setColumns(table: Y.Map<unknown>, wanted: ColumnInput[]): void {
+  // Columns that stay (matched by id or name) keep their cells; the rest go.
+  const old = columnsOf(table);
+  const next = wanted.map(c => {
+    const same = findColumn(old, c.id ?? c.name ?? '');
+    return same ? { id: same.id, name: c.name?.trim() || same.name, kind: c.kind ? checkKind(c.kind) : same.kind } : c;
+  });
+  for (const c of old) if (!next.some(n => n.id === c.id)) removeColumn(table, c.id);
+  const list = table.get('columns') as YList;
+  list.delete(0, list.length);
+  next.forEach((c, i) => insertColumn(table, i, c));
 }
 
 function fillItem(m: Y.Map<unknown>, it: ItemInput, fresh: boolean): void {
@@ -202,9 +307,21 @@ function fillItem(m: Y.Map<unknown>, it: ItemInput, fresh: boolean): void {
   else if (it.text !== undefined) editText(m, 'text', it.text);
 }
 
-function insertRow(rows: Y.Array<Y.Map<unknown>>, index: number, r: RowInput): void {
+function insertRow(table: Y.Map<unknown>, index: number, r: RowInput): Y.Map<unknown> {
+  const rows = table.get('rows') as YList;
   rows.insert(index, [new Y.Map()]);
-  fillRow(rows.get(index), r, true);
+  fillRow(table, rows.get(index), r, true);
+  return rows.get(index);
+}
+
+/** The columns a new table starts with: the ones given, the tickets preset, or the ones its rows use. */
+function startingColumns(b: BlockInput): ColumnInput[] {
+  if (b.columns?.length) return b.columns;
+  if (b.type === 'tickets') return TICKET_COLUMNS;
+  const used = new Map<string, ColumnInput>();
+  for (const r of b.rows ?? []) for (const [ref] of cellsOf(r)) if (!used.has(norm(ref))) used.set(norm(ref), TICKET_COLUMNS.find(c => c.id === ref) ?? { name: ref });
+  if (!used.size) fail('A new table needs `columns` (e.g. [{"name": "Tarea"}, {"name": "Fecha", "kind": "date"}]).');
+  return [...used.values()];
 }
 
 function insertItem(items: Y.Array<Y.Map<unknown>>, index: number, it: ItemInput): void {
@@ -214,7 +331,7 @@ function insertItem(items: Y.Array<Y.Map<unknown>>, index: number, it: ItemInput
 
 /** Create a block at `index` from agent input. */
 function insertBlock(doc: Y.Doc, index: number, b: BlockInput): string {
-  const type = checkType(b.type);
+  const type = checkType(b.type === 'tickets' ? 'table' : b.type);
   const arr = blocksOf(doc);
   const id = b.id || newId(type.slice(0, 3));
   if (indexOfId(arr, id) >= 0) fail(`A block with id "${id}" already exists.`);
@@ -227,7 +344,7 @@ function insertBlock(doc: Y.Doc, index: number, b: BlockInput): string {
 }
 
 function applyBlockFields(m: Y.Map<unknown>, type: BlockType, b: BlockInput, fresh: boolean): void {
-  if (b.type !== undefined && b.type !== type) fail(`Block "${String(m.get('id'))}" is a ${type}; a block cannot change type. Delete it and insert a new one.`);
+  if (b.type !== undefined && b.type !== type && !(b.type === 'tickets' && type === 'table')) fail(`Block "${String(m.get('id'))}" is a ${type}; a block cannot change type. Delete it and insert a new one.`);
   if (TEXT_TYPES.has(type)) {
     if (fresh) putText(m, 'text', b.text ?? '');
     else if (b.text !== undefined) editText(m, 'text', b.text);
@@ -241,14 +358,18 @@ function applyBlockFields(m: Y.Map<unknown>, type: BlockType, b: BlockInput, fre
     if (b.tone !== undefined || fresh) m.set('tone', checkTone(b.tone) ?? 'gray');
     if (b.icon !== undefined || fresh) m.set('icon', b.icon ?? '💡');
   }
-  if (type === 'tickets') {
+  if (type === 'table') {
     if (b.label !== undefined || fresh) m.set('label', b.label ?? '');
     if (b.tone !== undefined || fresh) m.set('tone', checkTone(b.tone) ?? 'gray');
-    if (fresh) m.set('rows', new Y.Array());
+    if (fresh) {
+      m.set('columns', new Y.Array());
+      m.set('rows', new Y.Array());
+      startingColumns(b).forEach((c, i) => insertColumn(m, i, c));
+    } else if (b.columns !== undefined) setColumns(m, b.columns);
     if (b.rows !== undefined) {
-      const rows = m.get('rows') as Y.Array<Y.Map<unknown>>;
+      const rows = m.get('rows') as YList;
       if (!fresh) rows.delete(0, rows.length);
-      b.rows.forEach((r, i) => insertRow(rows, i, r));
+      b.rows.forEach((r, i) => insertRow(m, i, r));
     }
   }
   if (type === 'checklist') {
@@ -286,9 +407,16 @@ function restoreMap(m: Y.Map<unknown>, s: Snapshot): void {
   }
 }
 
-function rowsOf(block: Y.Map<unknown>, what: string): Y.Array<Y.Map<unknown>> {
-  if (block.get('type') !== 'tickets') fail(`${what}: block "${String(block.get('id'))}" is not a tickets block.`);
-  return block.get('rows') as Y.Array<Y.Map<unknown>>;
+function tableRows(block: Y.Map<unknown>, what: string): YList {
+  if (block.get('type') !== 'table') fail(`${what}: block "${String(block.get('id'))}" is not a table.`);
+  return block.get('rows') as YList;
+}
+/** The column an op names, by id or name. */
+function opColumn(block: Y.Map<unknown>, ref: string | undefined, what: string): ColumnJSON {
+  tableRows(block, what);
+  if (!ref) fail(`${what} needs \`column_id\` (a column id or name).`);
+  const columns = columnsOf(block);
+  return findColumn(columns, ref!) ?? fail(`${what}: no column "${ref}". Columns: ${columns.map(c => c.name).join(', ')}.`);
 }
 function itemsOf(block: Y.Map<unknown>, what: string): Y.Array<Y.Map<unknown>> {
   if (block.get('type') !== 'checklist') fail(`${what}: block "${String(block.get('id'))}" is not a checklist.`);
@@ -368,40 +496,91 @@ function applyOne(doc: Y.Doc, o: EditOp, i: number, touched: Set<string>): strin
     case 'add_row': {
       if (!o.row) fail(`${what} needs \`row\`.`);
       const { block } = findBlock(doc, o.id, what);
-      const rows = rowsOf(block, what);
-      insertRow(rows, insertIndex(rows, o.after), o.row!);
+      const rows = tableRows(block, what);
+      insertRow(block, insertIndex(rows, o.after), o.row!);
       touched.add(o.id!);
-      return `added row ${o.row!.ticket || o.row!.id} to ${o.id}`;
+      return `added row ${o.row!.id} to ${o.id}`;
     }
     case 'update_row': {
       const { block } = findBlock(doc, o.id, what);
-      const rows = rowsOf(block, what);
+      const rows = tableRows(block, what);
       const rid = o.row_id ?? o.row?.id;
-      fillRow(rows.get(childIndex(rows, rid, what, 'row_id')), o.row ?? {}, false);
+      fillRow(block, rows.get(childIndex(rows, rid, what, 'row_id')), o.row ?? {}, false);
       touched.add(o.id!);
       return `updated row ${rid}`;
     }
     case 'delete_row': {
       const { block } = findBlock(doc, o.id, what);
-      const rows = rowsOf(block, what);
+      const rows = tableRows(block, what);
       rows.delete(childIndex(rows, o.row_id, what, 'row_id'), 1);
       touched.add(o.id!);
       return `deleted row ${o.row_id}`;
     }
     case 'move_row': {
       const { block } = findBlock(doc, o.id, what);
-      const rows = rowsOf(block, what);
+      const rows = tableRows(block, what);
       const from = childIndex(rows, o.row_id, what, 'row_id');
       const target = o.to ? findBlock(doc, o.to, what).block : block;
-      const dest = rowsOf(target, what);
-      const snap = snapshotMap(rows.get(from));
+      const dest = tableRows(target, what);
+      const row = rows.get(from);
+      // Cells follow their column by id or name; a filled one the target table
+      // does not have brings its column along, so nothing is lost.
+      const cells = columnsOf(block)
+        .map(c => ({ column: c, delta: deltaOf(row.get(CELL + c.id)) }))
+        .filter(c => plainOf(c.delta) !== '');
       rows.delete(from, 1);
-      const at = insertIndex(dest, o.after);
-      dest.insert(at, [new Y.Map()]);
-      restoreMap(dest.get(at), snap);
-      if (o.row) fillRow(dest.get(at), o.row, false);
+      const moved = insertRow(target, insertIndex(dest, o.after), { id: o.row_id });
+      for (const { column, delta } of cells) {
+        const have = columnsOf(target);
+        const col = findColumn(have, column.id) ?? findColumn(have, column.name)
+          ?? insertColumn(target, have.length, { name: column.name, kind: column.kind });
+        putText(moved, CELL + col.id, delta);
+      }
+      if (o.row) fillRow(target, moved, o.row, false);
       touched.add(o.id!); touched.add(o.to ?? o.id!);
       return `moved row ${o.row_id}${o.to ? ` to ${o.to}` : ''}`;
+    }
+    case 'add_column': {
+      if (!o.column) fail(`${what} needs \`column\`.`);
+      const { block } = findBlock(doc, o.id, what);
+      tableRows(block, what);
+      const columns = columnsOf(block);
+      const at = !o.after ? columns.length : o.after === 'start' ? 0 : columns.findIndex(c => c.id === opColumn(block, o.after, what).id) + 1;
+      const col = insertColumn(block, at, o.column!);
+      touched.add(o.id!);
+      return `added column ${col.id} to ${o.id}`;
+    }
+    case 'update_column': {
+      const { block } = findBlock(doc, o.id, what);
+      const col = opColumn(block, o.column_id ?? o.column?.id, what);
+      const list = block.get('columns') as YList;
+      const m = list.get(indexOfId(list, col.id));
+      const name = o.column?.name?.trim();
+      if (name) {
+        if (columnsOf(block).some(c => c.id !== col.id && norm(c.name) === norm(name))) fail(`${what}: there is already a column "${name}".`);
+        m.set('name', name);
+      }
+      if (o.column?.kind) m.set('kind', checkKind(o.column.kind));
+      touched.add(o.id!);
+      return `updated column ${col.id}`;
+    }
+    case 'delete_column': {
+      const { block } = findBlock(doc, o.id, what);
+      const col = opColumn(block, o.column_id, what);
+      removeColumn(block, col.id);
+      touched.add(o.id!);
+      return `deleted column ${col.id}`;
+    }
+    case 'move_column': {
+      const { block } = findBlock(doc, o.id, what);
+      const col = opColumn(block, o.column_id, what);
+      const rest = columnsOf(block).filter(c => c.id !== col.id);
+      const at = !o.after ? rest.length : o.after === 'start' ? 0 : rest.findIndex(c => c.id === opColumn(block, o.after, what).id) + 1;
+      const list = block.get('columns') as YList;
+      list.delete(indexOfId(list, col.id), 1);
+      insertColumn(block, at, col);
+      touched.add(o.id!);
+      return `moved column ${col.id}`;
     }
     case 'add_item': {
       if (!o.item) fail(`${what} needs \`item\`.`);
@@ -498,16 +677,18 @@ export function pointOf(doc: Y.Doc, op: EditOp): string | null {
 
 /**
  * Where inside the block the op writes, so the agent's cursor can go to that
- * exact field: a row's title/next, a checklist item, or the block's text.
+ * exact field: a table cell, a checklist item, or the block's text.
  */
-export interface PointTarget { row?: string; item?: string; field?: 'text' | 'title' | 'next' }
+export interface PointTarget { row?: string; item?: string; column?: string; field?: 'text' }
 
-export function pointTargetOf(op: EditOp): PointTarget {
+export function pointTargetOf(doc: Y.Doc, op: EditOp): PointTarget {
   switch (op.op) {
     case 'update': return op.block?.text !== undefined ? { field: 'text' } : {};
     case 'update_row': {
-      const row = op.row_id ?? op.row?.id;
-      return { row, field: op.row?.next !== undefined ? 'next' : op.row?.title !== undefined ? 'title' : undefined };
+      const table = blocksOf(doc).toArray().find(m => m.get('id') === op.id);
+      const first = op.row ? cellsOf(op.row)[0]?.[0] : undefined;
+      const column = table?.get('type') === 'table' && first ? findColumn(columnsOf(table), first)?.id : undefined;
+      return { row: op.row_id ?? op.row?.id, column };
     }
     case 'move_row': return { row: op.row_id };
     case 'update_item': return { item: op.item_id ?? op.item?.id, field: 'text' };
@@ -519,8 +700,9 @@ export function pointTargetOf(op: EditOp): PointTarget {
 export function typedLength(op: EditOp): number {
   const plain = (s: string | undefined) => (s ?? '').replace(/[*_~`]|\[|\]\([^)]*\)/g, '').length;
   const b = op.block;
-  return plain(b?.text) + plain(op.row?.title) + plain(op.row?.next) + plain(op.item?.text)
-    + (b?.rows ?? []).reduce((n, r) => n + plain(r.title) + plain(r.next), 0)
+  const cells = (r: RowInput | undefined) => (r ? cellsOf(r) : []).reduce((n, [, v]) => n + plain(v), 0);
+  return plain(b?.text) + cells(op.row) + plain(op.item?.text)
+    + (b?.rows ?? []).reduce((n, r) => n + cells(r), 0)
     + (b?.items ?? []).reduce((n, i) => n + plain(i.text), 0);
 }
 
@@ -533,4 +715,35 @@ export function diffBlocks(before: BlockJSON[], after: BlockJSON[]): { added: Bl
     removed: before.filter(b => !next.has(b.id)),
     changed: after.filter(b => prev.has(b.id) && prev.get(b.id) !== JSON.stringify(b)),
   };
+}
+
+/**
+ * Turn the fixed-column `tickets` blocks of the first version into tables,
+ * dropping the columns no row used. Returns whether anything changed.
+ */
+export function migrateTickets(doc: Y.Doc): boolean {
+  const old = blocksOf(doc).toArray().filter(m => m.get('type') === 'tickets');
+  if (!old.length) return false;
+  doc.transact(() => {
+    for (const m of old) {
+      const rows = ((m.get('rows') as YList | undefined)?.toArray() ?? []).map(r => ({
+        id: String(r.get('id') ?? newId('r')),
+        cells: TICKET_COLUMNS.map(c => {
+          const v = r.get(c.id);
+          return { id: c.id, delta: v instanceof Y.Text ? deltaOf(v) : parseInline(typeof v === 'string' ? v : '') };
+        }),
+      }));
+      const used = TICKET_COLUMNS.filter(c => !rows.length || c.id === 'title'
+        || rows.some(r => plainOf(r.cells.find(x => x.id === c.id)!.delta) !== ''));
+      m.set('type', 'table');
+      m.set('columns', new Y.Array());
+      m.set('rows', new Y.Array());
+      used.forEach((c, i) => insertColumn(m, i, c));
+      rows.forEach((r, i) => {
+        const row = insertRow(m, i, { id: r.id });
+        for (const c of r.cells) if (plainOf(c.delta) !== '') putText(row, CELL + c.id, c.delta);
+      });
+    }
+  }, 'migrate');
+  return true;
 }

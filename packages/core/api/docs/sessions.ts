@@ -440,6 +440,7 @@ export const sessionsDocs: RouteDocs = {
       update: z.string().describe('Base64 Yjs update with the whole document.'),
       blocks: z.array(z.record(z.string(), z.unknown())).describe('notebook/doc.ts `readBlocks`: rich text as inline markdown.'),
       canUndoAgent: z.boolean(),
+      repoUrl: z.string().nullable().describe('The session folder\'s GitHub page, where a bare "#612" points.'),
     }),
   },
   'POST /sessions/:id/notebook/update': {
