@@ -38,7 +38,7 @@ export const NOTEBOOK_EDIT_DESCRIPTION = [
   '',
   'Before writing, follow the user\'s memory notes about the notebook (format, what to keep out of it). If none apply, keep it short: a notebook is for scanning, not for logs, transcripts or long prose.',
   '',
-  'Block types: title, heading (level 1-3), paragraph, callout (tone, icon), divider, checklist (items: {text, checked}), table (label, tone, columns, rows). Every text field and table cell takes ' + RICH + ' Link what the user will want to open: write the full URL, or [label](url). A bare PR or issue number ("#612") opens in the session\'s own GitHub repo.',
+  'Block types: title, heading (level 1-3), paragraph, callout (tone, icon), divider, checklist (items: {text, checked}), table (label, tone, columns, rows). Every text field and table cell takes ' + RICH + ' Link what the user will want to open: write the full URL, or [label](url); another session is [its name](codiby-session:<id>), as in the chat. A bare PR or issue number ("#612") opens in the session\'s own GitHub repo.',
   '',
   'Tables have whatever columns fit the data: `columns: [{name, kind}]`, `rows: [{cells: {"<column name or id>": "text"}}]`. Do not repeat the same value in two columns. Kinds: text (default), id (a code, shown as a chip), tag (a status or category, shown as a coloured chip), person, date, number, checkbox (cell "x" = checked, "" = not), link.',
   `Tones: ${TONES.join(', ')}.`,

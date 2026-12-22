@@ -59,6 +59,10 @@ describe('linkedSegments', () => {
     ]);
   });
 
+  it('keeps links to other sessions', () => {
+    expect(linkedSegments('[Board](codiby-session:ab-1)', null)).toEqual([{ text: 'Board', link: 'codiby-session:ab-1' }]);
+  });
+
   it('leaves alone what must not open', () => {
     expect(linkedSegments('[x](javascript:alert) color#12 #7', null)).toEqual([{ text: 'x', link: undefined }, { text: ' color#12 #7' }]);
     expect(linkedSegments('example.com/a', null)).toEqual([{ text: 'example.com/a' }]);

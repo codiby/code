@@ -12,6 +12,7 @@ import {
   type NotebookRow,
 } from '../../lib/notebook';
 import { useInk } from '../../theme';
+import { SessionLinkContext } from '../Markdown/SessionLinkContext';
 
 const GLOW_MS = 1800;
 
@@ -31,12 +32,20 @@ function Rich({
   readonly linkCell?: boolean;
 }) {
   const repo = useContext(RepoContext);
+  const openSession = useContext(SessionLinkContext);
+  const open = (url: string) => {
+    if (url.startsWith('codiby-session:')) {
+      openSession?.(url.slice('codiby-session:'.length).trim());
+    } else {
+      Linking.openURL(url).catch(() => {});
+    }
+  };
   return (
     <Text className={className} style={style}>
       {linkedSegments(text, repo, linkCell).map((s, i) => (
         <Text
           key={i}
-          onPress={s.link ? () => Linking.openURL(s.link!).catch(() => {}) : undefined}
+          onPress={s.link ? () => open(s.link!) : undefined}
           style={{
             fontWeight: s.bold ? '700' : undefined,
             fontStyle: s.italic ? 'italic' : undefined,

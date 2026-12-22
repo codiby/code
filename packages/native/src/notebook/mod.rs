@@ -57,6 +57,13 @@ impl CodibyApp {
         let v = cx.new(|cx| NotebookView::new(sid.to_owned(), port, cx));
         let sub = cx.subscribe(&v, |this, _, ev: &NotebookEvent, cx| match ev {
             NotebookEvent::AskAbout { block, label } => this.quote_notebook_block(block, label, cx),
+            NotebookEvent::OpenAppLink(url) => {
+                if let Some(id) = url.strip_prefix("codiby-session:") {
+                    this.open_session(id.to_owned(), cx);
+                } else if let Some(path) = url.strip_prefix("codiby-file:") {
+                    this.open_file(path.to_owned(), cx);
+                }
+            }
         });
         self.notebooks.subs.push(sub);
         self.notebooks.views.insert(sid.to_owned(), v.clone());

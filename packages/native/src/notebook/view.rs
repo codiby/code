@@ -23,7 +23,7 @@ use gpui_kit::*;
 use serde_json::{Value, json};
 
 use super::doc::{Block, BlockKind, ColumnKind, Field, Item, Mark, Marks, NotebookDoc, RichText, TextEdit};
-use super::links::links_in;
+use super::links::{is_app_link, links_in};
 use super::table::{NbMenu, PlainKey, check_box, min_width};
 use crate::{api, theme, ui};
 
@@ -33,6 +33,8 @@ const GLOW: Duration = Duration::from_millis(1800);
 pub enum NotebookEvent {
     /// ✦ on a block: quote it in the chat composer so the user can ask about it.
     AskAbout { block: String, label: String },
+    /// A click on a `codiby-session:` or `codiby-file:` link.
+    OpenAppLink(String),
 }
 
 impl EventEmitter<NotebookEvent> for NotebookView {}
@@ -284,7 +286,16 @@ fn decorations(rich: &RichText, base: Option<HighlightStyle>, links: &[(Range<us
         out.push(TextDecoration::new(range.clone(), s));
     }
     // Only what a click really opens looks like a link.
-    for (range, _) in links {
+    for (range, url) in links {
+        if is_app_link(url) {
+            // The chat's session chip, as far as editable text can look like one.
+            out.push(TextDecoration::new(range.clone(), HighlightStyle {
+                color: Some(theme::indigo_300().into()),
+                background_color: Some(theme::alpha(theme::indigo_500(), 0.18).into()),
+                ..Default::default()
+            }));
+            continue;
+        }
         out.push(TextDecoration::new(range.clone(), HighlightStyle {
             color: Some(theme::card_blue().into()),
             underline: Some(UnderlineStyle { thickness: px(1.), color: Some(theme::alpha(theme::card_blue(), 0.45).into()), wavy: false }),
@@ -998,6 +1009,11 @@ impl NotebookView {
     /// `CODIBY_SNAPSHOT_NOTEBOOK_LINKS=1`: click the middle of every link with
     /// real mouse events, then just past the end of its line, which must open nothing.
     pub fn selftest_links(this: &Entity<Self>, window: &mut Window, cx: &mut App) {
+        // Offscreen nothing redraws by itself: let wrapped fields grow their rows first.
+        for _ in 0..4 {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        }
         let spots: Vec<(String, Point<Pixels>, Point<Pixels>)> = this.update(cx, |v, cx| {
             let fields: Vec<(Field, RichText)> = v.blocks.iter().flat_map(fields_of).collect();
             let mut out = vec![];
@@ -1063,13 +1079,17 @@ fn names_of(b: &Block) -> Vec<(PlainKey, String)> {
         .collect()
 }
 
-fn open_link(url: &str, cx: &mut App) {
+fn open_link(url: &str, cx: &mut Context<NotebookView>) {
     #[cfg(feature = "snapshot")]
     if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_LINKS").is_some() {
         eprintln!("nb-link: opened {url}");
         return;
     }
-    cx.open_url(url);
+    if is_app_link(url) {
+        cx.emit(NotebookEvent::OpenAppLink(url.to_owned()));
+    } else {
+        cx.open_url(url);
+    }
 }
 
 actions!(notebook, [ToggleBold, ToggleItalic, ToggleStrike, ToggleCode, Undo, Redo]);

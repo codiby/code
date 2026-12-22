@@ -208,10 +208,10 @@ export function inlineSegments(md: string): InlineSegment[] {
 
 const LINK = /https?:\/\/[^\s<>"]+|(?<![\w#&/])#\d{1,7}\b/g;
 
-/** Only web and mail addresses open: the text comes from an agent. */
+/** Only web and mail addresses and links to other sessions open: the text comes from an agent. */
 function openable(href: string): string | undefined {
   const h = href.trim();
-  if (/^(https?:\/\/|mailto:)/i.test(h)) {
+  if (/^(https?:\/\/|mailto:|codiby-session:\S)/i.test(h)) {
     return h;
   }
   return /^[\w-]+(\.[\w-]+)+([/?#]\S*)?$/.test(h) ? `https://${h}` : undefined;

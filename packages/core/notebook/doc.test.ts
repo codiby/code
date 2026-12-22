@@ -37,7 +37,7 @@ describe('inline markdown', () => {
   });
 
   test('round-trips', () => {
-    for (const md of ['plain', 'a **b** c', '*i* and ~~s~~', '`x*y`', '[**PR**](https://g/1) ok', 'esc \\*not\\*']) {
+    for (const md of ['plain', 'a **b** c', '*i* and ~~s~~', '`x*y`', '[**PR**](https://g/1) ok', 'esc \\*not\\*', 'ver [Board](codiby-session:ab-1)']) {
       expect(toInline(parseInline(md))).toBe(md);
     }
   });

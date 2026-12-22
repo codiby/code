@@ -1,5 +1,6 @@
-//! What a click in the notebook opens: marked links, bare URLs, and "#612"
-//! when the session's folder is a GitHub repo.
+//! What a click in the notebook opens: marked links, bare URLs, "#612" when
+//! the session's folder is a GitHub repo, and the chat's own links to other
+//! sessions (`codiby-session:`) and files (`codiby-file:`).
 
 use std::ops::Range;
 use std::sync::LazyLock;
@@ -11,10 +12,23 @@ use super::doc::RichText;
 static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"https?://[^\s<>"]+"#).unwrap());
 static ISSUE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"#\d{1,7}\b").unwrap());
 
+/// Another session or a file: opens in the app, like the same link in a chat.
+pub fn is_app_link(url: &str) -> bool {
+    url.starts_with("codiby-session:") || url.starts_with("codiby-file:")
+}
+
 /// `href` as something safe to hand to the browser: the text comes from an
-/// agent, so only web and mail addresses open. `github.com/x` gets its scheme.
+/// agent, so only web and mail addresses and the app's own links open. `github.com/x` gets its scheme.
 fn openable(href: &str) -> Option<String> {
     let h = href.trim();
+    if let Some(id) = h.strip_prefix("codiby-session:") {
+        let id = id.trim();
+        return (!id.is_empty()).then(|| format!("codiby-session:{id}"));
+    }
+    if let Some(path) = h.strip_prefix("codiby-file:").or_else(|| h.strip_prefix("codiby-snippet:")) {
+        let path = path.trim().trim_start_matches('<').trim_end_matches('>');
+        return (!path.is_empty()).then(|| format!("codiby-file:{path}"));
+    }
     let lower = h.to_ascii_lowercase();
     if lower.starts_with("https://") || lower.starts_with("http://") || lower.starts_with("mailto:") {
         return Some(h.to_owned());
@@ -74,7 +88,9 @@ mod tests {
         let mark = |href: &str| RichText { text: "ver aquí".into(), spans: vec![(4..9, Marks { link: Some(href.into()), ..Marks::default() })] };
         assert_eq!(links_in(&mark("https://x.y/z"), None, false), vec![(4..9, "https://x.y/z".to_owned())]);
         assert_eq!(links_in(&mark("github.com/o/r"), None, false)[0].1, "https://github.com/o/r");
-        for bad in ["file:///etc/passwd", "javascript:alert(1)", "codiby://x", ""] {
+        assert_eq!(links_in(&mark("codiby-session: ab-1 "), None, false)[0].1, "codiby-session:ab-1");
+        assert_eq!(links_in(&mark("codiby-snippet:</tmp/a b.md>"), None, false)[0].1, "codiby-file:/tmp/a b.md");
+        for bad in ["codiby-session:", "file:///etc/passwd", "javascript:alert(1)", "codiby://x", ""] {
             assert!(links_in(&mark(bad), None, false).is_empty(), "{bad}");
         }
     }
