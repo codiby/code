@@ -987,7 +987,9 @@ export function SessionChatScreen({
                 },
                 { scale: nbX.interpolate({ inputRange: [0, 1], outputRange: [1, 0.965] }) },
               ],
-              opacity: nbX.interpolate({ inputRange: [0, 1], outputRange: [1, 0.75] }),
+              // Dimmed while the notebook comes in, gone once it is there: otherwise
+              // the chat shows past the card's margin and rounded corners.
+              opacity: nbX.interpolate({ inputRange: [0, 0.7, 1], outputRange: [1, 0.55, 0] }),
             }}
             className="mx-[5px] flex-1 overflow-hidden rounded-[18px] border border-slate-500/20 bg-white"
           >
