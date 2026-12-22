@@ -124,6 +124,12 @@ impl CodibyApp {
         }
     }
 
+    pub(crate) fn notebook_selftest_agent_typing(&mut self, sid: &str, cx: &mut Context<Self>) {
+        if let Some(v) = self.notebooks.views.get(sid).cloned() {
+            v.update(cx, |v, cx| v.selftest_agent_typing(cx));
+        }
+    }
+
     pub(crate) fn notebook_selftest(&mut self, sid: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(v) = self.notebooks.views.get(sid).cloned() {
             v.update(cx, |v, cx| v.selftest_type(window, cx));

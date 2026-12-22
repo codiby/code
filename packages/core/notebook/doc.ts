@@ -496,6 +496,34 @@ export function pointOf(doc: Y.Doc, op: EditOp): string | null {
   }
 }
 
+/**
+ * Where inside the block the op writes, so the agent's cursor can go to that
+ * exact field: a row's title/next, a checklist item, or the block's text.
+ */
+export interface PointTarget { row?: string; item?: string; field?: 'text' | 'title' | 'next' }
+
+export function pointTargetOf(op: EditOp): PointTarget {
+  switch (op.op) {
+    case 'update': return op.block?.text !== undefined ? { field: 'text' } : {};
+    case 'update_row': {
+      const row = op.row_id ?? op.row?.id;
+      return { row, field: op.row?.next !== undefined ? 'next' : op.row?.title !== undefined ? 'title' : undefined };
+    }
+    case 'move_row': return { row: op.row_id };
+    case 'update_item': return { item: op.item_id ?? op.item?.id, field: 'text' };
+    default: return {};
+  }
+}
+
+/** Characters of text an op writes: how long the viewers' typing animation runs. */
+export function typedLength(op: EditOp): number {
+  const plain = (s: string | undefined) => (s ?? '').replace(/[*_~`]|\[|\]\([^)]*\)/g, '').length;
+  const b = op.block;
+  return plain(b?.text) + plain(op.row?.title) + plain(op.row?.next) + plain(op.item?.text)
+    + (b?.rows ?? []).reduce((n, r) => n + plain(r.title) + plain(r.next), 0)
+    + (b?.items ?? []).reduce((n, i) => n + plain(i.text), 0);
+}
+
 /** Which blocks differ between two reads, for telling the agent what the user changed. */
 export function diffBlocks(before: BlockJSON[], after: BlockJSON[]): { added: BlockJSON[]; removed: BlockJSON[]; changed: BlockJSON[] } {
   const prev = new Map(before.map(b => [b.id, JSON.stringify(b)]));

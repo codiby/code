@@ -397,6 +397,16 @@ mod snapshot {
                         cx.background_executor().timer(Duration::from_millis(600)).await;
                     }
                 }
+                if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_AGENT_TYPING").is_some() {
+                    let _ = cx.update(|cx| {
+                        view.update(cx, |v, cx| {
+                            if let Some(sid) = v.active.clone() {
+                                v.notebook_selftest_agent_typing(&sid, cx);
+                            }
+                        })
+                    });
+                    cx.background_executor().timer(Duration::from_millis(120)).await;
+                }
                 if std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_TYPE").is_some() {
                     let _ = cx.update_window(window, |_, window, cx| {
                         view.update(cx, |v, cx| {

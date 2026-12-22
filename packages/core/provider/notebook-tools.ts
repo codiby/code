@@ -10,7 +10,7 @@
 
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import { applyStep, BLOCK_TYPES, pointOf, prepareOps, readBlocks, TONES, type EditOp } from '../notebook/doc';
+import { applyStep, BLOCK_TYPES, pointOf, pointTargetOf, prepareOps, readBlocks, TONES, typedLength, type EditOp } from '../notebook/doc';
 import { beginAgentEdit, getNotebook, hasNotebook, markNotebookSeen, sealAgentEdit } from '../notebook/store';
 import type { SessionToolDef } from './sdk-tools';
 
@@ -20,6 +20,9 @@ const err = (text: string): CallToolResult => ({ content: [{ type: 'text', text 
 /** How long the agent's cursor rests on a block before the change lands, and the cap for a whole call. */
 const STEP_MS = 350;
 const STEP_BUDGET_MS = 4000;
+/** The viewers type the agent's text out at about this pace; the next op waits for it (capped). */
+const TYPE_MS_PER_CHAR = 28;
+const TYPE_MAX_MS = 1400;
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 
 const RICH = 'Inline markdown: **bold**, *italic*, ~~strike~~, `code`, [text](url).';
@@ -119,13 +122,15 @@ export function notebookTools(sessionId: string, broadcastToSession: (sessionId:
       try {
         for (const [i, op] of ops.entries()) {
           const target = pointOf(doc, op);
-          if (target) broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', phase: 'point', blocks: [target] });
+          if (target) broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', phase: 'point', blocks: [target], ...pointTargetOf(op) });
           await sleep(pause);
           const res = applyStep(doc, op, i);
           // Only a concurrent user edit can make a checked op fail here.
           if ('error' in res) return err(`Stopped after ${applied.length} of ${ops.length} ops (the user changed the notebook meanwhile): ${res.error}${applied.length ? `\nApplied: ${applied.join('; ')}.` : ''}`);
           applied.push(res.applied);
           broadcastToSession(sessionId, { type: 'notebook_presence', sessionId, actor: 'agent', phase: 'edit', blocks: res.touched });
+          // Let the typing animation finish before the cursor moves on.
+          if (i < ops.length - 1) await sleep(Math.min(TYPE_MAX_MS, typedLength(op) * TYPE_MS_PER_CHAR));
         }
       } finally {
         sealAgentEdit(sessionId);

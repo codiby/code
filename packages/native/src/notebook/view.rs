@@ -95,12 +95,49 @@ const FADE: Duration = Duration::from_millis(400);
 struct AgentCursor {
     from: Option<Point<Pixels>>,
     to: String,
+    /// The exact field the agent is about to write, when the bridge said which.
+    field: Option<Field>,
     started: Instant,
     last_activity: Instant,
+    /// The trip's length, fixed on the first frame from the distance to cover.
+    travel: Option<Duration>,
+    /// Which side the arc bows to (alternates trip to trip, like a hand would).
+    bow: f32,
 }
 
-fn ease_out(t: f32) -> f32 {
-    1. - (1. - t).powi(3)
+/// The agent's text being "typed" into a field, a character at a time.
+struct Typing {
+    field: Field,
+    /// The field's text before the change, and the byte span the change replaced.
+    old: String,
+    span: Range<usize>,
+    insert: String,
+    began: Instant,
+}
+
+/// Time to type the first `n` characters: about 30 ms each, with a little
+/// uneven rhythm (longer after spaces and punctuation) so it reads as a person.
+fn typing_time(text: &str, n: usize) -> Duration {
+    let ms: u64 = text
+        .chars()
+        .take(n)
+        .enumerate()
+        .map(|(i, ch)| {
+            let base = 22 + ((i as u64 * 37 + 11) % 17);
+            if ch == ' ' { base + 30 } else if ",.;:".contains(ch) { base + 60 } else { base }
+        })
+        .sum();
+    Duration::from_millis(ms)
+}
+
+/// How many characters of `text` are typed after `elapsed`.
+fn typed_chars(text: &str, elapsed: Duration) -> usize {
+    let total = text.chars().count();
+    (0..=total).take_while(|&n| typing_time(text, n) <= elapsed).last().unwrap_or(0)
+}
+
+fn ease_in_out(t: f32) -> f32 {
+    if t < 0.5 { 4. * t * t * t } else { 1. - (-2. * t + 2.).powi(3) / 2. }
 }
 
 struct FieldEditor {
@@ -143,6 +180,11 @@ pub struct NotebookView {
     scroll: ScrollHandle,
     /// A repaint is already scheduled for when "the agent is editing" expires.
     busy_timer: bool,
+    /// Laid-out bounds and font size of every rich text field, for placing the cursor at the caret.
+    field_bounds: Rc<RefCell<HashMap<Field, Bounds<Pixels>>>>,
+    field_size: HashMap<Field, f32>,
+    typing: Option<Typing>,
+    trips: u32,
 }
 
 fn b64() -> base64::engine::GeneralPurpose {
@@ -254,6 +296,10 @@ impl NotebookView {
             cursor_at: None,
             scroll: ScrollHandle::new(),
             busy_timer: false,
+            field_bounds: Rc::new(RefCell::new(HashMap::new())),
+            field_size: HashMap::new(),
+            typing: None,
+            trips: 0,
         };
         this.reload(cx);
         this
@@ -300,8 +346,51 @@ impl NotebookView {
             self.agent_at = Some(Instant::now());
             self.can_undo_agent = origin == "agent" || self.can_undo_agent;
         }
+        let before: HashMap<Field, String> = self.blocks.iter().flat_map(fields_of).map(|(f, r)| (f, r.text)).collect();
         self.refresh_blocks();
+        if origin == "agent" {
+            self.start_typing(&before);
+        }
         cx.notify();
+    }
+
+    /// The agent wrote text into a field the user can see: play it as typing.
+    fn start_typing(&mut self, before: &HashMap<Field, String>) {
+        // A new change finishes the previous animation at once.
+        self.typing = None;
+        let after: Vec<(Field, String)> = self.blocks.iter().flat_map(fields_of).map(|(f, r)| (f, r.text)).collect();
+        for (field, text) in after {
+            if !self.editors.contains_key(&field) {
+                continue;
+            }
+            let old = before.get(&field).cloned().unwrap_or_default();
+            let Some((span, insert)) = diff_span(&old, &text) else { continue };
+            if insert.chars().count() < 2 {
+                continue;
+            }
+            if let Some(c) = &mut self.cursor {
+                c.field.get_or_insert(field.clone());
+            }
+            self.typing = Some(Typing { field, old, span, insert, began: Instant::now() });
+            break;
+        }
+    }
+
+    /// The text a field shows right now: the agent's typing in progress, or the doc's.
+    fn shown_text(&self, field: &Field, rich: &RichText) -> (String, bool) {
+        match &self.typing {
+            Some(t) if &t.field == field => {
+                let n = typed_chars(&t.insert, t.began.elapsed());
+                let typed: String = t.insert.chars().take(n).collect();
+                let done = n >= t.insert.chars().count();
+                if done {
+                    (rich.text.clone(), true)
+                } else {
+                    (format!("{}{}{}", &t.old[..t.span.start], typed, &t.old[t.span.end..]), false)
+                }
+            }
+            _ => (rich.text.clone(), true),
+        }
     }
 
     /// A `notebook_presence` frame: light up the blocks the agent just touched.
@@ -312,7 +401,17 @@ impl NotebookView {
             // The agent is about to change this block: the cursor travels there first.
             Some("point") => {
                 if let Some(target) = blocks.first() {
-                    self.cursor = Some(AgentCursor { from: self.cursor_at, to: target.clone(), started: now, last_activity: now });
+                    let key = |k: &str| frame.get(k).and_then(Value::as_str).map(str::to_owned);
+                    let field = match (key("row"), key("item"), key("field").as_deref()) {
+                        (Some(row), _, Some("title")) => Some(Field::RowTitle { block: target.clone(), row }),
+                        (Some(row), _, _) => Some(Field::RowNext { block: target.clone(), row }),
+                        (_, Some(item), _) => Some(Field::Item { block: target.clone(), item }),
+                        (_, _, Some("text")) => Some(Field::Block(target.clone())),
+                        _ => None,
+                    };
+                    self.trips += 1;
+                    let bow = if self.trips % 2 == 0 { 1. } else { -1. };
+                    self.cursor = Some(AgentCursor { from: self.cursor_at, to: target.clone(), field, started: now, last_activity: now, travel: None, bow });
                     // Children of the scroll area: a top spacer, then one per block.
                     if let Some(ix) = self.blocks.iter().position(|b| &b.id == target) {
                         self.scroll.scroll_to_item(ix + 1);
@@ -409,6 +508,9 @@ impl NotebookView {
 
     /// The user typed in a field: write the difference into the doc.
     fn on_field_changed(&mut self, field: &Field, cx: &mut Context<Self>) {
+        if self.typing.as_ref().is_some_and(|t| &t.field == field) {
+            return; // the agent's text being played back, already in the doc
+        }
         let Some(editor) = self.editors.get(field) else { return };
         let now = editor.state.read(cx).value().to_string();
         let Some(rich) = self.rich_of(field) else { return };
@@ -567,12 +669,18 @@ impl NotebookView {
             });
             self.editors.insert(field.clone(), FieldEditor { state, shown: rich.text.clone(), _sub: sub });
             self.redecorate(field, cx);
-        } else if self.stale.contains(field) {
+        } else if self.stale.contains(field) || self.typing.as_ref().is_some_and(|t| &t.field == field) {
+            let (want, finished) = self.shown_text(field, &rich);
+            if finished && self.typing.as_ref().is_some_and(|t| &t.field == field) {
+                self.typing = None;
+            }
             let editor = self.editors.get_mut(field).unwrap();
             if !editor.state.read(cx).is_composing() {
-                self.stale.remove(field);
+                if finished {
+                    self.stale.remove(field);
+                }
                 let current = editor.state.read(cx).value().to_string();
-                if let Some((range, insert)) = diff_span(&current, &rich.text) {
+                if let Some((range, insert)) = diff_span(&current, &want) {
                     let u16_start = utf16_len(&current[..range.start]);
                     let u16_end = u16_start + utf16_len(&current[range.clone()]);
                     let shift = insert.len() as isize - range.len() as isize;
@@ -584,8 +692,13 @@ impl NotebookView {
                         s.set_selected_range_with_direction(moved(sel.start)..moved(sel.end), rev, cx);
                     });
                 }
-                editor.shown = rich.text.clone();
-                self.redecorate(field, cx);
+                if finished {
+                    editor.shown = rich.text.clone();
+                    self.redecorate(field, cx);
+                } else {
+                    // Mid-typing the runs would not line up yet: plain until done.
+                    editor.state.update(cx, |s, cx| s.set_decorations(vec![], cx));
+                }
             }
         }
         let state = self.editors[field].state.clone();
@@ -634,6 +747,8 @@ impl NotebookView {
 
     fn text_input(&mut self, field: Field, placeholder: &'static str, size: f32, weight: FontWeight, color: Rgba, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.editor(&field, placeholder, window, cx);
+        self.field_size.insert(field.clone(), size);
+        let (map, key) = (self.field_bounds.clone(), field.clone());
         let f_bold = field.clone();
         let f_italic = field.clone();
         let f_strike = field.clone();
@@ -648,6 +763,8 @@ impl NotebookView {
             .on_action(cx.listener(move |this, _: &ToggleItalic, _, cx| this.toggle_mark(&f_italic, Mark::Italic, cx)))
             .on_action(cx.listener(move |this, _: &ToggleStrike, _, cx| this.toggle_mark(&f_strike, Mark::Strike, cx)))
             .on_action(cx.listener(move |this, _: &ToggleCode, _, cx| this.toggle_mark(&f_code, Mark::Code, cx)))
+            .relative()
+            .child(canvas(move |bounds, _, _| { map.borrow_mut().insert(key, bounds); }, |_, _, _, _| {}).absolute().size_full())
             .child(Textarea::new(&state).appearance(false).with_size(Size::XSmall).text_size(px(size)).font_weight(weight).text_color(color))
             .into_any_element()
     }
@@ -985,6 +1102,24 @@ impl NotebookView {
 
 #[cfg(feature = "snapshot")]
 impl NotebookView {
+    /// `CODIBY_SNAPSHOT_NOTEBOOK_AGENT_TYPING=1`: the agent is halfway through
+    /// typing into the first ticket row's next step, cursor at the caret.
+    pub fn selftest_agent_typing(&mut self, cx: &mut Context<Self>) {
+        let Some((block, row)) = self.blocks.iter().find_map(|b| match &b.kind {
+            BlockKind::Tickets { rows, .. } => rows.first().map(|r| (b.id.clone(), r.clone())),
+            _ => None,
+        }) else { return };
+        let field = Field::RowNext { block: block.clone(), row: row.id.clone() };
+        let old = row.next.text.clone();
+        let insert = " y luego desplegar en ephemeral para que Veni lo pruebe con el caso de internet sin workflow antes del viernes".to_owned();
+        let half = typing_time(&insert, 14);
+        let now = Instant::now();
+        self.typing = Some(Typing { field: field.clone(), span: old.len()..old.len(), old, insert, began: now - half });
+        self.stale.insert(field.clone());
+        self.cursor = Some(AgentCursor { from: None, to: block, field: Some(field), started: now - Duration::from_secs(2), last_activity: now, travel: None, bow: 1. });
+        cx.notify();
+    }
+
     /// `CODIBY_SNAPSHOT_NOTEBOOK_TYPE=1`: type into the title the way the IME
     /// does, bold its first word and add a ticket row, as a user would.
     pub fn selftest_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1195,22 +1330,67 @@ fn agent_pointer(opacity: f32) -> impl IntoElement {
 
 impl NotebookView {
     /// Where the cursor is this frame (view coordinates) and its opacity, or None when hidden.
-    fn cursor_frame(&mut self, window: &mut Window) -> Option<(Point<Pixels>, f32)> {
+    fn cursor_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<(Point<Pixels>, f32)> {
         let c = self.cursor.as_ref()?;
-        let idle = c.last_activity.elapsed();
+        let typing_here = self.typing.as_ref().is_some_and(|t| Some(&t.field) == c.field.as_ref());
+        let idle = if typing_here { Duration::ZERO } else { c.last_activity.elapsed() };
         if idle > LINGER + FADE {
             self.cursor = None;
             self.cursor_at = None;
             return None;
         }
-        let bounds = *self.block_bounds.borrow().get(&c.to)?;
         let origin = self.origin.get();
-        // Rest 35% across the block, at its middle (as in the mockup).
-        let target = point(bounds.origin.x - origin.x + bounds.size.width * 0.35, bounds.origin.y - origin.y + bounds.size.height / 2. - px(6.));
-        let t = (c.started.elapsed().as_secs_f32() / TRAVEL.as_secs_f32()).clamp(0., 1.);
-        let from = c.from.unwrap_or(point(target.x - px(40.), target.y - px(30.)));
-        let k = ease_out(t);
-        let pos = point(from.x + (target.x - from.x) * k, from.y + (target.y - from.y) * k);
+        let target = match c.field.as_ref().and_then(|f| self.field_bounds.borrow().get(f).copied().map(|b| (f.clone(), b))) {
+            // At the caret: where the agent is typing, or the end of the field's text.
+            // The input lays its text out (wrapping included), so ask it where that index is.
+            Some((field, b)) => {
+                let size = *self.field_size.get(&field).unwrap_or(&13.);
+                let editor = self.editors.get(&field).map(|e| e.state.clone());
+                let caret_text = match &self.typing {
+                    Some(t) if t.field == field => {
+                        let n = typed_chars(&t.insert, t.began.elapsed());
+                        format!("{}{}", &t.old[..t.span.start], t.insert.chars().take(n).collect::<String>())
+                    }
+                    _ => editor.as_ref().map(|e| e.read(cx).value().to_string()).unwrap_or_default(),
+                };
+                // Ask the input where the last typed character sits (its lookup is
+                // off by a wrap for the very end of the text) and step past it.
+                let ix = utf16_len(&caret_text);
+                let last_w = caret_text.chars().last().map(|ch| if ch == ' ' { size * 0.3 } else { size * 0.55 }).unwrap_or(0.);
+                let caret = if ix == 0 {
+                    None
+                } else {
+                    editor.and_then(|e| e.update(cx, |s, cx| s.bounds_for_range(ix - 1..ix, b, window, cx)))
+                };
+                match caret {
+                    Some(c) => point(c.origin.x - origin.x + px(last_w), c.origin.y - origin.y + c.size.height * 0.75),
+                    None => point(b.origin.x - origin.x + px(4.), b.origin.y - origin.y + px(size * 0.9)),
+                }
+            }
+            None => {
+                let bounds = *self.block_bounds.borrow().get(&c.to)?;
+                point(bounds.origin.x - origin.x + bounds.size.width * 0.35, bounds.origin.y - origin.y + bounds.size.height / 2. - px(6.))
+            }
+        };
+        let from = c.from.unwrap_or(point(target.x - px(60.), target.y - px(40.)));
+        let dist: f32 = (((target.x - from.x) / px(1.)).powi(2) + ((target.y - from.y) / px(1.)).powi(2)).sqrt();
+        let travel = *self.cursor.as_mut()?.travel.get_or_insert(Duration::from_millis((260. + dist * 0.9).clamp(280., 900.) as u64));
+        let c = self.cursor.as_ref()?;
+        let t = (c.started.elapsed().as_secs_f32() / travel.as_secs_f32()).clamp(0., 1.);
+        let pos = if t < 1. {
+            // A gentle arc (a quadratic curve bowed sideways), eased in and out.
+            let k = ease_in_out(t);
+            let (dx, dy) = (((target.x - from.x) / px(1.)), ((target.y - from.y) / px(1.)));
+            let bow = (dist * 0.18).min(60.) * c.bow;
+            let len = dist.max(1.);
+            let ctrl = point(px(((from.x / px(1.)) + (target.x / px(1.))) / 2. - dy / len * bow), px(((from.y / px(1.)) + (target.y / px(1.))) / 2. + dx / len * bow));
+            let q = |a: f32, b: f32, m: f32| (1. - k).powi(2) * a + 2. * (1. - k) * k * m + k * k * b;
+            point(px(q((from.x / px(1.)), (target.x / px(1.)), (ctrl.x / px(1.)))), px(q((from.y / px(1.)), (target.y / px(1.)), (ctrl.y / px(1.)))))
+        } else {
+            // Following the caret while typing: glide rather than jump letter to letter.
+            let prev = self.cursor_at.unwrap_or(target);
+            point(prev.x + (target.x - prev.x) * 0.6, prev.y + (target.y - prev.y) * 0.6)
+        };
         let opacity = if idle > LINGER { 1. - ((idle - LINGER).as_secs_f32() / FADE.as_secs_f32()).clamp(0., 1.) } else { 1. };
         self.cursor_at = Some(pos);
         window.request_animation_frame();
@@ -1221,7 +1401,7 @@ impl NotebookView {
 impl Render for NotebookView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.glow.retain(|_, t| t.elapsed() < GLOW);
-        if !self.glow.is_empty() {
+        if !self.glow.is_empty() || self.typing.is_some() {
             window.request_animation_frame();
         }
         let agent_busy = self.agent_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500));
@@ -1238,7 +1418,6 @@ impl Render for NotebookView {
         }
 
         let header = self.render_header(agent_busy, cx);
-        let cursor = self.cursor_frame(window);
         let blocks = self.blocks.clone();
         // The scroll area's children are a spacer and then one row per block,
         // so scroll_to_item can bring the block the agent edits into view.
@@ -1278,6 +1457,8 @@ impl Render for NotebookView {
             scroll = scroll.child(row().child(el));
         }
         scroll = scroll.child(div().h(px(140.)).flex_none());
+        // After the blocks: their inputs now hold this frame's text, so the caret lookup agrees with them.
+        let cursor = self.cursor_frame(window, cx);
 
         div()
             .key_context("Notebook")
