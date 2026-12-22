@@ -119,3 +119,19 @@ export function BackIcon({ size, color }: TabIconProps) {
     </Svg>
   );
 }
+
+/** The session notebook: a bound notebook with its spine and rings. */
+export function NotebookIcon({ size, color }: TabIconProps) {
+  return (
+    <Svg width={size} height={size} viewBox="0 0 24 24">
+      <Path
+        d="M7 3h10a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7zM7 3v18M4.5 7.5h5M4.5 12h5M4.5 16.5h5"
+        stroke={color}
+        strokeWidth={1.8}
+        strokeLinecap="round"
+        strokeLinejoin="round"
+        fill="none"
+      />
+    </Svg>
+  );
+}

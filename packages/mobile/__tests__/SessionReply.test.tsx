@@ -34,7 +34,13 @@ jest.mock('../src/api/useSessionSocket', () => ({
 }));
 const mockSocketSend = jest.fn((..._args: unknown[]) => true);
 jest.mock('../src/api/SocketProvider', () => ({
-  useSockets: () => ({ send: mockSocketSend }),
+  RECONNECTED: '__reconnected',
+  useSockets: () => ({ send: mockSocketSend, addListener: () => () => {} }),
+}));
+// No notebook in these sessions: the chat renders as before, with no button.
+jest.mock('../src/api/notebook', () => ({
+  fetchNotebook: async () => ({ blocks: [], canUndoAgent: false }),
+  undoAgentNotebookEdit: async () => {},
 }));
 jest.mock('../src/api/messages', () => ({
   fetchNewerMessages: jest.fn(),

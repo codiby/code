@@ -11,6 +11,9 @@ import {
   Alert,
   Animated as RNAnimated,
   FlatList,
+  Keyboard,
+  PanResponder,
+  Pressable,
   Text,
   useWindowDimensions,
   View,
@@ -48,6 +51,10 @@ import { useSockets } from '../api/SocketProvider';
 import { useSessionSocket } from '../api/useSessionSocket';
 import { useTaskFeed } from '../api/subagents';
 import { AgentsButton } from '../components/Subagents';
+import { NotebookView } from '../components/Notebook/NotebookView';
+import { NotebookIcon } from '../components/Chat/icons';
+import { useNotebook } from '../api/useNotebook';
+import { undoAgentNotebookEdit } from '../api/notebook';
 import {
   ChatHeader,
   Composer,
@@ -208,6 +215,55 @@ export function SessionChatScreen({
   const insets = useSafeAreaInsets();
   const keyboard = useKeyboardHeight();
   const sockets = useSockets();
+
+  // ── Session notebook: a card that slides in from the right over the chat ──
+  // Swipe left anywhere on the chat to bring it in, right on it to send it
+  // back. Rightward drags on a message stay "reply" (SwipeToReply), and the
+  // header's own sideways drag still switches sessions: it is outside this area.
+  const notebook = useNotebook(session.serverId, baseUrl, token, session.id);
+  const hasNotebook = notebook.blocks.length > 0;
+  const nbX = useRef(new RNAnimated.Value(0)).current;
+  const [nbOpen, setNbOpen] = useState(false);
+  const nbState = useRef({ open: false, has: false, width });
+  nbState.current = { open: nbOpen, has: hasNotebook, width };
+  const { markSeen } = notebook;
+  const settleNotebook = useCallback(
+    (open: boolean) => {
+      if (open) {
+        Keyboard.dismiss();
+        markSeen();
+      }
+      RNAnimated.timing(nbX, { toValue: open ? 1 : 0, duration: 260, useNativeDriver: true }).start();
+      setNbOpen(open);
+    },
+    [nbX, markSeen],
+  );
+  const notebookSwipe = useMemo(
+    () =>
+      PanResponder.create({
+        onMoveShouldSetPanResponderCapture: (_, { dx, dy, numberActiveTouches }) => {
+          const { open, has } = nbState.current;
+          if (!has || numberActiveTouches !== 1 || Math.abs(dx) < 12 || Math.abs(dx) < Math.abs(dy) * 1.5) {
+            return false;
+          }
+          return open ? dx > 0 : dx < 0;
+        },
+        onPanResponderMove: (_, { dx }) => {
+          const { open, width: w } = nbState.current;
+          nbX.setValue(Math.min(1, Math.max(0, (open ? 1 : 0) - dx / w)));
+        },
+        onPanResponderRelease: (_, { dx, vx }) => {
+          const { open, width: w } = nbState.current;
+          const flung = open ? vx > 0.5 : vx < -0.5;
+          settleNotebook(open ? !(dx > w * 0.22 || flung) : dx < -w * 0.22 || flung);
+        },
+        onPanResponderTerminate: () => settleNotebook(nbState.current.open),
+      }),
+    [nbX, settleNotebook],
+  );
+  const undoAgentNotebook = useCallback(() => {
+    undoAgentNotebookEdit(baseUrl, token, session.id).then(notebook.reload, () => {});
+  }, [baseUrl, token, session.id, notebook.reload]);
   /** The same `interrupt` the desktop sends; the bridge answers with a status. */
   const stop = useCallback(() => {
     if (
@@ -876,13 +932,33 @@ export function SessionChatScreen({
           onOpenInfo={onOpenInfo}
           onSwitch={onSwitchSession}
           actions={
-            <AgentsButton
-              feed={taskFeed}
-              serverId={session.serverId}
-              sessionId={session.id}
-              baseUrl={baseUrl}
-              token={token}
-            />
+            <>
+              <AgentsButton
+                feed={taskFeed}
+                serverId={session.serverId}
+                sessionId={session.id}
+                baseUrl={baseUrl}
+                token={token}
+              />
+              {hasNotebook ? (
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={nbOpen ? 'Close notebook' : 'Open notebook'}
+                  accessibilityState={{ expanded: nbOpen }}
+                  onPress={() => settleNotebook(!nbOpen)}
+                  style={nbOpen ? { backgroundColor: `${palette.accent}1f` } : undefined}
+                  className="h-10 w-9 items-center justify-center rounded-xl active:bg-slate-500/15"
+                >
+                  <NotebookIcon size={18} color={nbOpen ? palette.accentInk : ink('#64748b')} />
+                  {notebook.unseen && !nbOpen ? (
+                    <View
+                      style={{ backgroundColor: palette.accentInk, borderColor: palette.from }}
+                      className="absolute right-[7px] top-[9px] h-[7px] w-[7px] rounded-full border-2"
+                    />
+                  ) : null}
+                </Pressable>
+              ) : null}
+            </>
           }
         />
       )}
@@ -899,8 +975,20 @@ export function SessionChatScreen({
       <View className="flex-1 overflow-hidden">
         <Animated.View className="flex-1" style={keyboardShift}>
           {/* Lo que dice el agente va en la tarjeta; lo tuyo, fuera de ella. */}
+          <View className="flex-1" {...notebookSwipe.panHandlers}>
           <RNAnimated.View
-            style={{ transform: [{ translateX: cardX }] }}
+            style={{
+              transform: [
+                {
+                  translateX: RNAnimated.add(
+                    cardX,
+                    nbX.interpolate({ inputRange: [0, 1], outputRange: [0, -width * 0.16] }),
+                  ),
+                },
+                { scale: nbX.interpolate({ inputRange: [0, 1], outputRange: [1, 0.965] }) },
+              ],
+              opacity: nbX.interpolate({ inputRange: [0, 1], outputRange: [1, 0.75] }),
+            }}
             className="mx-[5px] flex-1 overflow-hidden rounded-[18px] border border-slate-500/20 bg-white"
           >
           {isLoading ? (
@@ -1015,7 +1103,44 @@ export function SessionChatScreen({
           )}
 
           </RNAnimated.View>
+          {hasNotebook ? (
+            <RNAnimated.View
+              pointerEvents={nbOpen ? 'auto' : 'none'}
+              style={{
+                position: 'absolute',
+                top: 0,
+                bottom: 0,
+                left: 5,
+                right: 5,
+                transform: [
+                  { translateX: nbX.interpolate({ inputRange: [0, 1], outputRange: [width, 0] }) },
+                ],
+                shadowColor: '#000',
+                shadowOpacity: 0.18,
+                shadowRadius: 18,
+                shadowOffset: { width: -8, height: 0 },
+                elevation: 8,
+              }}
+              className="overflow-hidden rounded-[18px] border border-slate-500/20 bg-white"
+            >
+              <NotebookView
+                blocks={notebook.blocks}
+                touched={notebook.touched}
+                canUndoAgent={notebook.canUndoAgent}
+                onUndoAgent={undoAgentNotebook}
+              />
+            </RNAnimated.View>
+          ) : null}
+          </View>
 
+          {/* The composer leaves with the chat: the notebook card takes its room. */}
+          <RNAnimated.View
+            style={{
+              display: nbOpen ? 'none' : 'flex',
+              opacity: nbX.interpolate({ inputRange: [0, 0.6], outputRange: [1, 0], extrapolate: 'clamp' }),
+              transform: [{ translateY: nbX.interpolate({ inputRange: [0, 1], outputRange: [0, 60] }) }],
+            }}
+          >
           <View className="pt-1.5">
             {/* Se esconde mientras escribes: con el teclado abierto la
                 pantalla ya está apretada y los chips empujarían el hilo. */}
@@ -1055,6 +1180,8 @@ export function SessionChatScreen({
             />
             <View style={{ height: insets.bottom }} />
           </View>
+          </RNAnimated.View>
+          {nbOpen ? <View style={{ height: insets.bottom }} /> : null}
         </Animated.View>
       </View>
     </View>
