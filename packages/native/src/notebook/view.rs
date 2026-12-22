@@ -181,6 +181,8 @@ pub struct NotebookView {
     repo: Option<String>,
     /// Where the button went down in a field: a click opens a link, a drag selects.
     pressed: Option<(Field, Point<Pixels>)>,
+    /// The field whose link is under the pointer: it shows the hand.
+    over_link: Option<Field>,
     /// Laid-out bounds of every block (window coordinates), filled while painting.
     block_bounds: Rc<RefCell<HashMap<String, Bounds<Pixels>>>>,
     /// The notebook view's own origin, to place the cursor inside it.
@@ -330,6 +332,7 @@ impl NotebookView {
             menu_closed: None,
             repo: None,
             pressed: None,
+            over_link: None,
             block_bounds: Rc::new(RefCell::new(HashMap::new())),
             origin: Rc::new(Cell::new(Point::default())),
             cursor: None,
@@ -781,7 +784,8 @@ impl NotebookView {
         let f_italic = field.clone();
         let f_strike = field.clone();
         let f_code = field.clone();
-        let (f_down, f_up) = (field.clone(), field);
+        let (f_down, f_up, f_move) = (field.clone(), field.clone(), field.clone());
+        let hand = self.over_link.as_ref() == Some(&field);
         // XSmall is the input size with no vertical padding; the margin cancels
         // its 4px side padding so the text lines up with the column captions.
         div()
@@ -793,7 +797,33 @@ impl NotebookView {
             .on_action(cx.listener(move |this, _: &ToggleStrike, _, cx| this.toggle_mark(&f_strike, Mark::Strike, cx)))
             .on_action(cx.listener(move |this, _: &ToggleCode, _, cx| this.toggle_mark(&f_code, Mark::Code, cx)))
             .relative()
-            .child(canvas(move |bounds, _, _| { map.borrow_mut().insert(key, bounds); }, |_, _, _, _| {}).absolute().size_full())
+            .child({
+                let view = cx.entity().downgrade();
+                canvas(
+                    move |bounds, window, _| {
+                        map.borrow_mut().insert(key, bounds);
+                        window.insert_hitbox(bounds, HitboxBehavior::Normal)
+                    },
+                    // On the way down: the input keeps the moves for itself.
+                    move |_, hitbox, window, _| {
+                        window.on_mouse_event(move |ev: &MouseMoveEvent, phase, window, cx| {
+                            if phase != DispatchPhase::Capture {
+                                return;
+                            }
+                            let _ = view.update(cx, |this, cx| {
+                                let was = this.over_link.as_ref() == Some(&f_move);
+                                let is = hitbox.is_hovered(window) && this.link_at(&f_move, ev.position, window, cx).is_some();
+                                if was != is {
+                                    this.over_link = is.then(|| f_move.clone());
+                                    cx.notify();
+                                }
+                            });
+                        });
+                    },
+                )
+                .absolute()
+                .size_full()
+            })
             // A plain click on a link opens it; pressing and dragging still selects.
             .capture_any_mouse_down(cx.listener(move |this, ev: &MouseDownEvent, _, _| {
                 let click = ev.button == MouseButton::Left && ev.click_count == 1 && !ev.modifiers.shift;
@@ -809,6 +839,25 @@ impl NotebookView {
                 }
             }))
             .child(Textarea::new(&state).appearance(false).with_size(Size::XSmall).text_size(px(size)).line_height(px((size * 1.5).max(20.).round())).font_weight(weight).text_color(color).when_some(font, |t, f| t.font_family(f)))
+            // Over the input, which asks for the text cursor: the last one drawn wins.
+            .when(hand, |d| {
+                d.child(
+                    canvas(
+                        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                        |_, hitbox, window, _| {
+                            window.set_cursor_style(CursorStyle::PointingHand, &hitbox);
+                            #[cfg(feature = "snapshot")]
+                            if hitbox.is_hovered(window) && std::env::var_os("CODIBY_SNAPSHOT_NOTEBOOK_LINKS").is_some() {
+                                eprintln!("nb-link: hand");
+                            }
+                        },
+                    )
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            })
             .into_any_element()
     }
 
@@ -1035,6 +1084,8 @@ impl NotebookView {
         for (url, on, off) in spots {
             for (what, position) in [("on", on), ("past", off)] {
                 eprintln!("nb-link: click {what} {url}");
+                window.dispatch_event(PlatformInput::MouseMove(MouseMoveEvent { position, pressed_button: None, modifiers: Default::default() }), cx);
+                window.draw(cx).clear(cx);
                 window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
                 window.dispatch_event(PlatformInput::MouseUp(MouseUpEvent { button: MouseButton::Left, position, click_count: 1, ..Default::default() }), cx);
             }
