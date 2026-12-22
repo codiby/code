@@ -1,4 +1,4 @@
-//! The first Space: the Inbox. What waits on you, then the sessions you last
+//! The first Space: the Inbox. What you pinned here, what waits on you, then the sessions you last
 //! wrote in, from every project, the same list the phone opens on
 //! (`packages/mobile/src/lib/spaces.ts`).
 
@@ -25,23 +25,35 @@ const DAY_MS: f64 = 24.0 * 60.0 * 60.0 * 1000.0;
 enum Kind {
     /// Waits on you: says for what.
     Need,
-    /// The last one you wrote in: a card, with its state too.
+    /// The last one you wrote in: says its state too.
     Latest,
     Recent,
 }
 
-/// Each session once: waiting on you beats being recent. `Continue` goes by
+pub(crate) struct Inbox<'a> {
+    pub pinned: Vec<&'a SessionInfo>,
+    pub waiting: Vec<&'a SessionInfo>,
+    pub fresh: Vec<&'a SessionInfo>,
+    pub older: Vec<&'a SessionInfo>,
+}
+
+/// Each session once: pinned here (in pin order, so it stays put) beats waiting
+/// on you, which beats being recent. `Continue` goes by
 /// when *you* last wrote, so agents working on their own never push down the
 /// session you were in. Sessions untouched for a day or more fold into `older`
 /// unless active (working, unread, draft) — the latest one always stays visible.
 pub(crate) fn split_inbox<'a>(
     sessions: impl Iterator<Item = &'a SessionInfo>,
+    pins: &[String],
     needs: impl Fn(&SessionInfo) -> bool,
     temporary: impl Fn(&SessionInfo) -> bool,
     is_active: impl Fn(&SessionInfo) -> bool,
     now: f64,
-) -> (Vec<&'a SessionInfo>, Vec<&'a SessionInfo>, Vec<&'a SessionInfo>) {
-    let (mut waiting, mut recent): (Vec<_>, Vec<_>) = sessions.partition(|s| needs(s));
+) -> Inbox<'a> {
+    let rank = |s: &SessionInfo| pins.iter().position(|id| *id == s.id);
+    let (mut pinned, rest): (Vec<_>, Vec<_>) = sessions.partition(|s| rank(s).is_some());
+    pinned.sort_by_key(|s| rank(s));
+    let (mut waiting, mut recent): (Vec<_>, Vec<_>) = rest.into_iter().partition(|s| needs(s));
     waiting.sort_by(|a, b| b.updated_at.total_cmp(&a.updated_at));
     // A direct chat lives in the Hub; here only while it waits on you.
     recent.retain(|s| !temporary(s));
@@ -56,7 +68,7 @@ pub(crate) fn split_inbox<'a>(
             fresh.push(s);
         }
     }
-    (waiting, fresh, older)
+    Inbox { pinned, waiting, fresh, older }
 }
 
 fn sent_at(s: &SessionInfo) -> f64 {
@@ -93,8 +105,9 @@ impl CodibyApp {
     }
 
     pub(crate) fn render_inbox_rows(&self, now: f64, pal: &SpacePalette, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let (waiting, fresh, older) = split_inbox(
+        let Inbox { pinned, waiting, fresh, older } = split_inbox(
             self.open_sessions(),
+            self.prefs.as_ref().map(|p| p.inbox_pinned.as_slice()).unwrap_or_default(),
             |s| self.needs_you(s),
             |s| self.hub_section().is_some_and(|hub| spaces::nodes_contain(&hub.nodes, &s.id)),
             |s| self.inbox_is_active(s, cx),
@@ -109,11 +122,19 @@ impl CodibyApp {
         }
 
         let mut out = Vec::new();
-        if waiting.is_empty() && fresh.is_empty() && older.is_empty() {
+        if pinned.is_empty() && waiting.is_empty() && fresh.is_empty() && older.is_empty() {
             out.push(
                 div().px(px(8.)).py(px(10.)).text_size(px(12.)).text_color(theme::zinc_500()).child("No open sessions").into_any_element(),
             );
             return out;
+        }
+        if !pinned.is_empty() {
+            out.push(heading("PINNED", pal));
+            for s in pinned {
+                // Pinned, it no longer moves up to "Needs you": say so in place.
+                let kind = if self.needs_you(s) { Kind::Need } else { Kind::Recent };
+                out.push(self.render_inbox_row(s, kind, owners.get(s.id.as_str()).copied(), now, pal, cx));
+            }
         }
         if !waiting.is_empty() {
             out.push(heading("NEEDS YOU", pal));
@@ -209,7 +230,7 @@ impl CodibyApp {
             .or_else(|| Some(crate::format::short_cwd(&s.cwd)).filter(|c| !c.is_empty()));
         let (second, second_color) = match (kind, reason) {
             (Kind::Need, Some((text, color))) => (Some(text.to_owned()), color),
-            _ => (said, if latest { theme::zinc_300() } else { theme::zinc_500() }),
+            _ => (said, theme::zinc_500()),
         };
         // The card also says where it stands: its checklist, or that it works.
         let state = latest
@@ -225,6 +246,27 @@ impl CodibyApp {
         let close_id = s.id.clone();
         let drag = DraggedSession { id: s.id.clone(), name: s.name.clone() };
         let age = tree::format_age(if kind == Kind::Need { s.updated_at } else { sent_at(s) }, now);
+        let pinned = self.is_inbox_pinned(&s.id);
+        let pin_id = s.id.clone();
+        let pin = div()
+            .id(SharedString::from(format!("inbox-pin-{}", s.id)))
+            .size(px(16.))
+            .flex_none()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(0.)
+            .group_hover("inbox-row", |st| st.opacity(1.))
+            .hover(move |st| st.bg(pal.tile_hover))
+            .tooltip(move |window, cx| {
+                gpui_kit::component::tooltip::Tooltip::new(if pinned { "Unpin from Inbox" } else { "Pin in Inbox" }).build(window, cx)
+            })
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_inbox_pin(&pin_id, cx);
+            }))
+            .child(icon(IconName::Pin, 10., if pinned { pal.accent } else { theme::zinc_400() }));
         let close = div()
             .id(SharedString::from(format!("inbox-close-{}", s.id)))
             .size(px(16.))
@@ -256,13 +298,14 @@ impl CodibyApp {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(if latest { 13. } else { 12.5 }))
-                    .when(unread || latest || active, |d| d.font_weight(FontWeight::MEDIUM))
-                    .text_color(if unread || latest || active || menu_open || kind == Kind::Need { theme::zinc_100() } else { theme::zinc_300() })
+                    .text_size(px(12.5))
+                    .when(unread || active, |d| d.font_weight(FontWeight::MEDIUM))
+                    .text_color(if unread || active || menu_open || kind == Kind::Need { theme::zinc_100() } else { theme::zinc_300() })
                     .child(s.name.clone()),
             )
             .when(has_draft, |d| d.child(icon(IconName::Pencil, 10., theme::amber_300())))
             .children(self.session_remote_badge(s))
+            .child(pin)
             .child(close)
             .child(div().flex_none().text_size(px(10.5)).text_color(theme::zinc_500()).child(age));
         let detail = (second.is_some() || owner.is_some()).then(|| {
@@ -285,19 +328,13 @@ impl CodibyApp {
             .items_start()
             .gap(px(8.))
             .px(px(8.))
-            .py(px(if latest { 8. } else { 4. }))
-            .rounded(px(if latest { 10. } else { 7. }))
+            .py(px(4.))
+            .rounded(px(7.))
             .border_1()
-            .border_color(if latest {
-                owner.map(|(_, c)| theme::alpha(c, 0.34)).unwrap_or(pal.shell_border)
-            } else if active || menu_open {
-                pal.shell_border
-            } else {
-                gpui_kit::rgba(0x00000000)
-            })
-            .when(latest, |d| d.bg(pal.tile_bg))
+            // Only the open session gets a background: a card on the latest one read as selected.
+            .border_color(if active || menu_open { pal.shell_border } else { gpui_kit::rgba(0x00000000) })
             .when(active || menu_open, |d| d.bg(pal.row_active))
-            .hover(move |st| st.bg(if latest { pal.tile_hover } else { pal.row_hover }))
+            .hover(move |st| st.bg(pal.row_hover))
             .cursor_pointer()
             .on_click(cx.listener(move |this, _, _, cx| this.select_session(id.clone(), cx)))
             .on_mouse_down(
@@ -341,7 +378,7 @@ fn heading(title: &'static str, pal: &SpacePalette) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{own_text, split_inbox};
+    use super::{Inbox, own_text, split_inbox};
     use crate::api::SessionInfo;
     use std::prelude::v1::test;
 
@@ -361,8 +398,9 @@ mod tests {
             session("talk", fresh_ts + 10.0, fresh_ts + 10.0),
             session("blocked", fresh_ts + 20.0, fresh_ts + 20.0),
         ];
-        let (needs, fresh, older) = split_inbox(
+        let Inbox { waiting: needs, fresh, older, .. } = split_inbox(
             all.iter(),
+            &[],
             |s| s.id == "blocked",
             |s| s.id == "talk" || s.id == "blocked",
             |_| false,
@@ -382,8 +420,9 @@ mod tests {
             session("active-old", old_ts + 200.0, old_ts + 200.0),
             session("quiet-old", old_ts, old_ts),
         ];
-        let (needs, fresh, older) = split_inbox(
+        let Inbox { waiting: needs, fresh, older, .. } = split_inbox(
             all.iter(),
+            &[],
             |_| false,
             |_| false,
             |s| s.id == "active-old",
@@ -392,6 +431,18 @@ mod tests {
         assert!(needs.is_empty());
         assert_eq!(fresh.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["latest-old", "active-old"]);
         assert_eq!(older.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["quiet-old"]);
+    }
+
+    #[test]
+    fn pinned_stay_on_top_in_pin_order_whatever_they_do() {
+        let now = 10.0 * super::DAY_MS;
+        let all = [session("new", now, now), session("old", 0.0, 0.0), session("waits", now, now), session("talk", now, now)];
+        let pins = ["waits", "gone", "old"].map(str::to_owned);
+        let inbox = split_inbox(all.iter(), &pins, |s| s.id == "waits", |s| s.id == "talk", |_| false, now);
+        let ids = |v: &[&SessionInfo]| v.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(&inbox.pinned), ["waits", "old"]);
+        assert_eq!(ids(&inbox.fresh), ["new"]);
+        assert!(inbox.waiting.is_empty() && inbox.older.is_empty());
     }
 
     #[test]

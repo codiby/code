@@ -109,6 +109,9 @@ pub struct Prefs {
     pub groups: HashMap<String, Group>,
     pub map: HashMap<String, String>,
     pub pinned: Vec<String>,
+    /// Sessions pinned in the Inbox (`inboxPinnedSessionIds`), in pin order. Its
+    /// own list: a Space's pins do not show in the Inbox, nor these in a Space.
+    pub inbox_pinned: Vec<String>,
     pub group_order: HashMap<String, Vec<String>>,
     pub projects: Vec<Project>,
     pub hosts: Hosts,
@@ -149,11 +152,11 @@ impl Prefs {
             .and_then(Value::as_object)
             .map(|m| m.iter().filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned()))).collect())
             .unwrap_or_default();
-        let pinned = p
-            .get("pinnedSessionIds")
-            .and_then(Value::as_array)
-            .map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect())
-            .unwrap_or_default();
+        let ids = |key: &str| -> Vec<String> {
+            p.get(key).and_then(Value::as_array).map(|a| a.iter().filter_map(|v| v.as_str().map(str::to_owned)).collect()).unwrap_or_default()
+        };
+        let pinned = ids("pinnedSessionIds");
+        let inbox_pinned = ids("inboxPinnedSessionIds");
         let group_order = p
             .get("groupOrder")
             .and_then(Value::as_object)
@@ -193,7 +196,7 @@ impl Prefs {
             })
             .unwrap_or_default();
         projects.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-        Prefs { groups, map, pinned, group_order, projects, hosts: Hosts::default() }
+        Prefs { groups, map, pinned, inbox_pinned, group_order, projects, hosts: Hosts::default() }
     }
 
     /// True when `candidate` is `ancestor` or a descendant of `ancestor`.

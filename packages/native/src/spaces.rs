@@ -697,6 +697,30 @@ impl CodibyApp {
         cx.notify();
     }
 
+    /// Pins or unpins a session in the Inbox only (`inboxPinnedSessionIds`).
+    pub(crate) fn toggle_inbox_pin(&mut self, session_id: &str, cx: &mut Context<Self>) {
+        let Some(prefs) = self.prefs.as_mut() else { return };
+        if let Some(pos) = prefs.inbox_pinned.iter().position(|id| id == session_id) {
+            prefs.inbox_pinned.remove(pos);
+        } else {
+            prefs.inbox_pinned.push(session_id.to_owned());
+        }
+        let port = api::server_port();
+        let body = json!({ "inboxPinnedSessionIds": prefs.inbox_pinned });
+        cx.background_executor()
+            .spawn(async move {
+                if let Err(e) = api::send_json(port, "POST", "/preferences/update", &body) {
+                    eprintln!("codiby: pin in inbox: {e}");
+                }
+            })
+            .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn is_inbox_pinned(&self, session_id: &str) -> bool {
+        self.prefs.as_ref().is_some_and(|p| p.inbox_pinned.iter().any(|id| id == session_id))
+    }
+
     /// Returns idle unpinned Today sessions in the active Space that "Clear" can archive.
     pub(crate) fn clearable_today_sessions(&self) -> Vec<(String, u16)> {
         let Some(sec) = self.active_space_section() else { return Vec::new() };
@@ -1003,7 +1027,7 @@ impl CodibyApp {
         group_targets.sort_by(|a, b| a.1.to_lowercase().cmp(&b.1.to_lowercase()));
         group_targets.truncate(6);
         let menu_w = 196.;
-        let menu_h = 260. + (group_targets.len() as f32) * 24.;
+        let menu_h = 290. + (group_targets.len() as f32) * 24.;
         let x = f32::from(menu.pos.x).clamp(8., (f32::from(vp.width) - menu_w - 8.).max(8.));
         let y = f32::from(menu.pos.y).clamp(8., (f32::from(vp.height) - menu_h - 8.).max(8.));
 
@@ -1050,6 +1074,15 @@ impl CodibyApp {
             .gap(px(2.))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+            // Opened from the Inbox: its own pin, apart from the Space's.
+            .when(self.spaces.active.is_none(), |d| {
+                let sid = menu.session_id.clone();
+                let label = if self.is_inbox_pinned(&sid) { "Unpin from Inbox" } else { "Pin in Inbox" };
+                d.child(item("ctx-inbox-pin", IconName::Pin, label, false).on_click(cx.listener(move |this, _, _, cx| {
+                    this.spaces.session_menu = None;
+                    this.toggle_inbox_pin(&sid, cx);
+                })))
+            })
             .child(item("ctx-rename", IconName::Pencil, "Rename", false).on_click(cx.listener(move |this, _, window, cx| {
                 this.start_rename_session(sid_rename.clone(), window, cx);
             })))
