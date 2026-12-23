@@ -46,6 +46,19 @@ pub fn chat(queued: bool) -> Chat {
     c.apply_message(msg(json!({"id": "r1", "role": "assistant", "isToolResult": true, "toolUseId": "t1", "seq": 3,
         "content": json!([{"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": wide}},
                           {"type": "text", "text": "header.png (900x260)"}]).to_string()})));
+    // One question answered as Claude writes it, two as the bridge does.
+    let one = json!({"questions": [{"question": "The header is shared with the board. Fix it for both?", "header": "Scope", "multiSelect": false, "options": [
+        {"label": "Both (Recommended)", "description": "One change in the shared panel; the board gets the same header."},
+        {"label": "Only this page", "description": "A copy of the header for this page, to keep in step by hand."}]}]});
+    c.apply_message(msg(json!({"id": "k1", "role": "assistant", "content": "", "toolName": "AskUserQuestion", "toolInput": one, "seq": 3})));
+    c.apply_message(msg(json!({"id": "kr1", "role": "assistant", "isToolResult": true, "toolUseId": "k1", "seq": 3,
+        "content": "Your questions have been answered: \"The header is shared with the board. Fix it for both?\"=\"Both (Recommended)\". You can now continue with these answers in mind."})));
+    let two = json!({"questions": [
+        {"question": "Which browsers?", "header": "Browsers", "multiSelect": true, "options": [{"label": "Chrome"}, {"label": "Safari"}, {"label": "Firefox"}]},
+        {"question": "When?", "header": "Release", "options": [{"label": "Today"}, {"label": "Next week"}]}]});
+    c.apply_message(msg(json!({"id": "k2", "role": "assistant", "content": "", "toolName": "AskUserQuestion", "toolInput": two, "seq": 3})));
+    c.apply_message(msg(json!({"id": "kr2", "role": "assistant", "isToolResult": true, "toolUseId": "k2", "seq": 3,
+        "content": json!({"answers": {"Which browsers?": "Chrome, Safari", "When?": "Friday, after the demo"}}).to_string()})));
     let reply = "The header is `position: sticky` inside a container with `overflow: hidden`, so it sticks to the wrong box. Moving the overflow to the inner list fixes it.";
     c.apply_partial_text(reply.into());
     c.apply_message(msg(json!({"id": "a1", "role": "assistant", "content": reply, "seq": 4})));

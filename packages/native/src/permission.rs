@@ -8,8 +8,10 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use serde_json::{Value, json};
 
+use gpui_kit::assets::IconName;
 use crate::app::CodibyApp;
 use crate::theme;
+use crate::ui::icon;
 
 // Tailwind v4 accents; the light theme shifts them like global.css does.
 fn green_400() -> Rgba { theme::green_400() }
@@ -330,9 +332,190 @@ impl CodibyApp {
     }
 }
 
+/// The answer to each question, in order, read from the call's result: the
+/// bridge writes `{"answers": {question: answer}}`, Claude a sentence with
+/// `"question"="answer"` pairs. A question left unanswered gives `None`.
+fn answers(questions: &[Value], result: &str) -> Vec<Option<String>> {
+    let texts: Vec<&str> = questions.iter().map(|q| q.get("question").and_then(Value::as_str).unwrap_or_default()).collect();
+    if let Some(map) = serde_json::from_str::<Value>(result).ok().and_then(|v| v.get("answers").cloned()) {
+        return texts
+            .iter()
+            .map(|t| match map.get(*t)? {
+                Value::String(s) => Some(s.clone()),
+                Value::Array(a) => Some(a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")),
+                _ => None,
+            })
+            .collect();
+    }
+    let marks: Vec<String> = texts.iter().map(|t| format!("\"{t}\"=\"")).collect();
+    marks
+        .iter()
+        .map(|mark| {
+            let rest = &result[result.find(mark.as_str())? + mark.len()..];
+            // The answer may be free text with quotes in it, so it ends where
+            // what follows it begins, not at the first quote.
+            let end = marks
+                .iter()
+                .filter_map(|m| rest.find(&format!("\", {m}")))
+                .chain(rest.find("\". You can now"))
+                .chain(rest.find("\" selected preview:"))
+                .chain(rest.find("\" user notes:"))
+                .min()
+                .or_else(|| rest.rfind('"'))?;
+            Some(rest[..end].to_owned())
+        })
+        .collect()
+}
+
+/// Which of `labels` an answer picked, and what it says besides them (a typed
+/// answer). Several picks come joined with commas.
+fn split_answer(answer: &str, labels: &[&str], multi: bool) -> (Vec<bool>, Option<String>) {
+    if let Some(i) = labels.iter().position(|l| *l == answer) {
+        return ((0..labels.len()).map(|k| k == i).collect(), None);
+    }
+    let mut picked = vec![false; labels.len()];
+    let mut rest = format!(", {answer}, ");
+    if multi {
+        for (i, l) in labels.iter().enumerate().filter(|(_, l)| !l.is_empty()) {
+            let piece = format!(", {l}, ");
+            if rest.contains(&piece) {
+                picked[i] = true;
+                rest = rest.replacen(&piece, ", ", 1);
+            }
+        }
+    }
+    let rest = rest.trim_matches([',', ' ']).to_owned();
+    (picked, (!rest.is_empty()).then_some(rest))
+}
+
+/// An `AskUserQuestion` call in the thread: one line with what was answered,
+/// and on click every question with its options, the chosen ones marked.
+/// `None` when the input is not a list of questions.
+pub(crate) fn question_row(
+    id: &str,
+    input: Option<&Value>,
+    result: Option<(String, bool)>,
+    open: bool,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Option<AnyElement> {
+    let questions = input?.get("questions")?.as_array().filter(|q| !q.is_empty())?;
+    let (text, failed) = result.unwrap_or_default();
+    let given = if failed { vec![None; questions.len()] } else { answers(questions, &text) };
+    let field = |v: &Value, k: &str| v.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+
+    let summary = given.iter().flatten().cloned().collect::<Vec<_>>().join(" · ");
+    let answered = !summary.is_empty();
+    let title = match questions.as_slice() {
+        [q] if !field(q, "header").is_empty() => field(q, "header"),
+        [_] => "Question".to_owned(),
+        many => format!("{} questions", many.len()),
+    };
+    let row = div()
+        .id(SharedString::from(format!("question-{id}")))
+        .w_full()
+        .py(px(3.))
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(toggle)
+        .child(icon(if open { IconName::ChevronDown } else { IconName::ChevronRight }, 12., theme::zinc_600()))
+        .child(div().flex_none().font_weight(FontWeight::MEDIUM).text_color(theme::zinc_400()).child(title))
+        .when(!open, |d| {
+            d.when(answered, |d| d.child(icon(IconName::Check, 12., violet_400()))).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(if answered { theme::zinc_200() } else { theme::zinc_500() })
+                    .child(if answered { summary } else { field(&questions[0], "question") }),
+            )
+        });
+    let mut col = div().w_full().flex().flex_col().child(row);
+    if !open {
+        return Some(col.into_any_element());
+    }
+
+    let mut card = div()
+        .ml(px(18.))
+        .mt(px(2.))
+        .mb(px(4.))
+        .p(px(12.))
+        .flex()
+        .flex_col()
+        .gap(px(14.))
+        .rounded(px(8.))
+        .border_1()
+        .border_color(theme::border())
+        .bg(theme::surface());
+    for (q, answer) in questions.iter().zip(&given) {
+        let options = q.get("options").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_default();
+        let labels: Vec<&str> = options.iter().map(|o| o.get("label").and_then(Value::as_str).unwrap_or_default()).collect();
+        let multi = q.get("multiSelect").and_then(Value::as_bool).unwrap_or(false);
+        let (picked, typed) = match answer {
+            Some(a) => split_answer(a, &labels, multi),
+            None => (vec![false; labels.len()], None),
+        };
+        let mut block = div().w_full().flex().flex_col().gap(px(6.));
+        let header = field(q, "header");
+        if questions.len() > 1 && !header.is_empty() {
+            block = block.child(div().text_size(px(10.)).font_weight(FontWeight::SEMIBOLD).text_color(violet_300()).child(header.to_uppercase()));
+        }
+        block = block.child(div().w_full().mb(px(2.)).text_size(px(13.)).line_height(px(19.)).text_color(theme::zinc_200()).child(field(q, "question")));
+        for (o, on) in options.iter().zip(picked) {
+            block = block.child(option_row(field(o, "label"), field(o, "description"), on));
+        }
+        if let Some(t) = typed {
+            block = block.child(option_row(t, String::new(), true));
+        }
+        card = card.child(block);
+    }
+    // Dismissed, or a result this cannot read: its own words.
+    if !answered && !text.trim().is_empty() {
+        card = card.child(
+            div()
+                .w_full()
+                .text_size(px(12.))
+                .text_color(if failed { theme::red_400() } else { theme::zinc_400() })
+                .child(text.trim().chars().take(1000).collect::<String>()),
+        );
+    }
+    col = col.child(card);
+    Some(col.into_any_element())
+}
+
+fn option_row(label: String, description: String, on: bool) -> Div {
+    div()
+        .w_full()
+        .px(px(10.))
+        .py(px(6.))
+        .flex()
+        .items_start()
+        .gap(px(8.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(if on { violet_400().opacity(0.6) } else { theme::border() })
+        .when(on, |d| d.bg(violet_400().opacity(0.1)))
+        .child(div().flex_none().w(px(12.)).pt(px(3.)).when(on, |d| d.child(icon(IconName::Check, 12., violet_400()))))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_size(px(12.)).text_color(if on { theme::zinc_200() } else { theme::zinc_500() }).child(label))
+                .when(!description.is_empty(), |d| {
+                    d.child(div().text_size(px(11.)).text_color(if on { theme::zinc_400() } else { theme::zinc_600() }).child(description))
+                }),
+        )
+}
+
 #[cfg(test)]
 mod tests {
-    use super::PermRequest;
+    use super::{PermRequest, answers, split_answer};
     use serde_json::json;
 
     #[test]
@@ -341,5 +524,25 @@ mod tests {
         assert_eq!((r.request_id.as_str(), r.tool_name.as_str()), ("r1", "Bash"));
         assert_eq!(r.input["command"], "ls");
         assert!(PermRequest::parse(&json!({"toolName": "Bash"})).is_none());
+    }
+
+    #[test]
+    fn answers_are_read_from_both_result_shapes() {
+        let qs = [json!({"question": "Push it?"}), json!({"question": "Which \"env\"?"}), json!({"question": "Skipped?"})];
+        let want = vec![Some("Yes, all".to_owned()), Some("the \"new\" one, please".to_owned()), None];
+        let said = "Your questions have been answered: \"Push it?\"=\"Yes, all\", \"Which \"env\"?\"=\"the \"new\" one, please\". You can now continue with these answers in mind.";
+        assert_eq!(answers(&qs, said), want);
+        let wire = json!({"answers": {"Push it?": "Yes, all", "Which \"env\"?": "the \"new\" one, please"}}).to_string();
+        assert_eq!(answers(&qs, &wire), want);
+        assert_eq!(answers(&qs, "The user dismissed it"), vec![None, None, None]);
+    }
+
+    #[test]
+    fn an_answer_marks_its_options_and_keeps_typed_text() {
+        let labels = ["Yes, all", "No", "Later"];
+        assert_eq!(split_answer("Yes, all", &labels, false), (vec![true, false, false], None));
+        assert_eq!(split_answer("Yes, all, Later", &labels, true), (vec![true, false, true], None));
+        assert_eq!(split_answer("No, and call me", &labels, true), (vec![false, true, false], Some("and call me".into())));
+        assert_eq!(split_answer("No, wait", &labels, false), (vec![false; 3], Some("No, wait".into())));
     }
 }

@@ -1420,7 +1420,7 @@ pub(crate) fn render_message_in_list(
             if let Some(bar) = mockup_write_row(m, result, open_mockup_fn(env)) {
                 bar
             } else {
-                tool_row_in_list(m, result, open_image(env), pane_list, window, cx).into_any_element()
+                tool_row_in_list(m, result, open_image(env), pane_list, window, cx)
             }
         }
         _ => assistant_text(&text, env.ctx(m.id.clone()), window, cx).into_any_element(),
@@ -1743,7 +1743,7 @@ fn tool_run_row(
     // A lone settled tool (e.g. [thought, tool]) reads clearer as itself than "Used 1 tool".
     if !running && tool_count == 1 {
         if let Some(m) = single_tool {
-            return tool_row_in_list(m, env.result_of(&m.id, all), open_image(env), Some(pane_list), window, cx).into_any_element();
+            return tool_row_in_list(m, env.result_of(&m.id, all), open_image(env), Some(pane_list), window, cx);
         }
     }
     let has_history = items.len() > 1 || !running;
@@ -1873,7 +1873,7 @@ fn tool_row_in_list(
     pane_list: Option<ListState>,
     _window: &mut Window,
     _cx: &mut App,
-) -> impl IntoElement {
+) -> AnyElement {
     // In the process-wide store: a row scrolled out of the list is dropped
     // with its element state, and must come back as the reader left it.
     let key = format!("tool-open:{}", m.id);
@@ -1882,6 +1882,20 @@ fn tool_row_in_list(
         cfg!(feature = "snapshot") && std::env::var_os("CODIBY_SNAPSHOT_TOOLS_OPEN").is_some()
     });
     let name = m.tool_name.clone().unwrap_or_default();
+    if name == "AskUserQuestion" {
+        let (key, list) = (key.clone(), pane_list.clone());
+        let toggle = move |_: &ClickEvent, window: &mut Window, _: &mut App| {
+            markdown::state::set(&key, Some(!open));
+            if let Some(list) = &list {
+                list.remeasure();
+            }
+            window.refresh();
+        };
+        let answer = result.map(|r| (r.text(), r.is_error));
+        if let Some(row) = crate::permission::question_row(&m.id, m.tool_input.as_ref(), answer, open, toggle) {
+            return row;
+        }
+    }
     let detail = m
         .tool_input
         .as_ref()
@@ -1929,7 +1943,7 @@ fn tool_row_in_list(
     if open {
         col = col.child(tool_details(&name, m.tool_input.as_ref(), result, open_image));
     }
-    col
+    col.into_any_element()
 }
 
 /// The expanded body: the input in the shape that reads best for the tool,
