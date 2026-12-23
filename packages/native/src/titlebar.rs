@@ -160,7 +160,7 @@ impl CodibyApp {
                         .cursor_pointer()
                         .child(icon(IconName::Search, 14., theme::zinc_500()))
                         .child(div().flex_1().text_size(px(12.5)).text_color(theme::zinc_500()).child("Jump or run…"))
-                        .child(kbd("⌘K")),
+                        .child(kbd(&crate::overlays::settings::chord_label("mod+k"))),
                 )
             })
             .child(

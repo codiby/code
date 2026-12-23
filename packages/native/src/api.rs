@@ -26,10 +26,10 @@ pub fn server_port() -> u16 {
     std::env::var("CODIBY_PORT")
         .ok()
         .or_else(|| {
-            let home = std::env::var("HOME").ok()?;
-            std::fs::read_to_string(format!("{home}/.codiby/server.port"))
+            let dir = crate::shell::codiby_dir();
+            std::fs::read_to_string(dir.join("server.port"))
                 .ok()
-                .or_else(|| std::fs::read_to_string(format!("{home}/.codiby/app-server.port")).ok())
+                .or_else(|| std::fs::read_to_string(dir.join("app-server.port")).ok())
         })
         .and_then(|s| s.trim().parse().ok())
         .unwrap_or(3111)

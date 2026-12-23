@@ -86,8 +86,7 @@ impl SuggestionsUi {
 }
 
 fn store_path() -> Option<PathBuf> {
-    let home = std::env::var("HOME").ok()?;
-    Some(PathBuf::from(home).join(".codiby").join("native-suggestions.json"))
+    Some(crate::shell::codiby_dir().join("native-suggestions.json"))
 }
 
 // ── Reading the transcript ─────────────────────────────────────────────────

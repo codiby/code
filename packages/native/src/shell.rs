@@ -30,8 +30,12 @@ static PENDING_OPEN_FILES: OnceLock<Mutex<Vec<PathBuf>>> = OnceLock::new();
 /// Tracks notified permission request IDs so we never spam duplicate alerts.
 static NOTIFIED_PERMS: OnceLock<Mutex<std::collections::HashSet<String>>> = OnceLock::new();
 
-fn home_dir() -> PathBuf {
-    std::env::var("HOME").map(PathBuf::from).unwrap_or_else(|_| PathBuf::from("/tmp"))
+pub(crate) fn home_dir() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
 }
 
 pub fn codiby_dir() -> PathBuf {
@@ -138,11 +142,17 @@ pub fn init_diagnostics() {
     }
 }
 
+#[cfg(unix)]
 fn sample_rss_mb() -> Option<u64> {
     let pid = std::process::id().to_string();
     let out = Command::new("ps").args(["-o", "rss=", "-p", &pid]).output().ok()?;
     let kb: u64 = String::from_utf8_lossy(&out.stdout).trim().parse().ok()?;
     Some(kb / 1024)
+}
+
+#[cfg(not(unix))]
+fn sample_rss_mb() -> Option<u64> {
+    None
 }
 
 // ── Single-instance lock ─────────────────────────────────────────────────────
@@ -243,8 +253,26 @@ fn find_bun_binary() -> Option<PathBuf> {
     None
 }
 
+#[cfg(target_os = "windows")]
+fn wsl_base_port() -> Option<u16> {
+    let local = std::env::var_os("LOCALAPPDATA")?;
+    let path = PathBuf::from(local).join("codiby-base").join("config.json");
+    let raw = fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    if v.get("base").and_then(Value::as_str) != Some("WSL") {
+        return None;
+    }
+    let port = v.get("port").and_then(Value::as_u64)?;
+    u16::try_from(port).ok().filter(|&p| p > 0)
+}
+
+#[cfg(not(target_os = "windows"))]
+fn wsl_base_port() -> Option<u16> {
+    None
+}
+
 /// Resolves an existing healthy bridge port (`CODIBY_PORT` → `server.port` →
-/// `app-server.port` → `3111`), or spawns the embedded Bun sidecar if bundled.
+/// `app-server.port` → WSL base port → `3111`), or spawns the embedded Bun sidecar if bundled.
 pub fn resolve_or_spawn_bridge() -> u16 {
     // 1. Explicit env override
     if let Some(p) = std::env::var("CODIBY_BRIDGE_PORT_OVERRIDE")
@@ -257,11 +285,12 @@ pub fn resolve_or_spawn_bridge() -> u16 {
         return p;
     }
 
-    // 2. Service port file (~/.codiby/server.port), app port file, then default 3111
+    // 2. Service port file (~/.codiby/server.port), app port file, WSL base port, then default 3111
     let dir = codiby_dir();
     for cand in [
         read_port_file(&dir.join("server.port")),
         read_port_file(&dir.join("app-server.port")),
+        wsl_base_port(),
         Some(3111u16),
     ]
     .into_iter()
@@ -281,8 +310,10 @@ pub fn resolve_or_spawn_bridge() -> u16 {
         return port;
     }
 
-    // Fallback to configured port file or 3111 (WS loop will keep retrying).
-    let fallback = read_port_file(&dir.join("server.port")).unwrap_or(3111);
+    // Fallback to configured port file, WSL base port, or 3111 (WS loop will keep retrying).
+    let fallback = read_port_file(&dir.join("server.port"))
+        .or_else(wsl_base_port)
+        .unwrap_or(3111);
     RESOLVED_PORT.store(fallback, Ordering::Relaxed);
     fallback
 }

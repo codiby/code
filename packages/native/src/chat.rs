@@ -1292,7 +1292,7 @@ impl CodibyApp {
                     if ev.keystroke.key == "escape" {
                         this.close_chat_find(window, cx);
                         cx.stop_propagation();
-                    } else if ev.keystroke.key == "g" && m.platform && !m.control && !m.alt {
+                    } else if ev.keystroke.key == "g" && m.secondary(cx) && !m.alt && !(cfg!(target_os = "macos") && m.control) {
                         this.step_chat_find(if m.shift { -1 } else { 1 }, cx);
                         cx.stop_propagation();
                     }

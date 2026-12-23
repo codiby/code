@@ -889,6 +889,104 @@ impl CodibyApp {
         let id = self.active.as_ref()?;
         self.sessions.iter().find(|s| &s.id == id)
     }
+    /// Custom client-side window titlebar on Windows/Linux: full drag strip
+    /// in the outer Space shell gradient + native-proportioned Min/Max/Close
+    /// controls wired to `WindowControlArea` (Windows 11 Snap Layouts & Aero Snap).
+    #[cfg(not(target_os = "macos"))]
+    fn render_window_titlebar(&self, window: &Window, _cx: &mut Context<Self>) -> Stateful<Div> {
+        use gpui_kit::assets::IconName;
+        use gpui_kit::component::Icon;
+        let pal = self.active_space_palette();
+        let is_windows = cfg!(target_os = "windows");
+        let maximized = window.is_maximized();
+
+        let ctrl_btn = |id: &'static str, glyph: IconName, area: WindowControlArea, close: bool| {
+            let hover_bg = if close { rgb(0xe81123).into() } else { pal.row_hover };
+            let hover_fg = if close { rgb(0xffffff).into() } else { theme::zinc_100() };
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_color(theme::zinc_300())
+                .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                .cursor_default()
+                .when(is_windows, |d| d.window_control_area(area))
+                .when(!is_windows, |d| {
+                    d.on_mouse_down(MouseButton::Left, |_, window, cx| {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                    })
+                    .on_click(move |_, window, cx| {
+                        cx.stop_propagation();
+                        match area {
+                            WindowControlArea::Min => window.minimize_window(),
+                            WindowControlArea::Max => window.zoom_window(),
+                            WindowControlArea::Close => window.remove_window(),
+                            _ => {}
+                        }
+                    })
+                })
+                .child(Icon::new(glyph).size(px(12.)))
+        };
+
+        div()
+            .id("window-titlebar")
+            .h(px(32.))
+            .w_full()
+            .flex_none()
+            .flex()
+            .flex_row()
+            .items_center()
+            .child(
+                div()
+                    .id("window-titlebar-drag")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .pl(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .window_control_area(WindowControlArea::Drag)
+                    .when(!is_windows, |d| {
+                        d.on_mouse_down(MouseButton::Left, |ev, window, _| {
+                            if ev.click_count == 2 {
+                                window.titlebar_double_click();
+                            } else {
+                                window.start_window_move();
+                            }
+                        })
+                    })
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme::zinc_400())
+                            .child("Codiby Code"),
+                    ),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .flex_none()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .child(ctrl_btn("win-min", IconName::WindowMinimize, WindowControlArea::Min, false))
+                    .child(ctrl_btn(
+                        "win-max",
+                        if maximized { IconName::WindowRestore } else { IconName::WindowMaximize },
+                        WindowControlArea::Max,
+                        false,
+                    ))
+                    .child(ctrl_btn("win-close", IconName::WindowClose, WindowControlArea::Close, true)),
+            )
+    }
+
 }
 
 impl Render for CodibyApp {
@@ -1034,13 +1132,27 @@ impl Render for CodibyApp {
             ))
             .font_family(theme::FONT_SANS)
             .text_color(theme::zinc_100())
+            .flex()
+            .flex_col()
+            .children({
+                #[cfg(not(target_os = "macos"))]
+                {
+                    Some(self.render_window_titlebar(window, cx))
+                }
+                #[cfg(target_os = "macos")]
+                {
+                    None::<Stateful<Div>>
+                }
+            })
             .child(
                 div()
                     .relative()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .flex()
                     .flex_row()
-                    .pt(px(8.))
+                    .pt(px(if cfg!(target_os = "macos") { 8. } else { 0. }))
                     .pr(px(if side_rail.is_some() { 0. } else { 8. }))
                     .pb(px(8.))
                     .pl(px(left_pad))

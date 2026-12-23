@@ -29,7 +29,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("r", ReplyToSelection, Some(BAR_CONTEXT)),
         KeyBinding::new("c", CommentOnSelection, Some(BAR_CONTEXT)),
-        KeyBinding::new("cmd-c", CopySelection, Some(BAR_CONTEXT)),
+        KeyBinding::new(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, CopySelection, Some(BAR_CONTEXT)),
         KeyBinding::new("escape", DismissSelection, Some(BAR_CONTEXT)),
     ]);
 }
@@ -331,7 +331,7 @@ impl CodibyApp {
                             inset: false,
                         }])
                         .child(
-                            bar_button("sel-copy", "⌘C")
+                            bar_button("sel-copy", if cfg!(target_os = "macos") { "⌘C" } else { "Ctrl+C" })
                                 .child(if copied { icon(IconName::Check, 13., theme::emerald_400()) } else { icon(IconName::Copy, 13., theme::zinc_400()) })
                                 .child(if copied { "Copied" } else { "Copy" })
                                 .on_click(cx.listener(|this, _, window, cx| this.copy_selection(window, cx))),

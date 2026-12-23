@@ -271,7 +271,7 @@ impl CodibyApp {
             // ⌘O is Open File elsewhere; while this menu is open it opens the picker.
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 let k = &ev.keystroke;
-                if k.key == "o" && k.modifiers.platform && !k.modifiers.shift && !k.modifiers.alt {
+                if k.key == "o" && k.modifiers.secondary(cx) && !k.modifiers.shift && !k.modifiers.alt {
                     this.open_folder_picker(window, cx);
                     cx.stop_propagation();
                 } else if k.key == "escape" {
@@ -328,9 +328,13 @@ impl CodibyApp {
                         .flex()
                         .flex_col()
                         .child(div().font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child("Open folder…"))
-                        .child(div().truncate().text_size(px(11.5)).text_color(theme::zinc_500()).child("Browse this Mac or a remote host")),
+                        .child(div().truncate().text_size(px(11.5)).text_color(theme::zinc_500()).child(if cfg!(target_os = "macos") {
+                            "Browse this Mac or a remote host"
+                        } else {
+                            "Browse this computer or a remote host"
+                        })),
                 )
-                .child(div().flex_none().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child("⌘O")),
+                .child(div().flex_none().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(crate::overlays::settings::chord_label("mod+o"))),
         );
         list = list.child(div().my(px(5.)).mx(px(4.)).h(px(1.)).bg(theme::border()));
         list = list.child(

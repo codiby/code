@@ -87,7 +87,7 @@ impl CodibyApp {
         let sidebar_top = div()
             .id("sidebar-top")
             .h(px(28.))
-            .pl(px(74.))
+            .pl(px(if cfg!(target_os = "macos") { 74. } else { 10. }))
             .pr(px(10.))
             .flex()
             .items_center()
@@ -130,7 +130,7 @@ impl CodibyApp {
             }))
             .child(icon(IconName::Search, 13., theme::zinc_400()))
             .child(div().flex_1().min_w_0().truncate().text_size(px(12.)).text_color(theme::zinc_400()).child("Jump or run…"))
-            .child(crate::ui::kbd("⌘K"));
+            .child(crate::ui::kbd(&crate::overlays::settings::chord_label("mod+k")));
 
         // 2. Global Favorites Grid (always visible across every Space).
         let fav_tile = |id: &'static str, glyph: IconName, label: &'static str, view: NavView, badge: Option<AnyElement>| {

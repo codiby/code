@@ -364,7 +364,15 @@ impl CodibyApp {
             let res = cx.background_executor().spawn(async move { api::send_json(port, "POST", &path, &body) }).await;
             match res {
                 Ok(v) => {
-                    let Some(info) = v.get("terminal").and_then(|t| serde_json::from_value::<TermInfo>(t.clone()).ok()) else { return };
+                    let Some(info) = v.get("terminal").and_then(|t| serde_json::from_value::<TermInfo>(t.clone()).ok()) else {
+                        let _ = this.update(cx, |this, cx| {
+                            if this.slot_terms(&session_id, crate::dock::Slot::Panel).is_empty() {
+                                this.terminals.open.remove(&session_id);
+                                cx.notify();
+                            }
+                        });
+                        return;
+                    };
                     let _ = this.update(cx, |this, cx| {
                         let list = this.terminals.lists.entry(session_id.clone()).or_default();
                         let id = info.proc_id.clone();
@@ -374,7 +382,16 @@ impl CodibyApp {
                         this.show_terminal(&session_id, &id, cx);
                     });
                 }
-                Err(e) => eprintln!("codiby: create terminal: {e}"),
+                Err(e) => {
+                    crate::shell::log_main(&format!("create terminal failed for {session_id}: {e}"));
+                    eprintln!("codiby: create terminal: {e}");
+                    let _ = this.update(cx, |this, cx| {
+                        if this.slot_terms(&session_id, crate::dock::Slot::Panel).is_empty() {
+                            this.terminals.open.remove(&session_id);
+                            cx.notify();
+                        }
+                    });
+                }
             }
         })
         .detach();

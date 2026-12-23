@@ -44,7 +44,11 @@ pub(crate) const TOGGLES: &[(&str, bool, &str, &str)] = &[
         "interruptOnSend",
         true,
         "Interrupt the agent when sending a new message",
-        "If the agent is still working when you hit Enter, cancel the current turn and send your message right away. Off: the message waits in a queue and ships once the current turn finishes. Press ⌘↵ or Option+↵ anytime to queue without interrupting.",
+        if cfg!(target_os = "macos") {
+            "If the agent is still working when you hit Enter, cancel the current turn and send your message right away. Off: the message waits in a queue and ships once the current turn finishes. Press ⌘↵ or Option+↵ anytime to queue without interrupting."
+        } else {
+            "If the agent is still working when you hit Enter, cancel the current turn and send your message right away. Off: the message waits in a queue and ships once the current turn finishes. Press Ctrl+Enter or Alt+Enter anytime to queue without interrupting."
+        },
     ),
     (
         "disposableOpenOnFirstReply",
@@ -90,24 +94,43 @@ pub(crate) const COMMANDS: &[(&str, &str, &str, Option<&str>)] = &[
     ("sidebar-processes", "Show Processes Card", "Sidebar", None),
 ];
 
-/// `mod+shift+k` → `⌘⇧K`, the way the web editor shows chords on macOS.
+/// `mod+shift+k` → `⌘⇧K` on macOS, `Ctrl+Shift+K` on Windows/Linux.
 pub(crate) fn chord_label(chord: &str) -> String {
-    chord
-        .split('+')
-        .map(|seg| match seg {
-            "mod" => "⌘".to_string(),
-            "alt" => "⌥".to_string(),
-            "shift" => "⇧".to_string(),
-            "ctrl" => "⌃".to_string(),
-            "enter" => "↵".to_string(),
-            "escape" => "Esc".to_string(),
-            k if k.chars().count() == 1 => k.to_uppercase(),
-            k => {
-                let mut c = k.chars();
-                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
-            }
-        })
-        .collect()
+    if cfg!(target_os = "macos") {
+        chord
+            .split('+')
+            .map(|seg| match seg {
+                "mod" => "⌘".to_string(),
+                "alt" => "⌥".to_string(),
+                "shift" => "⇧".to_string(),
+                "ctrl" => "⌃".to_string(),
+                "enter" => "↵".to_string(),
+                "escape" => "Esc".to_string(),
+                k if k.chars().count() == 1 => k.to_uppercase(),
+                k => {
+                    let mut c = k.chars();
+                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                }
+            })
+            .collect()
+    } else {
+        chord
+            .split('+')
+            .map(|seg| match seg {
+                "mod" | "ctrl" => "Ctrl".to_string(),
+                "alt" => "Alt".to_string(),
+                "shift" => "Shift".to_string(),
+                "enter" => "Enter".to_string(),
+                "escape" => "Esc".to_string(),
+                k if k.chars().count() == 1 => k.to_uppercase(),
+                k => {
+                    let mut c = k.chars();
+                    c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("+")
+    }
 }
 
 impl CodibyApp {
@@ -630,8 +653,14 @@ mod tests {
 
     #[test]
     fn chords_render_mac_style() {
-        assert_eq!(chord_label("mod+k"), "⌘K");
-        assert_eq!(chord_label("mod+shift+enter"), "⌘⇧↵");
-        assert_eq!(chord_label("alt+f"), "⌥F");
+        if cfg!(target_os = "macos") {
+            assert_eq!(chord_label("mod+k"), "⌘K");
+            assert_eq!(chord_label("mod+shift+enter"), "⌘⇧↵");
+            assert_eq!(chord_label("alt+f"), "⌥F");
+        } else {
+            assert_eq!(chord_label("mod+k"), "Ctrl+K");
+            assert_eq!(chord_label("mod+shift+enter"), "Ctrl+Shift+Enter");
+            assert_eq!(chord_label("alt+f"), "Alt+F");
+        }
     }
 }

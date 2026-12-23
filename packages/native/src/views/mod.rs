@@ -111,7 +111,7 @@ pub(crate) fn model_label(id: Option<&str>) -> String {
     }
 }
 
-/// Broken-down local time (no tz crate: `localtime_r` does the work).
+/// Broken-down local time.
 pub(crate) struct LocalTime {
     pub month: i32,
     pub mday: i32,
@@ -121,27 +121,17 @@ pub(crate) struct LocalTime {
 }
 
 pub(crate) fn local_time(secs: i64) -> LocalTime {
-    #[repr(C)]
-    struct Tm {
-        tm_sec: i32,
-        tm_min: i32,
-        tm_hour: i32,
-        tm_mday: i32,
-        tm_mon: i32,
-        tm_year: i32,
-        tm_wday: i32,
-        tm_yday: i32,
-        tm_isdst: i32,
-        tm_gmtoff: std::ffi::c_long,
-        tm_zone: *const std::ffi::c_char,
+    use chrono::{Datelike as _, Local, TimeZone as _, Timelike as _};
+    let Some(dt) = Local.timestamp_opt(secs, 0).single() else {
+        return LocalTime { month: 0, mday: 1, wday: 0, hour: 0, min: 0 };
+    };
+    LocalTime {
+        month: dt.month0() as i32,
+        mday: dt.day() as i32,
+        wday: dt.weekday().num_days_from_sunday() as i32,
+        hour: dt.hour() as i32,
+        min: dt.minute() as i32,
     }
-    unsafe extern "C" {
-        fn localtime_r(t: *const i64, out: *mut Tm) -> *mut Tm;
-    }
-    // SAFETY: `Tm` matches `struct tm` on macOS/Linux; localtime_r fills it.
-    let mut tm: Tm = unsafe { std::mem::zeroed() };
-    unsafe { localtime_r(&secs, &mut tm) };
-    LocalTime { month: tm.tm_mon, mday: tm.tm_mday, wday: tm.tm_wday, hour: tm.tm_hour, min: tm.tm_min }
 }
 
 pub(crate) const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];

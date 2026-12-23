@@ -48,8 +48,7 @@ fn drafts_store_path() -> Option<std::path::PathBuf> {
         let pb = std::path::PathBuf::from(p);
         return (!pb.as_os_str().is_empty()).then_some(pb);
     }
-    let home = std::env::var_os("HOME")?;
-    Some(std::path::PathBuf::from(home).join(".codiby").join("native-drafts.json"))
+    Some(crate::shell::codiby_dir().join("native-drafts.json"))
 }
 
 pub(crate) fn load_drafts_from_path(path: &std::path::Path) -> std::collections::HashMap<String, SessionDraft> {

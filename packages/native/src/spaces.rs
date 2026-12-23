@@ -1268,7 +1268,7 @@ impl CodibyApp {
                 )
                 .child(div().flex_1().text_size(px(12.5)).font_weight(FontWeight::MEDIUM).text_color(theme::zinc_100()).child("Inbox"))
                 .child(div().font_family(theme::FONT_MONO).text_size(px(10.5)).text_color(theme::zinc_500()).child(total_open.to_string()))
-                .child(crate::ui::kbd("⌃`")),
+                .child(crate::ui::kbd(if cfg!(target_os = "macos") { "⌃`" } else { "Ctrl+`" })),
         );
 
         for (i, sec) in self.space_sections().into_iter().enumerate() {
@@ -1277,7 +1277,7 @@ impl CodibyApp {
             let pal = palette_for(Some(swatch));
             let act = self.space_activity(sec);
             let key = sec.key.clone();
-            let kbd_label = (i < 9).then(|| format!("⌃{}", i + 1));
+            let kbd_label = (i < 9).then(|| if cfg!(target_os = "macos") { format!("⌃{}", i + 1) } else { format!("Ctrl+{}", i + 1) });
             rows = rows.child(
                 div()
                     .id(SharedString::from(format!("sw-space-{}", sec.key)))

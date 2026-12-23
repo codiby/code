@@ -1,3 +1,4 @@
+#![cfg_attr(all(target_os = "windows", not(debug_assertions)), windows_subsystem = "windows")]
 //! Codiby Code, native shell. Talks to the same bridge server the Electron
 //! app embeds (`server.js` on port 3111) and redraws its UI with GPUI.
 
@@ -99,7 +100,15 @@ fn open_main_window(cx: &mut App) -> (AnyWindowHandle, Entity<app::CodibyApp>) {
     #[cfg(not(feature = "snapshot"))]
     let window_bounds = WindowBounds::Windowed(bounds);
     let mut tb = TitleBar::title_bar_options();
-    tb.traffic_light_position = Some(point(px(14.), px(16.)));
+    #[cfg(target_os = "macos")]
+    {
+        tb.traffic_light_position = Some(point(px(14.), px(16.)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        tb.title = Some("Codiby Code".into());
+        tb.traffic_light_position = None;
+    }
     let options = WindowOptions {
         window_bounds: Some(window_bounds),
         titlebar: Some(tb),

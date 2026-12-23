@@ -191,8 +191,7 @@ fn layout_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("CODIBY_LAYOUT_FILE") {
         return Some(PathBuf::from(p));
     }
-    let home = std::env::var_os("HOME")?;
-    Some(PathBuf::from(home).join(".codiby").join("native-layout.json"))
+    Some(crate::shell::codiby_dir().join("native-layout.json"))
 }
 
 fn num(map: &Map<String, Value>, key: &str) -> Option<f32> {

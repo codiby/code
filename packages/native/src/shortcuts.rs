@@ -82,14 +82,17 @@ pub(crate) const COMPOSER: &str = "Composer";
 /// window-wide commands bound to the same chord (⌘⇧E).
 const IN_COMPOSER: &str = "Composer > Input";
 
+/// Primary platform modifier for GPUI keystroke strings: `cmd` on macOS, `ctrl` on Windows/Linux.
+pub(crate) const PRIMARY_MOD: &str = if cfg!(target_os = "macos") { "cmd" } else { "ctrl" };
+
 /// A chord of `lib/keybindings.ts` (`mod+shift+b`) as a GPUI keystroke
-/// (`cmd-shift-b`); `None` for an empty one. A key GPUI can't parse is
-/// skipped when it is bound.
+/// (`cmd-shift-b` on macOS, `ctrl-shift-b` on Windows/Linux); `None` for an empty one.
+/// A key GPUI can't parse is skipped when it is bound.
 pub(crate) fn gpui_chord(chord: &str) -> Option<String> {
     let parts: Vec<String> = chord
         .split('+')
         .map(|seg| match seg {
-            "mod" => "cmd".to_owned(),
+            "mod" => PRIMARY_MOD.to_owned(),
             "arrowup" => "up".to_owned(),
             "arrowdown" => "down".to_owned(),
             "arrowleft" => "left".to_owned(),
@@ -194,14 +197,13 @@ fn bind_static_keys(cx: &mut App) {
         // The session switcher keys (`ChatApp.tsx`); the real Ctrl, not Cmd.
         KeyBinding::new("ctrl-tab", NextSession, None),
         KeyBinding::new("ctrl-shift-tab", PreviousSession, None),
-        // Spaces / project scope shortcuts (Ctrl + key left of `1` across ANSI/ISO layouts,
-        // or Ctrl+0 = All Spaces; `⌃1`–`⌃9` = Space N).
+        // Spaces / project scope shortcuts (Ctrl + key left of `1` across ANSI/ISO layouts;
+        // `⌃1`–`⌃9` = Space N).
         KeyBinding::new("ctrl-`", SpaceAll, None),
         KeyBinding::new("ctrl-º", SpaceAll, None),
         KeyBinding::new("ctrl-°", SpaceAll, None),
         KeyBinding::new("ctrl-§", SpaceAll, None),
         KeyBinding::new("ctrl-|", SpaceAll, None),
-        KeyBinding::new("ctrl-0", SpaceAll, None),
         KeyBinding::new("ctrl-1", Space1, None),
         KeyBinding::new("ctrl-2", Space2, None),
         KeyBinding::new("ctrl-3", Space3, None),
@@ -211,10 +213,16 @@ fn bind_static_keys(cx: &mut App) {
         KeyBinding::new("ctrl-7", Space7, None),
         KeyBinding::new("ctrl-8", Space8, None),
         KeyBinding::new("ctrl-9", Space9, None),
-        KeyBinding::new("ctrl-cmd-right", NextSpace, None),
-        KeyBinding::new("ctrl-cmd-left", PrevSpace, None),
         // Shift+Tab cycles permission mode globally in a session (and in composer).
         KeyBinding::new("shift-tab", CyclePermissionMode, None),
+        KeyBinding::new("alt-enter", QueueMessage, Some(IN_COMPOSER)),
+    ]);
+
+    #[cfg(target_os = "macos")]
+    cx.bind_keys([
+        KeyBinding::new("ctrl-0", SpaceAll, None),
+        KeyBinding::new("ctrl-cmd-right", NextSpace, None),
+        KeyBinding::new("ctrl-cmd-left", PrevSpace, None),
         // Terminal clipboard & selection actions.
         KeyBinding::new("cmd-c", gpui_kit::component::input::Copy, Some("Terminal")),
         KeyBinding::new("cmd-v", gpui_kit::component::input::Paste, Some("Terminal")),
@@ -224,7 +232,6 @@ fn bind_static_keys(cx: &mut App) {
         KeyBinding::new("cmd-t", NewSplitSession, Some("!Terminal")),
         // Composer keys (`ChatComposer.tsx` handleChatKeyDown).
         KeyBinding::new("cmd-enter", QueueMessage, Some(IN_COMPOSER)),
-        KeyBinding::new("alt-enter", QueueMessage, Some(IN_COMPOSER)),
         KeyBinding::new("cmd-e", WrapInlineCode, Some(IN_COMPOSER)),
         KeyBinding::new("cmd-shift-e", WrapCodeBlock, Some(IN_COMPOSER)),
         // macOS standard Settings & menu shortcuts.
@@ -237,6 +244,30 @@ fn bind_static_keys(cx: &mut App) {
         KeyBinding::new("cmd-=", ZoomIn, None),
         KeyBinding::new("cmd--", ZoomOut, None),
         KeyBinding::new("cmd-0", ZoomReset, None),
+    ]);
+
+    #[cfg(not(target_os = "macos"))]
+    cx.bind_keys([
+        // Terminal clipboard & selection actions.
+        KeyBinding::new("ctrl-shift-c", gpui_kit::component::input::Copy, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-v", gpui_kit::component::input::Paste, Some("Terminal")),
+        KeyBinding::new("ctrl-shift-a", gpui_kit::component::input::SelectAll, Some("Terminal")),
+        // Ctrl+0 is ZoomReset on Windows/Linux, so the Inbox uses Ctrl+` or Ctrl+Shift+0.
+        KeyBinding::new("ctrl-shift-0", SpaceAll, None),
+        KeyBinding::new("ctrl-alt-right", NextSpace, None),
+        KeyBinding::new("ctrl-alt-left", PrevSpace, None),
+        KeyBinding::new("ctrl-t", NewSplitSession, Some("!Terminal")),
+        KeyBinding::new("ctrl-enter", QueueMessage, Some(IN_COMPOSER)),
+        KeyBinding::new("ctrl-e", WrapInlineCode, Some(IN_COMPOSER)),
+        KeyBinding::new("ctrl-shift-e", WrapCodeBlock, Some(IN_COMPOSER)),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-q", Quit, None),
+        KeyBinding::new("alt-f4", Quit, None),
+        KeyBinding::new("f11", ToggleFullScreen, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ZoomReset, None),
     ]);
 }
 
@@ -545,6 +576,8 @@ impl CodibyApp {
                 let _ = std::fs::create_dir_all(&dir);
                 #[cfg(target_os = "macos")]
                 let _ = std::process::Command::new("open").arg(&dir).status();
+                #[cfg(target_os = "windows")]
+                let _ = std::process::Command::new("explorer").arg(&dir).status();
             }))
             .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
                 this.adjust_zoom(0.1, window, cx);
@@ -690,8 +723,8 @@ impl CodibyApp {
     /// Native "Save As…" dialog for downloading / exporting bytes (files, images).
     #[allow(dead_code)]
     pub(crate) fn save_file_as(&mut self, suggested_name: &str, bytes: Vec<u8>, cx: &mut Context<Self>) {
-        let dir = std::env::var("HOME").map(|h| format!("{h}/Downloads")).unwrap_or_else(|_| "/tmp".into());
-        let rx = cx.prompt_for_new_path(std::path::Path::new(&dir), Some(suggested_name));
+        let dir = crate::shell::home_dir().join("Downloads");
+        let rx = cx.prompt_for_new_path(&dir, Some(suggested_name));
         cx.spawn(async move |_, _| {
             if let Ok(Ok(Some(path))) = rx.await {
                 let _ = std::fs::write(path, bytes);
@@ -1042,21 +1075,21 @@ mod tests {
 
     #[test]
     fn chords_become_gpui_keystrokes() {
-        assert_eq!(gpui_chord("mod+shift+b").as_deref(), Some("cmd-shift-b"));
-        assert_eq!(gpui_chord("mod+shift+enter").as_deref(), Some("cmd-shift-enter"));
-        assert_eq!(gpui_chord("mod+alt+arrowup").as_deref(), Some("cmd-alt-up"));
+        assert_eq!(gpui_chord("mod+shift+b").as_deref(), Some(format!("{PRIMARY_MOD}-shift-b").as_str()));
+        assert_eq!(gpui_chord("mod+shift+enter").as_deref(), Some(format!("{PRIMARY_MOD}-shift-enter").as_str()));
+        assert_eq!(gpui_chord("mod+alt+arrowup").as_deref(), Some(format!("{PRIMARY_MOD}-alt-up").as_str()));
     }
 
     #[test]
     fn overrides_replace_or_unbind_defaults() {
         let o = serde_json::json!({"toggle-sidebar": "mod+alt+s", "command-palette": null});
         let chords = effective_chords(o.as_object().unwrap());
-        assert!(chords.contains(&("toggle-sidebar", "cmd-alt-s".into())));
+        assert!(chords.contains(&("toggle-sidebar", format!("{PRIMARY_MOD}-alt-s"))));
         assert!(!chords.iter().any(|(id, _)| *id == "command-palette"));
-        assert!(chords.contains(&("toggle-terminals", "cmd-j".into())));
-        // ⌘N is a new standalone session; New File moved to ⌥⌘N.
-        assert!(chords.contains(&("new-session", "cmd-n".into())));
-        assert!(chords.contains(&("new-file", "cmd-alt-n".into())));
+        assert!(chords.contains(&("toggle-terminals", format!("{PRIMARY_MOD}-j"))));
+        // Mod+N is a new standalone session; New File moved to Alt+Mod+N.
+        assert!(chords.contains(&("new-session", format!("{PRIMARY_MOD}-n"))));
+        assert!(chords.contains(&("new-file", format!("{PRIMARY_MOD}-alt-n"))));
         // Unbound by default and not overridden: no chord.
         assert!(!chords.iter().any(|(id, _)| *id == "clear-chat"));
     }
