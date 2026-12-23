@@ -27,11 +27,10 @@ const SCOPES: Record<string, HostScope> = {
   set_permission_mode: 'write',
   update_ui_state: 'write',
 
-  // A terminal runs whatever is typed into it, unsigned: never through the hub
-  // (commands from the hub are signed exec, POST /hub/exec).
-  terminal_attach: 'local',
-  terminal_input: 'local',
-  terminal_resize: 'local',
+  // Interactive PTY I/O over the hub; gated by the host's `terminals` permission (default true).
+  terminal_attach: 'terminals',
+  terminal_input: 'terminals',
+  terminal_resize: 'terminals',
 
   // Capabilities & port-forward replies from a remote desktop app through the hub.
   client_capabilities: 'control',

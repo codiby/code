@@ -11,7 +11,7 @@ afterAll(() => { rmSync(NODE_CONFIG_FILE, { force: true }); rmSync(HUB_KEY_FILE,
 
 describe('node config', () => {
   test('defaults to a host with the default permissions', () => {
-    expect(loadNodeConfig()).toEqual({ role: 'host', permissions: { read: true, write: true, control: true, exec: false }, trustedDevices: [] });
+    expect(loadNodeConfig()).toEqual({ role: 'host', permissions: { read: true, write: true, control: true, exec: false, terminals: true }, trustedDevices: [] });
   });
 
   test('saves, merges and removes the hub link', () => {

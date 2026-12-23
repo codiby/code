@@ -37,7 +37,7 @@ export function createHubLinkRouter(): Router {
     const body = await jsonObject<Partial<HostPermissions>>(c);
     if (!body) return json({ error: 'Body must be an object' }, 400);
     const patch: Partial<HostPermissions> = {};
-    for (const k of ['read', 'write', 'control', 'exec'] as const) if (typeof body[k] === 'boolean') patch[k] = body[k];
+    for (const k of ['read', 'write', 'control', 'exec', 'terminals'] as const) if (typeof body[k] === 'boolean') patch[k] = body[k];
     return json(updateHubPermissions(patch));
   });
 

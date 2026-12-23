@@ -64,6 +64,7 @@ Each host decides what the hub may do; the hub cannot override it.
 | `read` | Sessions, messages, status | on |
 | `write` | Create sessions, send messages, answer agent permission requests | on |
 | `control` | Update / restart the bridge | on |
+| `terminals` | Interactive PTY terminals over the hub | on |
 | `exec` | Arbitrary commands | with prior approval only |
 
 Every route gets a `scope` in its `RouteDoc` (read / write / control / exec /
@@ -73,7 +74,8 @@ OpenAPI spec (`x-codiby-scope`). GET defaults to `read` and the rest to
 `write`; `local` routes (pairing, tunnels, the vault, the hub link itself,
 anything behind `local-ui` or `loopback`) are never reachable through the hub.
 On the proxied `/ws`, each message type has its own scope
-(`link/ws-scope.ts`): terminals are `exec`, so they stay off until phase 4.
+(`link/ws-scope.ts`): terminals use the `terminals` permission (default on,
+can be disabled per host in `config.json`).
 
 ### Signed `exec`
 
@@ -94,8 +96,8 @@ builds it from the fields it shows. Requests live in `hub_approvals`
 `POST /hub/exec`. A host trusts the device keys the hub listed when it
 enrolled (`config.json` `trustedDevices`); `POST /hub/trust/refresh` on the
 host (owner, local) takes the hub's current ones after a new phone. Nonces are
-single-use. Terminals no longer go through the hub (they run unsigned input),
-so the `exec` permission means signed commands only.
+single-use. `exec` covers signed commands only; interactive terminals are
+controlled separately by the `terminals` permission.
 
 ## Host ↔ hub link (`WS /hub/link`)
 

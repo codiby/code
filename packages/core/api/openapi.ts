@@ -55,9 +55,9 @@ export interface RouteDoc {
  * Permission levels a host grants the hub, weakest first. `local` is not a
  * permission: a route with it is refused to any request from the hub.
  */
-export type HostScope = 'read' | 'write' | 'control' | 'exec' | 'local';
+export type HostScope = 'read' | 'write' | 'control' | 'exec' | 'terminals' | 'local';
 
-export const HOST_SCOPES: HostScope[] = ['read', 'write', 'control', 'exec', 'local'];
+export const HOST_SCOPES: HostScope[] = ['read', 'write', 'control', 'exec', 'terminals', 'local'];
 
 /** The scope a route needs: its doc's, or the default for its method. */
 export function routeScope(method: string, doc: RouteDoc | undefined): HostScope {

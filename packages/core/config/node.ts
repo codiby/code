@@ -21,7 +21,13 @@ export type NodeRole = 'host' | 'hub';
 export const PROVIDER_IDS = ['claude', 'codex', 'opencode', 'antigravity'] as const;
 export type ProviderId = typeof PROVIDER_IDS[number];
 
-const permissionsSchema = z.object({ read: z.boolean(), write: z.boolean(), control: z.boolean(), exec: z.boolean() });
+const permissionsSchema = z.object({
+  read: z.boolean(),
+  write: z.boolean(),
+  control: z.boolean(),
+  exec: z.boolean(),
+  terminals: z.boolean().default(true),
+});
 
 const nodeConfigSchema = z.object({
   role: z.enum(['host', 'hub']).default('host'),

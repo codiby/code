@@ -94,10 +94,20 @@ describe('hub link, end to end', () => {
     for (let i = 0; i < 50 && messages.filter((m) => m.type === 'sessions').length === before; i++) await Bun.sleep(50);
     expect(messages.filter((m) => m.type === 'sessions').length).toBe(before + 1);
 
-    // Terminals never go through the hub (commands from it are signed exec).
-    ws.send(JSON.stringify({ type: 'terminal_input', procId: 'x', data: 'ls\n' }));
+    // Local-only messages (like browser_response) never go through the hub.
+    ws.send(JSON.stringify({ type: 'browser_response', requestId: 'r1' }));
     for (let i = 0; i < 50 && !messages.some((m) => m.type === 'hub_refused'); i++) await Bun.sleep(50);
-    expect(messages.find((m) => m.type === 'hub_refused')).toMatchObject({ messageType: 'terminal_input', scope: 'local' });
+    expect(messages.find((m) => m.type === 'hub_refused')).toMatchObject({ messageType: 'browser_response', scope: 'local' });
+
+    // Terminals are allowed by default, and refused when the host turns `terminals` off.
+    expect((await hostPost(mac, '/hub/permissions/update', { terminals: false })).status).toBe(200);
+    const termDenied = await hubPost(`/hosts/${ids.mac}/api/sessions/nope/terminals`, {});
+    expect(termDenied.status).toBe(403);
+    expect(await termDenied.json()).toMatchObject({ scope: 'terminals' });
+    ws.send(JSON.stringify({ type: 'terminal_input', procId: 'x', data: 'ls\n' }));
+    for (let i = 0; i < 50 && !messages.some((m) => m.type === 'hub_refused' && m.messageType === 'terminal_input'); i++) await Bun.sleep(50);
+    expect(messages.find((m) => m.type === 'hub_refused' && m.messageType === 'terminal_input')).toMatchObject({ scope: 'terminals' });
+    expect((await hostPost(mac, '/hub/permissions/update', { terminals: true })).status).toBe(200);
     ws.close();
   });
 

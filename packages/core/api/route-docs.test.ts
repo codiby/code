@@ -66,7 +66,7 @@ describe('generated OpenAPI document', () => {
     expect(scope('POST /sessions')).toBe('write');
     expect(scope('GET /ws')).toBe('read');
     expect(scope('POST /host/update')).toBe('control');
-    expect(scope('POST /sessions/:id/terminals')).toBe('local');
+    expect(scope('POST /sessions/:id/terminals')).toBe('terminals');
     expect(scope('POST /hub/exec')).toBe('exec');
     expect(scope('ALL /mcp')).toBe('local');
     expect(scope('GET /mobile/pair')).toBe('local');

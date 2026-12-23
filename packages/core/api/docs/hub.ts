@@ -10,6 +10,7 @@ export const hostPermissions = z.object({
   write: z.boolean().describe('Create sessions, send messages, answer permission requests.'),
   control: z.boolean().describe('Update or restart the bridge.'),
   exec: z.boolean().describe('Arbitrary commands; needs a signed approval (phase 4).'),
+  terminals: z.boolean().default(true).describe('Interactive PTY terminals over the hub.'),
 });
 
 const memoryKind = z.enum(['preference', 'fact', 'decision', 'howto', 'person', 'note']);

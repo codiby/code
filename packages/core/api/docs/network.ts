@@ -383,8 +383,8 @@ export const networkDocs: RouteDocs = {
     response: z.object({ terminals: z.array(terminalInfo) }),
   },
   'POST /sessions/:id/terminals': {
-    // A terminal runs whatever is typed, unsigned: never through the hub (signed exec is /hub/exec).
-    scope: 'local',
+    // Interactive PTY over the hub; gated by the host's `terminals` permission (default true).
+    scope: 'terminals',
     tags: ['Terminals'],
     summary: 'Create a terminal (broadcasts terminal_created)',
     description: 'Every field is optional; `cwd` defaults to the session\'s. Answers 500 `{ error }` when the PTY cannot spawn.',
@@ -409,6 +409,7 @@ export const networkDocs: RouteDocs = {
     }),
   },
   'POST /sessions/:id/terminals/:procId/kill': {
+    scope: 'terminals',
     tags: ['Terminals'],
     summary: 'Kill a terminal (broadcasts terminal_removed)',
     response: ok,

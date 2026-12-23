@@ -56,18 +56,24 @@ describe('scopeLookup', () => {
 });
 
 describe('hostAllows', () => {
-  test('the defaults allow read, write and control but not exec', () => {
+  test('the defaults allow read, write, control and terminals, but not exec', () => {
     expect(hostAllows(DEFAULT_HOST_PERMISSIONS, 'read')).toBe(true);
     expect(hostAllows(DEFAULT_HOST_PERMISSIONS, 'write')).toBe(true);
     expect(hostAllows(DEFAULT_HOST_PERMISSIONS, 'control')).toBe(true);
+    expect(hostAllows(DEFAULT_HOST_PERMISSIONS, 'terminals')).toBe(true);
     expect(hostAllows(DEFAULT_HOST_PERMISSIONS, 'exec')).toBe(false);
   });
 
+  test('a host can disable terminals explicitly while legacy configs default to true', () => {
+    expect(hostAllows({ read: true, write: true, control: true, exec: false, terminals: false }, 'terminals')).toBe(false);
+    expect(hostAllows({ read: true, write: true, control: true, exec: false }, 'terminals')).toBe(true);
+  });
+
   test('local is never allowed, whatever the host grants', () => {
-    expect(hostAllows({ read: true, write: true, control: true, exec: true }, 'local')).toBe(false);
+    expect(hostAllows({ read: true, write: true, control: true, exec: true, terminals: true }, 'local')).toBe(false);
   });
 
   test('a read-only host refuses writes', () => {
-    expect(hostAllows({ read: true, write: false, control: false, exec: false }, 'write')).toBe(false);
+    expect(hostAllows({ read: true, write: false, control: false, exec: false, terminals: false }, 'write')).toBe(false);
   });
 });

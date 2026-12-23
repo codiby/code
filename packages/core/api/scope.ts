@@ -17,13 +17,15 @@ export interface HostPermissions {
   write: boolean;
   control: boolean;
   exec: boolean;
+  terminals?: boolean;
 }
 
-export const DEFAULT_HOST_PERMISSIONS: HostPermissions = { read: true, write: true, control: true, exec: false };
+export const DEFAULT_HOST_PERMISSIONS: HostPermissions = { read: true, write: true, control: true, exec: false, terminals: true };
 
 /** Whether `permissions` cover a route that needs `scope`. `local` never is. */
 export function hostAllows(permissions: HostPermissions, scope: HostScope): boolean {
   if (scope === 'local') return false;
+  if (scope === 'terminals') return permissions.terminals !== false;
   return permissions[scope] === true;
 }
 
