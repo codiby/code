@@ -27,6 +27,9 @@ test('a reply is read aloud without its markdown', () => {
 test('WhatsApp reads in plain words too', () => {
   expect(describeToolUse('mcp__codiby-code__whatsapp_sync_history', { jid: '521' })).toBe('Bringing older WhatsApp messages');
   expect(describeToolUse('mcp__codiby-code__whatsapp_send', { name: 'Esposita' })).toBe('Messaging Esposita on WhatsApp');
+  expect(describeApproval('mcp__codiby-code__whatsapp_send_media', { name: 'Esposita', jid: '521', path: '/tmp/a.jpg', caption: 'Mira' })).toEqual({
+    title: 'Send a file on WhatsApp to Esposita?', detail: '/tmp/a.jpg\nMira',
+  });
   expect(describeApproval('mcp__codiby-code__whatsapp_send', { name: 'Esposita', jid: '521', text: 'Llego en 20' })).toEqual({
     title: 'Send a WhatsApp message to Esposita?',
     detail: 'Llego en 20',

@@ -71,6 +71,22 @@ export function describeToolUse(name: string, input: Record<string, unknown> | n
       return 'Bringing older WhatsApp messages';
     case 'whatsapp_messages':
       return 'Reading a WhatsApp chat';
+    case 'whatsapp_send_media':
+      return str(args.name) ? `Sending ${str(args.name)} a file on WhatsApp` : 'Sending a file on WhatsApp';
+    case 'whatsapp_download_media':
+      return 'Getting a file from WhatsApp';
+    case 'whatsapp_groups':
+      return 'Looking at WhatsApp groups';
+    case 'whatsapp_lookup':
+      return 'Looking up a number on WhatsApp';
+    case 'whatsapp_sync_contacts':
+      return 'Updating WhatsApp contacts';
+    case 'whatsapp_mark_read':
+      return 'Marking a WhatsApp chat as read';
+    case 'whatsapp_call':
+      return str(args.name) ? `Calling ${str(args.name)} on WhatsApp` : 'Calling on WhatsApp';
+    case 'whatsapp_hangup':
+      return 'Hanging up the WhatsApp call';
     case 'whatsapp_send':
       return str(args.name) ? `Messaging ${str(args.name)} on WhatsApp` : 'Sending a WhatsApp message';
     default:
@@ -110,6 +126,15 @@ export function describeApproval(name: string, input: Record<string, unknown> | 
       return { title: 'Forget this?', detail: str(args.what) ?? null };
     case 'whatsapp_send':
       return { title: `Send a WhatsApp message to ${str(args.name) ?? str(args.jid) ?? 'someone'}?`, detail: text ? clip(text, 200) : null };
+    case 'whatsapp_send_media':
+      return {
+        title: `Send a file on WhatsApp to ${str(args.name) ?? str(args.jid) ?? 'someone'}?`,
+        detail: [str(args.path), str(args.caption) && clip(str(args.caption)!, 160)].filter(Boolean).join('\n') || null,
+      };
+    case 'whatsapp_mark_read':
+      return { title: `Mark the WhatsApp chat with ${str(args.name) ?? str(args.jid) ?? 'someone'} as read?`, detail: null };
+    case 'whatsapp_call':
+      return { title: `Call ${str(args.name) ?? str(args.jid) ?? 'someone'} on WhatsApp?`, detail: str(args.jid) ?? null };
     default:
       return { title: `${describeToolUse(name, input)}?`, detail: null };
   }

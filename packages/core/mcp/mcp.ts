@@ -16,8 +16,8 @@ import { log } from '../lib/logger';
 import { sessions, sessionToJSON, saveSessions } from '../session/sessions';
 import { hasKnownPhone } from '../integrations/phone';
 import { executePhoneTool, isPhoneTool, PHONE_TOOLS } from './phone-tools';
-import { isCommsToolName, localCommsTools, runCommsTool } from '../integrations/comms';
-import { callHubCommsTool, hubCommsTools } from './hub-comms';
+import { isCommsToolName } from '../integrations/comms';
+import { callCommsTool, commsTools } from './hub-comms';
 import { hubMemoryTools, isHubMemoryTool, runHubMemoryTool } from './hub-memory';
 import { HUB_AGENT_MCP_TOOLS, isHubAgent } from '../provider/hub-agent';
 import { executeAgentTool, isAgentTool, listAgentToolsFor } from '../agent/tools';
@@ -333,13 +333,6 @@ const AUTOMATION_FIELDS = {
 /** On the hub's agent bridge only its conductor tools are listed (provider/hub-agent.ts). */
 function hubAgentTools<T extends { name: string }>(tools: T[]): T[] {
   return isHubAgent() ? tools.filter(t => HUB_AGENT_MCP_TOOLS.has(t.name) || isCommsToolName(t.name) || isHubMemoryTool(t.name)) : tools;
-}
-
-/** This bridge's own WhatsApp tools, or else the hub's (mcp/hub-comms.ts). */
-async function commsTools() {
-  const local = localCommsTools();
-  if (local.length || isHubAgent()) return local;
-  return hubCommsTools().catch(() => []);
 }
 
 function createMcpServer(uiSessionId: string) {
@@ -990,11 +983,7 @@ export async function executeLocalMcpTool(
   progressToken?: string | number, sendNotification?: (n: ServerNotification) => Promise<void>,
 ): Promise<CallToolResult> {
   try {
-    if (isCommsToolName(name)) {
-      return localCommsTools().some(t => t.name === name)
-        ? await runCommsTool(name, args ?? {})
-        : await callHubCommsTool(name, args ?? {});
-    }
+    if (isCommsToolName(name)) return await callCommsTool(name, args ?? {});
     if (isHubMemoryTool(name)) {
       const session = sessions.get(uiSessionId);
       return await runHubMemoryTool(name, args ?? {}, { cwd: session?.cwd, sessionName: session?.name, provider: session?.provider });

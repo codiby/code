@@ -317,6 +317,21 @@ export const settingsDocs: RouteDocs = {
     body: z.object({ name: z.string(), args: z.record(z.string(), z.unknown()).optional() }),
     response: z.object({ content: z.array(z.record(z.string(), z.unknown())), isError: z.boolean().optional() }),
   },
+  'POST /comms/media': {
+    tags: ['Integrations'],
+    summary: 'Upload a piece of a file to send on WhatsApp',
+    description: 'The body is the raw bytes, in order, at most 512 KB each through the hub. `whatsapp_send_media` then takes the upload id. Uploads are kept in memory for 10 minutes, 64 MB at most.',
+    scope: 'control',
+    query: z.object({ upload: z.string().describe('An id the caller makes up, the same for every piece.'), offset: z.string().describe('Bytes sent before this piece.') }),
+    response: z.object({ received: z.number() }),
+  },
+  'GET /comms/media': {
+    tags: ['Integrations'],
+    summary: 'The file of a WhatsApp message',
+    description: 'Answers with the raw bytes and their content type. 404 when the message has none or it expired.',
+    scope: 'control',
+    query: z.object({ jid: z.string(), id: z.string(), account: z.string().optional() }),
+  },
 
   // ── Deepgram, voice, ElevenLabs ────────────────────────────────────────────
   'GET /settings/deepgram': {

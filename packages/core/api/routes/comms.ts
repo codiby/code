@@ -6,7 +6,8 @@
  */
 
 import { corsHeaders } from '../../config/config';
-import { COMMS_READ_TOOLS, isCommsToolName, localCommsTools, runCommsTool } from '../../integrations/comms';
+import { COMMS_READ_TOOLS, fetchReceived, isCommsToolName, localCommsTools, runCommsTool, wacliConfigured } from '../../integrations/comms';
+import { stageChunk } from '../../integrations/comms-media';
 import { createRouter, type Router } from '../router';
 
 export function createCommsRouter(): Router {
@@ -21,6 +22,25 @@ export function createCommsRouter(): Router {
     }
     const args = body?.args && typeof body.args === 'object' ? (body.args as Record<string, unknown>) : {};
     return Response.json(await runCommsTool(name, args), { headers: corsHeaders });
+  });
+  // Files, for whatsapp_send_media and whatsapp_download_media.
+  router.post('/comms/media', async (c) => {
+    if (!wacliConfigured()) return Response.json({ error: 'WhatsApp is not set up on this bridge' }, { status: 404, headers: corsHeaders });
+    try {
+      const chunk = new Uint8Array(await c.req.raw.arrayBuffer());
+      const received = stageChunk(c.req.query('upload') ?? '', Number(c.req.query('offset') ?? 0), chunk);
+      return Response.json({ received }, { headers: corsHeaders });
+    } catch (error) {
+      return Response.json({ error: error instanceof Error ? error.message : String(error) }, { status: 400, headers: corsHeaders });
+    }
+  });
+  router.get('/comms/media', async (c) => {
+    const jid = c.req.query('jid');
+    const id = c.req.query('id');
+    if (!jid || !id) return Response.json({ error: 'jid and id are required' }, { status: 400, headers: corsHeaders });
+    const file = await fetchReceived({ jid, id, account: c.req.query('account') });
+    if (!file.ok) return Response.json({ error: file.reason }, { status: 404, headers: corsHeaders });
+    return new Response(file.data as Uint8Array<ArrayBuffer>, { headers: { ...corsHeaders, 'content-type': file.mime } });
   });
   return router;
 }

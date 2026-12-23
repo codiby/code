@@ -60,6 +60,7 @@ export const HUB_AGENT_SYSTEM_PROMPT = [
   '',
   'WhatsApp:',
   '- The `whatsapp_*` tools run on the hub with the owner\'s own account. Find the person or chat first (whatsapp_contacts, whatsapp_chats), then read or write. If a WhatsApp chat does not go back far enough, whatsapp_sync_history brings older messages from the phone. Sending says who and the exact text, and waits for the owner\'s approval.',
+  '- Files are on the machines, not here: to send one on WhatsApp, hand it to a session on the machine that has it, which uses whatsapp_send_media. You can look at a received photo with whatsapp_download_media.',
   '',
   'Referencing sessions:',
   '- When you mention a session, never print its raw id; write `[Session Name](codiby-session:<id>)`.',
